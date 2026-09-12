@@ -1,5 +1,6 @@
 import os
 import sys
+import shutil
 import subprocess
 import threading
 import tkinter as tk
@@ -114,6 +115,18 @@ class TranslatorApp(tk.Tk):
         chk_single = ttk.Checkbutton(row4, text="Apenas tradução (não bilíngue)", variable=self.single_var)
         chk_single.pack(side=tk.LEFT)
 
+        row5 = ttk.Frame(opts_frame)
+        row5.pack(fill=tk.X, pady=(4, 2))
+        self.resume_var = tk.BooleanVar(value=True)
+        self.chk_resume = ttk.Checkbutton(
+            row5,
+            text="Continuar de onde parou (--resume) se houver progresso salvo",
+            variable=self.resume_var,
+        )
+        self.chk_resume.pack(side=tk.LEFT)
+        self.status_checkpoint_lbl = ttk.Label(row5, text="", font=("Segoe UI", 9, "bold"))
+        self.status_checkpoint_lbl.pack(side=tk.LEFT, padx=(10, 0))
+
         # Buttons Frame
         btn_frame = ttk.Frame(main_frame)
         btn_frame.pack(fill=tk.X, pady=(5, 10))
@@ -166,6 +179,22 @@ class TranslatorApp(tk.Tk):
         else:
             self.key_entry.configure(state=tk.NORMAL)
 
+    def check_checkpoint(self, path):
+        if not path or not os.path.exists(path):
+            self.status_checkpoint_lbl.configure(text="")
+            return False
+        dirname = os.path.dirname(path)
+        stem = os.path.splitext(os.path.basename(path))[0]
+        chk_file = os.path.join(dirname, f".{stem}.temp.bin")
+        if os.path.exists(chk_file):
+            self.resume_var.set(True)
+            self.test_var.set(False)
+            self.status_checkpoint_lbl.configure(text="[Checkpoint detectado!]", foreground="#2e7d32")
+            return True
+        else:
+            self.status_checkpoint_lbl.configure(text="")
+            return False
+
     def browse_file(self):
         types = [
             ("Livros e Documentos (*.epub;*.pdf;*.txt;*.md;*.srt)", "*.epub;*.pdf;*.txt;*.md;*.srt"),
@@ -182,6 +211,7 @@ class TranslatorApp(tk.Tk):
         )
         if chosen:
             self.file_path_var.set(chosen)
+            self.check_checkpoint(chosen)
 
     def log(self, text):
         self.log_text.insert(tk.END, text)
@@ -212,6 +242,21 @@ class TranslatorApp(tk.Tk):
 
         cmd = [VENV_PYTHON, "make_book.py", "--book_name", book_path, "--language", self.lang_var.get().strip() or "pt-br"]
 
+        dirname = os.path.dirname(book_path)
+        stem = os.path.splitext(os.path.basename(book_path))[0]
+        chk_file = os.path.join(dirname, f".{stem}.temp.bin")
+
+        has_checkpoint = os.path.exists(chk_file)
+        if has_checkpoint and self.resume_var.get():
+            cmd.append("--resume")
+            self.log("[INFO] Checkpoint encontrado! Continuando traducao de onde parou (--resume)...\n")
+        elif has_checkpoint and not self.resume_var.get():
+            try:
+                shutil.copy2(chk_file, f"{chk_file}.bak")
+                self.log(f"[SEGURANCA] Copia de seguranca do checkpoint anterior salva em .{stem}.temp.bin.bak\n")
+            except Exception:
+                pass
+
         if "Codex" in engine:
             cmd.extend(["--api_format", "codex"])
         elif "Gemini" in engine:
@@ -238,7 +283,7 @@ class TranslatorApp(tk.Tk):
             save_key(key)
             cmd.extend(["--api_format", "anthropic", "--key", key, "-m", "claude-3-5-sonnet-20241022"])
 
-        if self.test_var.get():
+        if self.test_var.get() and not (has_checkpoint and self.resume_var.get()):
             cmd.append("--test")
 
         if self.single_var.get():

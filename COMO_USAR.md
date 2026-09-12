@@ -100,6 +100,7 @@ Com IAs como Gemini, ChatGPT ou Claude, você pode instruir o modelo a usar a no
 ## 6. Parâmetros Mais Úteis
 
 - `--language "pt-br"`: Define o idioma para Português Brasileiro (ou `"pt"` / `"Portuguese"`).
+- `--resume`: Continua uma tradução interrompida exatamente de onde parou usando o checkpoint salvo.
 - `--test`: Traduz apenas os primeiros parágrafos (ótimo para testar antes de processar o livro inteiro).
 - `--single_translate`: Gera apenas o livro traduzido (sem manter o original bilíngue).
 - `--translation_style "font-style: italic; color: #555555;"`: Formatação CSS personalizada da tradução no EPUB.
@@ -107,7 +108,17 @@ Com IAs como Gemini, ChatGPT ou Claude, você pode instruir o modelo a usar a no
 
 ---
 
-## 7. Créditos e Sincronização com o Repositório Original
+## 7. Como Funciona a Proteção e Retomada (--resume)
+
+Se uma tradução for interrompida (por exemplo, cota do Codex esgotada por 5 horas, queda de energia ou `Ctrl+C`):
+- O sistema grava a cada parágrafo um arquivo oculto de checkpoint: `.{nome_do_livro}.temp.bin` na pasta do livro.
+- **Detecção Automática:** Ao rodar `traduzir_com_codex.bat`, `traduzir.bat` ou abrir o arquivo na interface gráfica (`traduzir_gui.bat`), o script avisa que encontrou o progresso anterior e pergunta se deseja continuar (`--resume`). Basta dar **Enter**!
+- O livro continuará diretamente de onde parou (ex: se estava em 80%, começará a partir dos 81% sem retrabalho nem gasto de créditos).
+- Se você optar por recomeçar do zero, o sistema cria automaticamente uma cópia de segurança `.{nome_do_livro}.temp.bin.bak` para evitar perdas acidentais.
+
+---
+
+## 8. Créditos e Sincronização com o Repositório Original
 
 Este projeto é baseado no repositório de código aberto [**yihong0618/bilingual_book_maker**](https://github.com/yihong0618/bilingual_book_maker) desenvolvido por [@yihong0618](https://github.com/yihong0618).
 

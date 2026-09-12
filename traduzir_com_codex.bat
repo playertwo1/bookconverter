@@ -32,16 +32,48 @@ echo Arquivo selecionado: "%BOOK_FILE%"
 echo Motor selecionado: Codex CLI (ChatGPT Plus)
 echo.
 
-echo Deseja fazer apenas um TESTE rapido (primeiros paragrafos)?
-set /p TEST_CHOICE="Modo teste? (S/N, Padrao: S): "
-if "%TEST_CHOICE%"=="" set "TEST_CHOICE=S"
-if /i "%TEST_CHOICE%"=="S" (
-    set "TEST_FLAG=--test"
+for %%F in ("%BOOK_FILE%") do (
+    set "BOOK_DIR=%%~dpF"
+    set "BOOK_NAME=%%~nF"
+)
+set "CHECKPOINT_FILE=%BOOK_DIR%.%BOOK_NAME%.temp.bin"
+set "RESUME_FLAG="
+
+if exist "%CHECKPOINT_FILE%" (
+    echo ========================================================
+    echo   [!] PROGRESSO ANTERIOR ENCONTRADO!
+    echo   Arquivo de checkpoint: ".%BOOK_NAME%.temp.bin"
+    echo ========================================================
+    echo Foi detectada uma traducao anterior deste livro salva no disco.
+    echo Continuando de onde parou, nenhuma parte traduzida sera perdida.
+    echo.
+    set /p RESUME_CHOICE="Deseja continuar de onde parou (--resume)? (S/N, Padrao: S): "
+    if "!RESUME_CHOICE!"=="" set "RESUME_CHOICE=S"
+    if /i "!RESUME_CHOICE!"=="S" (
+        set "RESUME_FLAG=--resume"
+        echo [OK] O processo continuara de onde foi interrompido!
+    ) else (
+        echo [SEGURANCA] Criando copia de backup do checkpoint (.bak)...
+        copy /y "%CHECKPOINT_FILE%" "%CHECKPOINT_FILE%.bak" >nul 2>&1
+        echo [OK] Iniciando traducao do comeco.
+    )
+    echo.
+)
+
+if "%RESUME_FLAG%"=="" (
+    echo Deseja fazer apenas um TESTE rapido (primeiros paragrafos)?
+    set /p TEST_CHOICE="Modo teste? (S/N, Padrao: S): "
+    if "%TEST_CHOICE%"=="" set "TEST_CHOICE=S"
+    if /i "%TEST_CHOICE%"=="S" (
+        set "TEST_FLAG=--test"
+    ) else (
+        set "TEST_FLAG="
+    )
+    echo.
 ) else (
     set "TEST_FLAG="
 )
 
-echo.
 echo Deseja edicao bilingue ou apenas traducao?
 set /p SINGLE_CHOICE="Apenas traducao (sem o original)? (S/N, Padrao: N): "
 if /i "%SINGLE_CHOICE%"=="S" (
@@ -56,7 +88,7 @@ echo Iniciando traducao com Codex CLI...
 echo ========================================================
 echo.
 
-"%PY%" "%~dp0make_book.py" --book_name "%BOOK_FILE%" --api_format codex --language pt-br %TEST_FLAG% %SINGLE_FLAG%
+"%PY%" "%~dp0make_book.py" --book_name "%BOOK_FILE%" --api_format codex --language pt-br %RESUME_FLAG% %TEST_FLAG% %SINGLE_FLAG%
 
 echo.
 echo ========================================================

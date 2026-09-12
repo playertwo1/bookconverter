@@ -28,14 +28,45 @@ echo Arquivo selecionado: "%BOOK_FILE%"
 echo Motor selecionado: Antigravity CLI (Agent com skill bbm-plan)
 echo.
 
-echo Deseja fazer apenas um TESTE rapido (smoke test)?
-set /p TEST_CHOICE="Modo teste? (S/N, Padrao: S): "
-if "%TEST_CHOICE%"=="" set "TEST_CHOICE=S"
+for %%F in ("%BOOK_FILE%") do (
+    set "BOOK_DIR=%%~dpF"
+    set "BOOK_NAME=%%~nF"
+)
+set "CHECKPOINT_FILE=%BOOK_DIR%.%BOOK_NAME%.temp.bin"
+set "RESUME_FLAG="
 
-if /i "%TEST_CHOICE%"=="S" (
-    set "PROMPT_MSG=Por favor, use a skill bbm-plan para testar a traducao do livro '%BOOK_FILE%' para portugues brasileiro (pt-br) no modo teste (--test)."
+if exist "%CHECKPOINT_FILE%" (
+    echo ========================================================
+    echo   [!] PROGRESSO ANTERIOR ENCONTRADO!
+    echo   Arquivo de checkpoint: ".%BOOK_NAME%.temp.bin"
+    echo ========================================================
+    echo Foi detectada uma traducao anterior deste livro salva no disco.
+    echo.
+    set /p RESUME_CHOICE="Deseja continuar de onde parou (--resume)? (S/N, Padrao: S): "
+    if "!RESUME_CHOICE!"=="" set "RESUME_CHOICE=S"
+    if /i "!RESUME_CHOICE!"=="S" (
+        set "RESUME_FLAG=--resume"
+        echo [OK] O Antigravity continuara a partir do progresso salvo!
+    ) else (
+        echo [SEGURANCA] Criando copia de backup do checkpoint (.bak)...
+        copy /y "%CHECKPOINT_FILE%" "%CHECKPOINT_FILE%.bak" >nul 2>&1
+        echo [OK] Iniciando traducao do comeco.
+    )
+    echo.
+)
+
+if "%RESUME_FLAG%"=="" (
+    echo Deseja fazer apenas um TESTE rapido (smoke test)?
+    set /p TEST_CHOICE="Modo teste? (S/N, Padrao: S): "
+    if "%TEST_CHOICE%"=="" set "TEST_CHOICE=S"
+
+    if /i "%TEST_CHOICE%"=="S" (
+        set "PROMPT_MSG=Por favor, use a skill bbm-plan para testar a traducao do livro '%BOOK_FILE%' para portugues brasileiro (pt-br) no modo teste (--test)."
+    ) else (
+        set "PROMPT_MSG=Por favor, use a skill bbm-plan para traduzir o livro completo '%BOOK_FILE%' para portugues brasileiro (pt-br) em modo plano."
+    )
 ) else (
-    set "PROMPT_MSG=Por favor, use a skill bbm-plan para traduzir o livro completo '%BOOK_FILE%' para portugues brasileiro (pt-br) em modo plano."
+    set "PROMPT_MSG=Por favor, use a skill bbm-plan para continuar a traducao de onde parou do livro '%BOOK_FILE%' para portugues brasileiro (pt-br) usando o checkpoint salvo (--resume)."
 )
 
 echo.
