@@ -2,6 +2,40 @@
 
 # Bilingual Book Maker
 
+> [!NOTE]
+> ### 📌 Sobre este Fork / Créditos ao Projeto Original
+> 
+> Este repositório ([playertwo1/bookconverter](https://github.com/playertwo1/bookconverter)) é um fork/derivação para uso pessoal baseado no projeto original [**bilingual_book_maker**](https://github.com/yihong0618/bilingual_book_maker), criado e mantido por [@yihong0618](https://github.com/yihong0618).
+>
+> Todos os créditos pelo desenvolvimento do motor de tradução, integrações de APIs e arquitetura original pertencem a [yihong0618](https://github.com/yihong0618) e aos seus respectivos colaboradores.
+>
+> **Recursos adicionais incluídos nesta versão:**
+> - Interface gráfica simples para Windows via Tkinter (`tradutor_gui.py` e atalho `traduzir_gui.bat`)
+> - Scripts facilitadores para Windows (`traduzir.bat`, `setup.bat`)
+> - Suporte nativo ao idioma Português Brasileiro (`pt-br`)
+> - Manual passo a passo em português: [`COMO_USAR.md`](./COMO_USAR.md)
+>
+> ---
+>
+> ### 🔄 Como Sincronizar com as Atualizações do Projeto Oficial (Upstream)
+> 
+> Para trazer as novas versões e melhorias desenvolvidas pelo criador original:
+> 
+> ```bash
+> # 1. Configurar o remote upstream (caso ainda não esteja configurado):
+> git remote add upstream https://github.com/yihong0618/bilingual_book_maker.git
+> 
+> # 2. Buscar as novidades do autor original:
+> git fetch upstream
+> 
+> # 3. Mesclar as mudanças na sua branch principal:
+> git checkout main
+> git merge upstream/main
+> 
+> # 4. Enviar as atualizações sincronizadas para o seu repositório:
+> git push origin main
+> ```
+
 **[中文](./README-CN.md) | English**
 
 

@@ -99,3 +99,24 @@ Com IAs como Gemini, ChatGPT ou Claude, você pode instruir o modelo a usar a no
 - `--translation_style "font-style: italic; color: #555555;"`: Formatação CSS personalizada da tradução no EPUB.
 - `--use_context session`: Mantém coerência narrativa entre capítulos e parágrafos.
 
+---
+
+## 7. Créditos e Sincronização com o Repositório Original
+
+Este projeto é baseado no repositório de código aberto [**yihong0618/bilingual_book_maker**](https://github.com/yihong0618/bilingual_book_maker) desenvolvido por [@yihong0618](https://github.com/yihong0618).
+
+Para puxar novas melhorias e atualizações criadas pelo autor original:
+
+```powershell
+# 1. Obter as novidades do projeto oficial
+git fetch upstream
+
+# 2. Mesclar na sua branch principal
+git checkout main
+git merge upstream/main
+
+# 3. Atualizar o seu repositório no GitHub
+git push origin main
+```
+
+
