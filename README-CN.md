@@ -4,7 +4,7 @@
 
 **中文 | [English](./README.md)**
 
-bilingual_book_maker 是一个 AI 翻译工具，使用 ChatGPT 帮助用户制作多语言版本的 epub/txt/md/srt/pdf 文件和图书。该工具仅适用于翻译进入公共版权领域的 epub/txt 图书，不适用于有版权的书籍。请在使用之前阅读项目的 **[免责声明](./disclaimer.md)**。
+bilingual_book_maker 是一个 AI 翻译工具，使用 ChatGPT 帮助用户制作多语言版本的 epub/txt/md/srt/pdf 文件和图书。请仅将其用于您有权翻译的内容——您持有必要权利的作品、许可或授权允许您翻译的作品、公有领域图书，或适用法律另行允许的使用方式。请在使用之前阅读项目的 **[免责声明](./disclaimer.md)**。
 
 [![Stars](https://img.shields.io/github/stars/yihong0618/bilingual_book_maker)](https://github.com/yihong0618/bilingual_book_maker/stargazers)
 [![CI](https://github.com/yihong0618/bilingual_book_maker/actions/workflows/make_test_ebook.yaml/badge.svg)](https://github.com/yihong0618/bilingual_book_maker/actions/workflows/make_test_ebook.yaml)
@@ -20,16 +20,16 @@ bilingual_book_maker 是一个 AI 翻译工具，使用 ChatGPT 帮助用户制�
 
 ## 支持的接口
 
-支持 OpenAI 和 Anthropic 格式的接口。
-通常需要三个字段，使用官方接口时两个即可，模型如 `gpt-5.6-luna`（默认）、
-`claude-sonnet-4-6` 或 `deepseek-v4-flash-0731`。
+支持 OpenAI 和 Anthropic 格式的 API 接口。
+通常需要三个字段，使用官方接口时两个，模型如 `gpt-5.6-luna`（默认）
+或 `claude-sonnet-4-6`。
 在 `--api_format` 填 `openai` 或 `anthropic` 即可指定 API 请求格式。
 该参数也可以选择常规翻译引擎（`google`、`caiyun`、`deepl`、`deeplfree`、
 `tencent`、`customapi`（非 OpenAI 格式），或填 `codex` 以使用你的 Codex 额度。
 
 `--provider` 是另一种传凭据的方式，通过 JSON 配置文件 `bbm_providers.json`。
 
-epub 标签分类仅在支持 JSON Schema 的接口上自动开启；不支持时只翻译 `p` 标签，
+epub 标签分类在支持 JSON Schema 的接口上自动开启，在其他任何能对话的接口（含 codex 路由和普通转售代理）上也会开启，改为让模型直接回答 `skip`/`translate`；只有完全不能对话的路由（机器翻译引擎）才只翻译 `p` 标签，
 因此诗歌等内容可能不会被翻译。详见计划模式。
 
 旧参数（`--model gpt4o`、`--model gemini`、`--openai_key` 等）仍然可用：详见
@@ -55,14 +55,14 @@ pip install -r requirements.txt      # 或：pip install -U bbook_maker
 ```shell
 cp bbm_providers.example.json bbm_providers.json
 # 在 ./bbm_providers.json 改 base_url、default_models、env_key
-python3 make_book.py --book_name test_books/animal_farm.epub --provider openai --test
+python3 make_book.py --book_name test_books/animal_farm.epub --provider openai --test --use_context session
 ```
 
 也可直接在CLI里传 key：
 
 ```shell
 python3 make_book.py --book_name test_books/animal_farm.epub \
-  --key sk-... --model gpt-5.6-luna --api_base https://api.openai.com/v1 --test
+  --key sk-... --model gpt-5.6-luna --api_base https://api.openai.com/v1 --test --use_context session
 ```
 
 使用[Codex](https://developers.openai.com/codex/cli)订阅：
@@ -90,11 +90,10 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 - **其他 OpenAI 兼容 API**: `--api_base`（以 `/v1` 结尾）、
   `--key`即 API key，以及模型标识符 `--model`。省略 `--api_base`即使用openai官方API，
   省略`--model`即使用 gpt-5.6-luna。
-- 或使用`--provider`进行翻译: `bbm_providers.example.json` 里预设了以下厂家（Gemini、Qwen、xAI、Groq、OrcaRouter、Ollama、LiteLLM、DeepSeek、
+- 或使用`--provider`进行翻译: `bbm_providers.example.json` 里预设了以下厂家（Gemini、Qwen、xAI、Groq、OrcaRouter、Ollama、LiteLLM、
   SiliconFlow、OpenRouter）：复制为 `bbm_providers.json`，并修改其中的key，
   例如`--provider gemini` 就是使用其中 Gemini 的api。
-- `--key` 可以写多个 key，英文逗号分隔，轮换使用。
-- `--use_context session` 使用会话模式翻译，并在8k上下文时进行压缩。
+- `--use_context session` 使用会话模式翻译；历史默认在 8k 时压缩（`--context-compact-at` 可改）。它维护一份缓存的历史以保持前后一致，并自动从交接报告中积累术语表（`--glossary-auto`），使人名、术语全书统一——是 OpenAI 兼容接口的推荐用法，下方示例均已带上。
 - 旧的预设名和 key 参数仍然可用，见 [从旧参数迁移](./docs/migration.md)。
 
 ## 支持的翻译服务
@@ -161,7 +160,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 * [xAI](https://x.ai)
 
   ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format xai --key ${xai_key} --model grok-4.3
+  python3 make_book.py --book_name test_books/animal_farm.epub --api_format xai --key ${xai_key} --model grok-4.3 --use_context session
   ```
 
 * [OrcaRouter](https://www.orcarouter.ai)
@@ -171,7 +170,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   `--provider orcarouter` 指向同一处。
 
   ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --model orcarouter --key ${orcarouter_key}
+  python3 make_book.py --book_name test_books/animal_farm.epub --model orcarouter --key ${orcarouter_key} --use_context session
   ```
 
   若要指定具体模型：`--provider orcarouter --model <模型 id>`。
@@ -182,7 +181,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   如果 ollama server 不运行在本地，使用 `--api_base http://x.x.x.x:port/v1` 指向 ollama server 地址
 
   ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:11434/v1 --model ${ollama_model_name}
+  python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:11434/v1 --model ${ollama_model_name} --use_context session
   ```
 
 * [Groq](https://console.groq.com/keys)
@@ -191,7 +190,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   [Supported Models](https://console.groq.com/docs/models)。
 
   ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format groq --key [your_key] --model llama-3.3-70b-versatile
+  python3 make_book.py --book_name test_books/animal_farm.epub --api_format groq --key [your_key] --model llama-3.3-70b-versatile --use_context session
   ```
 
 * [LiteLLM](https://docs.litellm.ai/docs/simple_proxy)
@@ -200,7 +199,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   默认地址是本机上代理的默认端口，代理在别处就用 `--api_base` 指定。
 
   ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format litellm --model ${name_in_your_litellm_config}
+  python3 make_book.py --book_name test_books/animal_farm.epub --api_format litellm --model ${name_in_your_litellm_config} --use_context session
   ```
 
 * [Codex](https://developers.openai.com/codex/cli)
@@ -215,19 +214,13 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 ## 自定义 API Provider
 
-  内置模型不满足需求时，可以通过 JSON 配置文件自定义 provider。不需要改代码，就能使用任何 OpenAI 兼容 / Anthropic 格式的 API（DeepSeek、SiliconFlow、本地代理等）。
+  内置模型不满足需求时，可以通过 JSON 配置文件自定义 provider。不需要改代码，就能使用任何 OpenAI 兼容 / Anthropic 格式的 API（SiliconFlow、本地代理等）。
 
   在当前目录创建 `bbm_providers.json`（也可放在 `~/.bbm/providers.json`）：
 
   ```json
   {
     "providers": {
-      "deepseek": {
-        "api_style": "openai",
-        "base_url": "https://api.deepseek.com/v1",
-        "default_models": ["deepseek-chat", "deepseek-reasoner"],
-        "env_key": "BBM_DEEPSEEK_API_KEY"
-      },
       "siliconflow": {
         "api_style": "openai",
         "base_url": "https://api.siliconflow.cn/v1",
@@ -252,12 +245,10 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   `--model` 指定该 provider 下的模型；不写就用 `default_models` 的第一个。
 
   ```shell
-  python3 make_book.py --provider deepseek --key sk-xxx --book_name test_books/animal_farm.epub
+  python3 make_book.py --provider siliconflow --key sk-xxx --book_name test_books/animal_farm.epub --use_context session
 
-  export BBM_DEEPSEEK_API_KEY=sk-xxx
-  python3 make_book.py --provider deepseek --book_name test_books/animal_farm.epub
-
-  python3 make_book.py --provider deepseek --key sk-xxx --model deepseek-reasoner --book_name test_books/animal_farm.epub
+  export BBM_SILICONFLOW_API_KEY=sk-xxx
+  python3 make_book.py --provider siliconflow --book_name test_books/animal_farm.epub --use_context session
   ```
 
 ## 使用说明
@@ -276,15 +267,12 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   | `gpt-5.6-luna` | `openai` | 默认值，OpenAI 官方地址 |
   | `claude-sonnet-4-6` | `anthropic` | Anthropic 官方地址 |
   | `gpt-4o-mini` | `openai` | OpenAI |
-  | `deepseek-v4-flash-0731` | `openai` | 与`--api_base` 配合使用 |
-  | `codex` | 即 `--api_format codex` | 通过 Codex CLI 使用 |
-  | `orcarouter` | `openai` | 使用OrcaRouter，key 读取 `BBM_ORCAROUTER_API_KEY` |
 
   旧的预设值仍然可以写，会被改写成真实模型 ID 并打印说明，对照表见[从旧参数迁移](./docs/migration.md)。其他任何接口：`--api_base <url> --key <key> --model <id>`，或一条 `--provider` 配置（见「自定义 API Provider」章节）。
 
 - `--key`:
 
-  接口的 API key。多个 key 用英文逗号分隔会轮换使用，绕开单 key 限流。不写时依次读取 `$BBM_API_KEY`，再读取该格式自己的变量：`$OPENAI_API_KEY`、`$ANTHROPIC_API_KEY`、`$BBM_GOOGLE_GEMINI_KEY`、`$BBM_QWEN_API_KEY`、`$BBM_GROQ_API_KEY`、`$BBM_XAI_API_KEY`、`$BBM_CAIYUN_API_KEY`、`$BBM_DEEPL_API_KEY`。旧的各家 key 参数（`--openai_key` 等）仍然可用。`--api_key` 是同一个参数的旧名字。
+  接口的 API key。不写时依次读取 `$BBM_API_KEY`，再读取该格式自己的变量。同 `--api_key` 。
 
 - `--api_format`:
 
@@ -292,7 +280,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   | 格式 | key | 说明 |
   |------|-----|------|
-  | `openai`（默认） | 需要：`--key`，或 `$BBM_API_KEY`、`$OPENAI_API_KEY`；本地地址（如 Ollama）不需要 | 任何 OpenAI 兼容接口：OpenAI 官方、DeepSeek、OpenRouter、Ollama…… 地址写在 `--api_base` |
+  | `openai`（默认） | 需要：`--key`，或 `$BBM_API_KEY`、`$OPENAI_API_KEY`；本地地址（如 Ollama）不需要 | 任何 OpenAI 兼容接口：OpenAI 官方、OpenRouter、Ollama…… 地址写在 `--api_base` |
   | `anthropic` | 需要：`--key`，或 `$BBM_API_KEY`、`$ANTHROPIC_API_KEY` | Anthropic 官方，以及说 Messages API 的网关 |
   | `gemini` | 需要：`--key`，或 `$BBM_API_KEY`、`$BBM_GOOGLE_GEMINI_KEY`、`$GEMINI_API_KEY` | Gemini 官方接口，默认 `gemini-flash-latest`；`--interval` 控制节奏 |
   | `qwen` | 需要：`--key`，或 `$BBM_API_KEY`、`$BBM_QWEN_API_KEY`、`$DASHSCOPE_API_KEY` | 百炼上的 Qwen-MT，默认 `qwen-mt-turbo`；读 `--source_lang` |
@@ -300,14 +288,13 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   | `xai` | 需要：`--key`，或 `$BBM_API_KEY`、`$BBM_XAI_API_KEY`、`$XAI_API_KEY` | xAI；必须写 `--model` |
   | `litellm` | 本机代理不需要；否则 `--key` 或 `$LITELLM_MASTER_KEY` | LiteLLM 代理，不写 `--api_base` 就是 `http://localhost:4000`；必须写 `--model` |
   | `codex` | 不需要：`codex login`（Codex CLI） | 本地 `codex app-server` 侧车，消耗 ChatGPT/Codex 套餐额度，默认 `gpt-5.6-luna` |
+  | `orcarouter` | 需要：`--key` 或 `$BBM_ORCAROUTER_API_KEY` | 使用OrcaRouter |
   | `google` | 不需要 | 免费谷歌翻译 |
   | `caiyun` | 需要：`--key` 或 `$BBM_CAIYUN_API_KEY` | 彩云小译 |
   | `deepl` | 需要：`--key` 或 `$BBM_DEEPL_API_KEY` | DeepL（付费） |
   | `deeplfree` | 不需要 | DeepL 免费版 |
   | `tencent` | 不需要 | 腾讯交互翻译，免费 |
   | `customapi` | 不需要 |  `{text, source_lang, target_lang}` 格式的API |
-
-- `--source_lang`: 源语言，给需要显式声明的路线用：`--api_format qwen`（请求里就是一对语言）和 `--api_format customapi`，默认自动检测。
 
 - `--interval`: 请求之间等待的秒数，例如 `--interval 0.1` 就是 100ms。只有 `--api_format gemini` 会按它控制节奏，其余路线忽略。默认 `0.01`。
 
@@ -321,8 +308,9 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--language`: 指定目标语言
 
-  - 例如： `--language "Simplified Chinese"`，预设值为 `"Simplified Chinese"`.
-  - 请阅读 helper message 来查找可用的目标语言： `python make_book.py --help`
+  - 可以写语言标签（`--language zh-hant`）、语言名（`--language "Traditional Chinese"`），或用 `--language "zh-hant:Traditional Chinese"` 同时指定两者——冒号前的标签用于 JSON 结构化输出字段名，冒号后的名字是发给模型的说法。预设值 `zh-hans`。另见[可用标签](./docs/languages.md)。
+
+- `--source_lang`: 源语言。写了就会附加提示词（"Translate from English"），在 `--api_format qwen`（请求里就是一对语言）和 `--api_format customapi` 还会写进请求本身；默认自动检测。
 
 - `--proxy`
 
@@ -330,7 +318,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--resume`
 
-  手动中断后，加入命令可以从之前中断的位置继续执行。
+  手动中断后，加入命令可以从之前中断的位置继续执行。与`--parallel-workers` 互斥。
 
   ```shell
   python3 make_book.py --book_name test_books/animal_farm.epub --api_format google --resume
@@ -345,8 +333,8 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   取值决定每个标签的翻译与否如何判断：
 
-  - `auto`（默认）：书籍是 epub、且端点可应用 JSON Schema 时，问LLM该翻哪段。否则，以及计划失败时，仅翻译 `--translate-tags` 选中的标签。
-  - `none`：不建计划，仅 `--translate-tags` 选中的标签。
+  - `auto`（默认）：书籍是 epub 时，问 LLM 该翻哪段。只有路由不能对话时，以及计划出错时，仅翻译 `--translate-tags` 选中的标签。经纯会话判定的行在 `<book>_plan.json` 中以 `unnamed (…)` 内容类型标注判定方式。
+  - `none`：不建计划，仅 `--translate-tags` 选中的标签，未选中则仅翻译`p`，即多数正文。
   - `all`：翻译整个分区，不做分类。
   - `model`：使用进行翻译的 LLM 进行判断，然后翻译。可用 `--plan-classify-model X` 指定分类用的模型。
   - `agent`：对选中书籍输出分类计划。并输出指引，直接复制至你的coding tool进行分类
@@ -354,8 +342,9 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
   - `--plan-dry-run`：仅打印按标签签名分组的表格，写出 `<book>_plan.json` 后退出。同时遵守 `--only_filelist` / `--exclude_filelist`。
   - `<book>_plan.json`：翻译计划；想重新分类请先删除该文件。
-  - `--plan-min-coverage`（默认 0.5）：如果计划覆盖的正文比例低于该阈值，计划模式会直接报错退出。
-  - `--poetry-group-size`（默认 8）：连续的短诗行按最多这么多行合成一个诗节一起翻译。
+  - `--plan-min-coverage`（默认 0.5，范围 0–1）：如果计划覆盖的正文比例低于该阈值，计划模式会直接报错退出。`0` 关闭该闸门，高于 `0.9` 的值多半会在分类已付费之后中止——两种情况都会警告。
+
+  - `--max-batch-units`:一个合并请求最多携带的段落数。想要更少、更大的请求（低成本）就把它和 `--accumulated_num` 一起调高。运行开始打印错位恢复等退化提示时则应调低。内容量同时由 token 预算（`--accumulated_num`）约束。
 
   ```shell
   # 使用模型判断哪些标签需要翻译
@@ -377,18 +366,22 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--allow_navigable_strings`
 
-  如果你想要翻译电子书中的无标签字符串，可以使用 `--allow_navigable_strings` 参数，会将可遍历字符串加入翻译队列，**注意，在条件允许情况下，请寻找更规范的电子书**
+  如果你想要翻译电子书中的无标签字符串，可以使用 `--allow_navigable_strings` 参数，会将可遍历字符串加入翻译队列。
 
 - `--prompt`
 
   如果你想调整 prompt，你可以使用 `--prompt` 参数。有效的占位符包括 `{text}` 和 `{language}`。你可以用以下方式配置 prompt:
 
-  - 如果您不需要设置 `system` 角色，可以这样：`--prompt "Translate {text} to {language}"` 或者 `--prompt prompt_template_sample.txt`（示例文本文件可以在 [./prompt_template_sample.txt](./prompt_template_sample.txt) 找到）。
+  - 如果您不需要设置 `system` 角色，可以这样：`--prompt "Translate {text} to {language}"` 或者 `--prompt prompt_template_sample.txt`
 
-  - 如果您需要设置 `system` 角色，可以使用以下方式配置：`--prompt '{"user":"Translate {text} to {language}", "system": "You are a professional translator."}'`，或者 `--prompt prompt_template_sample.json`（示例 JSON 文件可以在 [./prompt_template_sample.json](./prompt_template_sample.json) 找到）。
+  - 如果您需要设置 `system` 角色，可以使用以下方式配置：`--prompt '{"user":"Translate {text} to {language}", "system": "You are a professional translator."}'`，或者 `--prompt prompt_template.json`。
+
+  - 第三个键 `style` 是关于文风的常驻指令——语域、语气、用词——只在**每个窗口开始时**随其他常驻指令发出一次。
 
   - 你也可以用环境以下环境变量来配置 `system` 和 `user` 角色 prompt：`BBM_CHATGPTAPI_USER_MSG_TEMPLATE` 和 `BBM_CHATGPTAPI_SYS_MSG`。
   该参数可以是提示模板字符串，也可以是模板 `.txt` 文件的路径。
+
+  - 示例 JSON 文件可以在 [./prompt_template.json](./prompt_template.json) 找到。
 
 - `--batch_size`
 
@@ -396,13 +389,13 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--accumulated_num`:
 
-  达到累计token数开始进行翻译。gpt3.5将total_token限制为4090。
-  例如，如果您使用`--accumulated_num 1600`，则可能会输出2200个令牌，另外200个令牌用于系统指令（system_message）和用户指令（user_message），1600+2200+200 = 4000，所以token接近极限。你必须选择一个自己合适的值，我们无法在发送之前判断是否达到限制
+  达到累计token数开始进行翻译。
+  例如，如果您使用`--accumulated_num 1600`，则可能会输出2200个令牌，另外200个令牌用于系统指令（system_message）和用户指令（user_message），1600+2200+200 = 4000，在某些本地模型中token接近极限。你必须选择一个自己合适的值，我们无法在发送之前判断是否达到限制。
+
+  在 EPUB 计划模式下这是每个请求的 token 预算：连续的段落（不限长度）合并进同一个请求，直到累计 `N` 个 token。传 `1` 可关闭合并，即每分段单独发送。
 
 - `--use_context`:
   使用上下文模式翻译。
-  模型提示词将创建三段摘要。如果是翻译的开始，它将总结发送的整个段落（大小取决于`--accumulated_num`）。
-  对于后续的段落，它将修改摘要，以包括最近段落的细节，创建一个完整的段落上下文负载，包含整个翻译作品的重要细节。 这提高了整个翻译过程中的流畅性和语气的一致性。 这段摘要是 `openai`、`groq`、`xai`、`litellm` 和 `anthropic` 格式的做法；`gemini` 格式改为保留自己的对话历史，`qwen` 则保留最近若干条原文/译文作为翻译记忆——同一个参数，各走各自的机制。
 
   - `--context_paragraph_limit`:
 
@@ -410,20 +403,30 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--use_context session`:
 
-  `--use_context` session 模式维护一份
-  只追加的历史，每次按缓存价重读，所以上下文可以长到约整章。历史达到压缩预算时，模型
-  写一份交接报告，用来播种下一个窗口，并追加到 `<book>_handoff.md`。注意看进度条上的
-  `cached=`：十几个请求之后仍是 0，说明端点没有报告缓存，请Ctrl+C后改用 window 模式。
+  session 模式维护一份
+  只追加的历史，每次按缓存价重读，所以对于支持缓存的的端点，上下文可以长到约整章。历史达到压缩预算时，模型
+  写一份交接报告，用来播种下一个窗口，并追加到 `<book>_handoff.md`。
+  注意看进度条上的
+  `cached=`：若十几个请求之后仍是 0，说明端点可能没有缓存机制，可Ctrl+C后改用 window 模式。
 
   - `--context-compact-at`:
 
-    仅 session 模式。历史在被压缩成交接报告前可以达到的估算 token 预算。默认 `8000`，最小值 `500`。
-
-    在 `8000` 下，整体花费预估为 window 模式的 0.5–1.1 倍，但携带数倍的上下文——具体比例取决于缓存折扣比例。我们计算发现（2026年8月），大部分模型价格`--context-compact-at 2500` 最省钱（约 0.4–0.5 倍）。
+    仅 session 模式。历史在被压缩成交接报告前可以达到的估算 token 预算。默认 `8192`，最小值 `500`。
 
   - `--no-context-compact`:
 
     仅 session 模式。跳过交接报告：历史仍在达到预算时滚动，但下一个窗口从空白开始，不继承摘要。更省钱，代价是接缝处的连续性。
+
+- `--glossary` / `--terminology`:
+
+  一个 `term → translation` 术语文件（每行一条，`#` 之后是注释，txt格式）。
+  仅 openai 系与 codex 路由、且书籍为 EPUB 或 Markdown 时生效。
+  
+  钉住一个术语就等于让译文照此表述，所以只钉你能负责的译法。
+
+  - `--glossary-auto on|off`:
+
+    格式化保留交接报告中的译名，使跨窗口的重复人名、术语保持一致。仅 session 模式。
 
 - `--temperature`:
 
@@ -441,7 +444,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--no_disclosure`:
 
-  epub 输出默认标注为 AI 翻译（`google`、`deepl`、`caiyun`、`tencent`、`customapi` 引擎则标注为机器翻译）：工具作为译者写入 contributor，一行描述记录模型名，书末附一页翻译说明。`--no_disclosure` 去掉这三项。
+  epub 输出会在书籍简介下方加 "Translated by gpt-5.6-luna, 2026."；附带该参数则不加。同时关闭翻译元数据（`--translation-metadata`，包含模型、日期和词汇表）。
 
 - `--translation_style`:
 
@@ -494,9 +497,9 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--extra_body`:
 
-  以 JSON 字符串向 ChatGPT/OpenAI 衍生请求路径透传额外参数，包括 OpenAI 风格的
-  自定义 provider，以及同样走这条请求路径的 `groq`、`xai`、`litellm` 和 `--model orcarouter`，还有 `anthropic` 路径。其余格式会明说并忽略该参数。它同样会带到
-  能力探测与 JSON 各级请求上，因此端点是按本次运行真正发出的请求形状被评级的。例如：
+  以 JSON 字符串向 ChatGPT/OpenAI 衍生请求路径透传额外参数，包括 OpenAI 请求格式的
+  自定义 provider，还有 `anthropic` 路径。
+  例：
 
   ```shell
   python3 make_book.py --book_name book.epub --extra_body '{"chat_template_kwargs":{"enable_thinking":false}}'
@@ -504,15 +507,11 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--extra_headers`:
 
-  以 JSON 字符串为每次请求追加 HTTP 头，适用范围同上。头设置在 client 上，因此
-  能力探测、模型校验与模型列表请求也会带上。值必须是字符串。
+  以 JSON 字符串为每次请求追加 HTTP 头，适用范围同上。值必须是字符串。
 
   ```shell
   python3 make_book.py --book_name book.epub --key ${openrouter_key} --api_base https://openrouter.ai/api/v1 --model anthropic/claude-haiku-4.5 --extra_headers '{"HTTP-Referer":"https://example.com","X-Title":"bilingual_book_maker"}'
   ```
-
-  若端点拒绝了带这两个参数的请求，程序会明说，并把端点返回的原文一并打印，而不是
-  悄悄退回更简单的请求形状。
 
   常见写法，供参考：
 
@@ -521,9 +520,9 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   --extra_body '{"chat_template_kwargs": {"enable_thinking": false}}'
   # openai 路径（chat completions）—— 推理力度与 token 上限，二者都没有独立 flag（是否支持视模型而定）
   --extra_body '{"reasoning_effort": "low", "max_completion_tokens": 2000}'
-  # anthropic 路径 —— 关闭扩展思考，或带预算开启
+  # anthropic 路径 —— 关闭扩展思考；对翻译来说思考主要带来偏离原文的风险，
+  # 且收益甚微
   --extra_body '{"thinking": {"type": "disabled"}}'
-  --extra_body '{"thinking": {"type": "enabled", "budget_tokens": 2000}}'
 
   # OpenRouter 归属标识（显示在其后台）
   --extra_headers '{"HTTP-Referer": "https://example.com", "X-Title": "bilingual_book_maker"}'
@@ -545,10 +544,10 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 ```shell
 # 如果你想快速测一下
-python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --test
+python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --test --use_context session
 
 # 或翻译完整本书
-python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --language zh-hans
+python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --language zh-hans --use_context session
 
 # 用 Gemini 翻译整本书
 python3 make_book.py --book_name test_books/animal_farm.epub --api_format gemini --key ${gemini_key} --model gemini-flash-latest
@@ -565,8 +564,8 @@ python3 make_book.py --book_name test_books/animal_farm.epub --model claude-sonn
 # Use the CustomAPI model with Japanese
 python3 make_book.py --book_name test_books/animal_farm.epub --api_format customapi --api_base ${custom_api} --language ja
 
-# 使用自定义 provider（如 DeepSeek）
-python3 make_book.py --book_name test_books/animal_farm.epub --provider deepseek --language ja
+# 使用自定义 provider（如 SiliconFlow）
+python3 make_book.py --book_name test_books/animal_farm.epub --provider siliconflow --language ja --use_context session
 
 # 在多个模型之间轮换
 python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --model_list gpt-5-mini,gpt-4o-mini
@@ -598,10 +597,10 @@ export BBM_CAIYUN_API_KEY=${your_api_key}
 更加小白的示例
 
 ```shell
-python3 make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'https://xxxxx/v1'
+python3 make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'https://xxxxx/v1' --use_context session
 
 # 有可能你不需要 python3 而是python
-python make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'https://xxxxx/v1'
+python make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'https://xxxxx/v1' --use_context session
 ```
 
 [演示视频](https://www.bilibili.com/video/BV1XX4y1d75D/?t=0h07m08s)
@@ -610,10 +609,55 @@ python make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'ht
 使用 Azure OpenAI service
 
 ```shell
-python3 make_book.py --book_name 'animal_farm.epub' --key XXXXX --api_base 'https://example-endpoint.openai.azure.com/openai/v1' --model 'deployment-name'
+python3 make_book.py --book_name 'animal_farm.epub' --key XXXXX --api_base 'https://example-endpoint.openai.azure.com/openai/v1' --model 'deployment-name' --use_context session
 
 # Or python3 is not in your PATH
-python make_book.py --book_name 'animal_farm.epub' --key XXXXX --api_base 'https://example-endpoint.openai.azure.com/openai/v1' --model 'deployment-name'
+python make_book.py --book_name 'animal_farm.epub' --key XXXXX --api_base 'https://example-endpoint.openai.azure.com/openai/v1' --model 'deployment-name' --use_context session
+```
+
+## Docker
+
+如果不想配置本地环境，可以直接使用 [Docker](https://www.docker.com/)。每次合并到 `main`（对应 `latest` 标签）以及每次发布版本标签时，都会自动构建镜像并发布到 GitHub Container Registry：
+
+```shell
+docker pull ghcr.io/yihong0618/bilingual_book_maker:latest
+```
+
+把书所在的文件夹挂载到 `/book`，其余参数与 `make_book.py` 完全一致（所有命令行参数都支持），翻译结果会写回同一文件夹：
+
+```shell
+# Linux / macOS
+export folder_path=/path/to/your/books
+export book_name=animal_farm.epub
+export openai_key=sk-XXX
+export language=zh-hans   # 语言列表见 book_maker/utils.py
+
+docker run --rm -v "${folder_path}":/book ghcr.io/yihong0618/bilingual_book_maker:latest --book_name "/book/${book_name}" --key "${openai_key}" --language "${language}"
+```
+
+```powershell
+# Windows PowerShell
+$folder_path="C:\Users\user\mybook"
+$book_name="animal_farm.epub"
+$openai_key="sk-xxx"
+$language="zh-hans"
+
+docker run --rm -v ${folder_path}:/book ghcr.io/yihong0618/bilingual_book_maker:latest --book_name "/book/$book_name" --key $openai_key --language $language
+```
+
+例如，走免费的 Google 翻译路线做个不需要任何 key 的快速测试：
+
+```shell
+docker run --rm -v /home/user/my_books:/book ghcr.io/yihong0618/bilingual_book_maker:latest --book_name /book/animal_farm.epub --api_format google --test --test_num 1 --language zh-hant
+```
+
+容器以非 root 用户（uid 1000）运行。在 Linux 上，如果挂载的文件夹对该 uid 不可写，加上 `--user $(id -u)`（只写 uid 即可——镜像内部目录对组保持可写，正是为了这种情况）。API key 也可以用环境变量传入（`-e OPENAI_API_KEY=sk-XXX`）来代替 `--key`。
+
+如果想自己构建镜像而不是拉取：
+
+```shell
+docker build --tag bilingual_book_maker .
+docker run --rm -v /path/to/your/books:/book bilingual_book_maker --book_name /book/animal_farm.epub --key sk-XXX --language zh-hans
 ```
 
 ## 注意

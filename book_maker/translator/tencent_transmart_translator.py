@@ -1,16 +1,17 @@
-import re
 import time
 import uuid
 import requests
 
-from rich import print
-from .base_translator import Base
+from .base_translator import Base, NO_PROMPT_SECTIONS
 
 
 class TencentTranSmart(Base):
     """
     Tencent TranSmart translator
     """
+
+    # Handed text and nothing else: --prompt has no slot here.
+    PROMPT_SECTION_SLOTS = NO_PROMPT_SECTIONS
 
     def __init__(self, key, language, **kwargs) -> None:
         super().__init__(key, language)
@@ -56,7 +57,7 @@ class TencentTranSmart(Base):
 
     def text_analysis(self, text):
         client_key = self.get_client_key()
-        self.header.update({"Cookie": "TSMT_CLIENT_KEY={}".format(client_key)})
+        self.header.update({"Cookie": f"TSMT_CLIENT_KEY={client_key}"})
         analysis_request_data = {
             "header": {
                 "fn": "text_analysis",
@@ -79,6 +80,4 @@ class TencentTranSmart(Base):
         return language, text_list
 
     def get_client_key(self):
-        return "browser-chrome-121.0.0-Windows_10-{}-{}".format(
-            self.uuid, int(time.time() * 1e3)
-        )
+        return f"browser-chrome-121.0.0-Windows_10-{self.uuid}-{int(time.time() * 1e3)}"

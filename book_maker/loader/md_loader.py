@@ -1,4 +1,3 @@
-import json
 import re
 import sys
 import threading
@@ -15,6 +14,7 @@ from book_maker.session_context import handoff_path
 from book_maker.utils import prompt_config_to_kwargs
 
 from .base_loader import BaseBookLoader
+from .helper import translate_list_or_singles
 
 
 @dataclass(frozen=True)
@@ -47,6 +47,8 @@ class MarkdownBookLoader(BaseBookLoader):
         context_mode="window",
         context_compact_at=None,
         no_context_compact=False,
+        glossary=None,
+        glossary_auto=None,
         temperature=1.0,
         source_lang="auto",
         parallel_workers=1,
@@ -63,6 +65,8 @@ class MarkdownBookLoader(BaseBookLoader):
             context_mode=context_mode,
             context_compact_at=context_compact_at,
             no_context_compact=no_context_compact,
+            glossary=glossary,
+            glossary_auto=glossary_auto,
             handoff_path=handoff_path(md_name),
             **prompt_config_to_kwargs(prompt_config),
         )
@@ -222,10 +226,12 @@ class MarkdownBookLoader(BaseBookLoader):
                 translate_missing=True
             )
 
-            self.save_file(
-                f"{Path(self.md_name).parent}/{Path(self.md_name).stem}_bilingual.md",
-                self.bilingual_result,
+            out_path = (
+                f"{Path(self.md_name).parent}/"
+                f"{Path(self.md_name).stem}_bilingual.md"
             )
+            self.save_file(out_path, self.bilingual_result)
+            self.announce_saved_book(out_path)
 
         except KeyboardInterrupt:
             print("Interrupted. Saving progress so you can resume later.")
@@ -303,11 +309,11 @@ class MarkdownBookLoader(BaseBookLoader):
             target_size = (
                 min(self.batch_size, remaining) if remaining else self.batch_size
             )
-            if len(batch) >= target_size and not self._batch_is_heading_only(batch):
-                flush_batch()
-            elif self._batch_char_count(
-                batch
-            ) >= self.md_chunk_char_budget and not self._batch_is_heading_only(batch):
+            full = (
+                len(batch) >= target_size
+                or self._batch_char_count(batch) >= self.md_chunk_char_budget
+            )
+            if full and not self._batch_is_heading_only(batch):
                 flush_batch()
 
         if not stop_after_batch:
@@ -610,9 +616,7 @@ class MarkdownBookLoader(BaseBookLoader):
 
     def _translate_list(self, texts, translator=None):
         translator = translator if translator is not None else self.translate_model
-        if hasattr(translator, "translate_list"):
-            return translator.translate_list(texts)
-        return [translator.translate(text) for text in texts]
+        return translate_list_or_singles(translator, texts)
 
     def _coerce_saved_batch(self, saved_batch, batch_texts):
         if isinstance(saved_batch, list):
@@ -725,31 +729,3 @@ class MarkdownBookLoader(BaseBookLoader):
             f"{Path(self.md_name).parent}/{Path(self.md_name).stem}_bilingual_temp.txt",
             self.bilingual_temp_result,
         )
-
-    def _save_progress(self):
-        try:
-            with open(self.bin_path, "w", encoding="utf-8") as f:
-                json.dump(self.p_to_save, f, ensure_ascii=False)
-        except Exception as e:
-            raise Exception("can not save resume file") from e
-
-    def load_state(self):
-        try:
-            with open(self.bin_path, encoding="utf-8") as f:
-                content = f.read()
-                try:
-                    state = json.loads(content)
-                except json.JSONDecodeError:
-                    state = content.splitlines()
-                if not isinstance(state, list):
-                    raise ValueError("resume file must contain a list")
-                self.p_to_save = state
-        except Exception as e:
-            raise Exception("can not load resume file") from e
-
-    def save_file(self, book_path, content):
-        try:
-            with open(book_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(content))
-        except Exception as e:
-            raise Exception("can not save file") from e

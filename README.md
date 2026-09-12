@@ -39,7 +39,7 @@
 **[中文](./README-CN.md) | English**
 
 
-The bilingual_book_maker is an AI translation tool that uses ChatGPT to assist users in creating multi-language versions of epub/txt/md/srt/pdf files and books. This tool is exclusively designed for translating epub and other public domain works and is not intended for copyrighted works. Before using this tool, please review the project's **[disclaimer](./disclaimer.md)**.
+The bilingual_book_maker is an AI translation tool that uses ChatGPT to assist users in creating multi-language versions of epub/txt/md/srt/pdf files and books. Use it only with material you have the right to translate — works for which you hold the necessary rights, suitably licensed or permitted works, public-domain books, or uses otherwise allowed by applicable law. Before using this tool, please review the project's **[disclaimer](./disclaimer.md)**.
 
 [![Stars](https://img.shields.io/github/stars/yihong0618/bilingual_book_maker)](https://github.com/yihong0618/bilingual_book_maker/stargazers)
 [![CI](https://github.com/yihong0618/bilingual_book_maker/actions/workflows/make_test_ebook.yaml/badge.svg)](https://github.com/yihong0618/bilingual_book_maker/actions/workflows/make_test_ebook.yaml)
@@ -57,8 +57,8 @@ The bilingual_book_maker is an AI translation tool that uses ChatGPT to assist u
 ## Supported endpoints
 
 OpenAI and Anthropic format endpoints are supported.
-Usually it comes with three fields, two if you are using the official endpoints, such as `gpt-5.6-luna` (the default),
-`claude-sonnet-4-6` or `deepseek-v4-flash-0731`. 
+Usually it comes with three fields, two if you are using the official endpoints, such as `gpt-5.6-luna` (the default)
+or `claude-sonnet-4-6`. 
 Specify `openai`, or `anthropic` at `--api_format` for API request formats.
 This argument also supports selecting some machine-translation engines (`google`, `caiyun`, `deepl`, `deeplfree`,
 `tencent`, `customapi` — not an OpenAI format) or `codex`
@@ -67,7 +67,7 @@ if you want to use your Codex quota instead.
 `--provider` is an alternative way to pass credentials, through a JSON config file
 `bbm_providers.json`. 
 
-Epub tags classification is only auto enabled with JSON-schema enabled endpoints, without which only `p` tags are translated. Thus some poetry or verse may be omitted from translation. See plan mode for details.
+Epub tags classification is auto enabled on JSON-schema endpoints, and on any endpoint that can hold a conversation — the codex route and plain reseller proxies included — where the model is asked for exact `skip`/`translate` verdicts instead. Only routes with no conversation at all (the MT engines) fall back to translating `p` tags only, so some poetry or verse may be omitted there. See plan mode for details.
 
 Older flags (`--model gpt4o`,
 `--model gemini`, `--openai_key`, …) still work: see
@@ -94,14 +94,14 @@ Then:
 ```shell
 cp bbm_providers.example.json bbm_providers.json
 # edit base_url, default_models and env_key in ./bbm_providers.json
-python3 make_book.py --book_name test_books/animal_farm.epub --provider openai --test
+python3 make_book.py --book_name test_books/animal_farm.epub --provider openai --test --use_context session
 ```
 
 You can also pass the key on the command line:
 
 ```shell
 python3 make_book.py --book_name test_books/animal_farm.epub \
-  --key sk-... --model gpt-5.6-luna --api_base https://api.openai.com/v1 --test
+  --key sk-... --model gpt-5.6-luna --api_base https://api.openai.com/v1 --test --use_context session
 ```
 
 To spend a [Codex](https://developers.openai.com/codex/cli) subscription:
@@ -131,12 +131,15 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   OpenAI's own API, and `--model` for `gpt-5.6-luna`.
 - Or translate through `--provider`: `bbm_providers.example.json` has an
   entry for each vendor below (Gemini, Qwen, xAI, Groq, OrcaRouter, Ollama,
-  LiteLLM, DeepSeek, SiliconFlow, OpenRouter). Copy it to
+  LiteLLM, SiliconFlow, OpenRouter). Copy it to
   `bbm_providers.json`, set the key in it, and `--provider gemini` uses the
   Gemini API from it.
-- `--key` takes several keys separated by commas and rotates them.
-- `--use_context session` translates in session mode and compacts at an 8k
-  context.
+- `--use_context session` translates in session mode; the history compacts
+  at 8k by default (`--context-compact-at` overrides). It keeps one cached
+  history for consistency and learns a glossary from its own handoff
+  reports (`--glossary-auto`), so recurring names stay stable across the
+  book — the recommended mode on OpenAI-compatible endpoints, and what the
+  examples below use.
 - The old preset names and key flags still work, see
   [Migrating from the old flags](./docs/migration.md).
 
@@ -206,7 +209,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 * [xAI](https://x.ai)
 
   ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format xai --key ${xai_key} --model grok-4.3
+  python3 make_book.py --book_name test_books/animal_farm.epub --api_format xai --key ${xai_key} --model grok-4.3 --use_context session
   ```
 
 * [OrcaRouter](https://www.orcarouter.ai)
@@ -217,7 +220,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   `--provider orcarouter` reaches the same place.
 
   ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --model orcarouter --key ${orcarouter_key}
+  python3 make_book.py --book_name test_books/animal_farm.epub --model orcarouter --key ${orcarouter_key} --use_context session
   ```
 
   To name one model instead: `--provider orcarouter --model <id>`.
@@ -228,7 +231,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   If the ollama server is not local, point `--api_base http://x.x.x.x:port/v1` at it.
 
   ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:11434/v1 --model ${ollama_model_name}
+  python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:11434/v1 --model ${ollama_model_name} --use_context session
   ```
 
 * [groq](https://console.groq.com/keys)
@@ -237,7 +240,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   id from [Supported Models](https://console.groq.com/docs/models).
 
   ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format groq --key [your_key] --model llama-3.3-70b-versatile
+  python3 make_book.py --book_name test_books/animal_farm.epub --api_format groq --key [your_key] --model llama-3.3-70b-versatile --use_context session
   ```
 
 * [LiteLLM](https://docs.litellm.ai/docs/simple_proxy)
@@ -247,7 +250,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   the proxy's own, on this machine; elsewhere it is `--api_base`.
 
   ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format litellm --model ${name_in_your_litellm_config}
+  python3 make_book.py --book_name test_books/animal_farm.epub --api_format litellm --model ${name_in_your_litellm_config} --use_context session
   ```
 
 * [Codex](https://developers.openai.com/codex/cli)
@@ -262,19 +265,13 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 ## Custom API Provider
 
-  When the built-in models do not cover your needs, define a provider in a JSON config file. Without a code change, any OpenAI-compatible or Anthropic-format API (DeepSeek, SiliconFlow, a local proxy, ...) becomes usable.
+  When the built-in models do not cover your needs, define a provider in a JSON config file. Without a code change, any OpenAI-compatible or Anthropic-format API (SiliconFlow, a local proxy, ...) becomes usable.
 
   Create `bbm_providers.json` in the current directory (or `~/.bbm/providers.json`):
 
   ```json
   {
     "providers": {
-      "deepseek": {
-        "api_style": "openai",
-        "base_url": "https://api.deepseek.com/v1",
-        "default_models": ["deepseek-chat", "deepseek-reasoner"],
-        "env_key": "BBM_DEEPSEEK_API_KEY"
-      },
       "siliconflow": {
         "api_style": "openai",
         "base_url": "https://api.siliconflow.cn/v1",
@@ -305,17 +302,17 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   | `prices` | No | Prices per million tokens, per model: `{"<model id>": {"input": …, "output": …, "cached_input": …}}`. When every model in the run has a price, the progress bar shows money spent (`spent=$0.012`) instead of token counts, and the closing line shows both. Without `cached_input`, cache reads are charged at the input price. A model without a price puts the bar back on tokens, and the closing line names it |
   | `currency` | No | Currency code for the prices, default `USD`. `USD`, `EUR`, `GBP`, `CNY` and `JPY` print with their symbol; any other code prints after the amount, as in `0.500 CHF` |
 
+  The spent amount and the token counts are estimates, accumulated from the usage each request reports — close enough to steer by, but the vendor's bill is the number that counts.
+
   Priority: project-level `./bbm_providers.json` overrides global `~/.bbm/providers.json`.
 
   `--model` names a model at that provider; without it the first of `default_models` is used.
 
   ```shell
-  python3 make_book.py --provider deepseek --key sk-xxx --book_name test_books/animal_farm.epub
+  python3 make_book.py --provider siliconflow --key sk-xxx --book_name test_books/animal_farm.epub --use_context session
 
-  export BBM_DEEPSEEK_API_KEY=sk-xxx
-  python3 make_book.py --provider deepseek --book_name test_books/animal_farm.epub
-
-  python3 make_book.py --provider deepseek --key sk-xxx --model deepseek-reasoner --book_name test_books/animal_farm.epub
+  export BBM_SILICONFLOW_API_KEY=sk-xxx
+  python3 make_book.py --provider siliconflow --book_name test_books/animal_farm.epub --use_context session
   ```
 
 ## Usage
@@ -334,18 +331,15 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   | `gpt-5.6-luna` | `openai` | the default, at OpenAI's own address |
   | `claude-sonnet-4-6` | `anthropic` | Anthropic's own address |
   | `gpt-4o-mini` | `openai` | OpenAI |
-  | `deepseek/deepseek-v4-flash-0731` | `openai` | with the matching `--api_base` |
   | `gemini-flash-latest` | `gemini` | the default there, at Google's own address |
   | `qwen-mt-turbo` | `qwen` | the default there, on DashScope |
   | `llama-3.3-70b-versatile` | `groq` | Groq's own address |
-  | `codex` | same as `--api_format codex` | through the Codex CLI |
-  | `orcarouter` | `openai` | OrcaRouter, key from `BBM_ORCAROUTER_API_KEY` |
 
   The old preset values still parse and are rewritten to a real model id with a note; [Migrating from the old flags](./docs/migration.md) lists them. Anything else is an endpoint: `--api_base <url> --key <key> --model <id>`, or a `--provider` entry (see the Custom API Provider section).
 
 - `--key`:
 
-  API key for the endpoint. Several keys separated by commas are rotated, which gets past per-key rate limits. Without the flag the key is read from `$BBM_API_KEY`, then from the format's own variable: `$OPENAI_API_KEY`, `$ANTHROPIC_API_KEY`, `$BBM_GOOGLE_GEMINI_KEY`, `$BBM_QWEN_API_KEY`, `$BBM_GROQ_API_KEY`, `$BBM_XAI_API_KEY`, `$BBM_CAIYUN_API_KEY` or `$BBM_DEEPL_API_KEY`. The old per-vendor flags (`--openai_key` and the rest) still work. `--api_key` is the same flag under its older name.
+  API key for the endpoint. Without the flag the key is read from `$BBM_API_KEY`, then from the format's own variable. Same flag as `--api_key`.
 
 - `--api_format`:
 
@@ -353,7 +347,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
   | format | key | notes |
   |--------|-----|-------|
-  | `openai` (default) | required: `--key`, else `$BBM_API_KEY`, `$OPENAI_API_KEY`; not for a local address such as Ollama | any OpenAI-compatible endpoint: OpenAI itself, DeepSeek, OpenRouter, Ollama and the rest, the address in `--api_base` |
+  | `openai` (default) | required: `--key`, else `$BBM_API_KEY`, `$OPENAI_API_KEY`; not for a local address such as Ollama | any OpenAI-compatible endpoint: OpenAI itself, OpenRouter, Ollama and the rest, the address in `--api_base` |
   | `anthropic` | required: `--key`, else `$BBM_API_KEY`, `$ANTHROPIC_API_KEY` | Anthropic itself, and gateways that speak the Messages API |
   | `gemini` | required: `--key`, else `$BBM_API_KEY`, `$BBM_GOOGLE_GEMINI_KEY`, `$GEMINI_API_KEY` | the Gemini API, default `gemini-flash-latest`; paced by `--interval` |
   | `qwen` | required: `--key`, else `$BBM_API_KEY`, `$BBM_QWEN_API_KEY`, `$DASHSCOPE_API_KEY` | Qwen-MT on DashScope, default `qwen-mt-turbo`; reads `--source_lang` |
@@ -361,16 +355,13 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   | `xai` | required: `--key`, else `$BBM_API_KEY`, `$BBM_XAI_API_KEY`, `$XAI_API_KEY` | xAI; `--model` required |
   | `litellm` | none for a proxy on this machine, else `--key` or `$LITELLM_MASTER_KEY` | a LiteLLM proxy, `http://localhost:4000` unless `--api_base` says otherwise; `--model` required |
   | `codex` | none: `codex login` (Codex CLI) | the local `codex app-server` sidecar on a ChatGPT/Codex plan, default `gpt-5.6-luna` |
+  | `orcarouter` | required: `--key` or `$BBM_ORCAROUTER_API_KEY` | OrcaRouter |
   | `google` | none | Google Translate, free |
   | `caiyun` | required: `--key` or `$BBM_CAIYUN_API_KEY` | Caiyun |
   | `deepl` | required: `--key` or `$BBM_DEEPL_API_KEY` | DeepL (paid) |
   | `deeplfree` | none | DeepL free tier |
   | `tencent` | none | Tencent TranSmart, free |
   | `customapi` | none | a `{text, source_lang, target_lang}` format API |
-
-- `--source_lang`:
-
-  Source language, for the routes that want it stated: `--api_format qwen`, whose request names a language pair, and `--api_format customapi`. Default: auto-detect.
 
 - `--interval`:
 
@@ -382,8 +373,11 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--language`:
 
-  Set the target language like `--language "Simplified Chinese"`. Default target language is `"Simplified Chinese"`.
-  Read available languages by helper message: `python make_book.py --help`
+  Set the target language: a tag (`--language zh-hant`), a name (`--language "Traditional Chinese"`), or both at once — `--language "zh-hant:Traditional Chinese"`. The tag names the JSON structured-output field; the name is what the model is asked for. Default `zh-hans`. See also [available tags](./docs/languages.md).
+
+- `--source_lang`:
+
+  Source language. Stated, it appends a prompt line ("Translate from English"), and on `--api_format qwen` (whose request names a language pair) and `--api_format customapi` it rides in the request itself. Default: auto-detect.
 
 - `--proxy`:
 
@@ -391,7 +385,8 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--resume`:
 
-  Use `--resume` option to manually resume the process after an interruption.
+  Use `--resume` option to manually resume the process after an interruption. Mutually
+  exclusive with `--parallel-workers`.
 
   ```shell
   python3 make_book.py --book_name test_books/animal_farm.epub --api_format google --resume
@@ -409,8 +404,8 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
   The value decides how is translation decision of each tag made:
 
-  - `auto` (default): when the book is an epub and the endpoint applies a JSON schema, ask the LLM what to translate. Otherwise, and when the plan fails, translate only the `--translate-tags` selection.
-  - `none`: no plan; only the `--translate-tags` selection.
+  - `auto` (default): when the book is an epub, ask the LLM what to translate. Only when the route cannot hold a conversation, and when the plan fails, translate the `--translate-tags` selection instead. Rows decided over a plain session appear in `<book>_plan.json` with an `unnamed (…)` content type naming how the verdict was reached rather than what the content is.
+  - `none`: no plan; only the `--translate-tags` selection — unselected, that defaults to `p`, most body text.
   - `all`: translate the whole partition, no classification.
   - `model`: the translating LLM judges, then translates. `--plan-classify-model X` picks the model that classifies.
   - `agent`: writes the classification plan for the book and prints instructions to paste into your coding tool for classification. 
@@ -418,8 +413,9 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
   - `--plan-dry-run`: print the per-signature table, write `<book>_plan.json`, and exit. Honors `--only_filelist` / `--exclude_filelist`.
   - `<book>_plan.json`: the translation plan; delete it to classify again.
-  - `--plan-min-coverage` (default 0.5): plan mode aborts if the plan covers less than this fraction of the text.
-  - `--poetry-group-size` (default 8): runs of short verse lines are grouped into stanzas of up to this many lines and translated together.
+  - `--plan-min-coverage` (default 0.5, range 0–1): plan mode aborts if the plan covers less than this fraction of the text. `0` disables the guard and values above `0.9` usually abort after classification is already paid for — both warn.
+
+  - `--max-batch-units`: the most units one grouped request may carry. Raise it together with `--accumulated_num` for fewer, larger (cheaper) requests; lower them once the run prints degradation warnings such as the misalignment-recovery hint. Content is also bounded by the token budget (`--accumulated_num`).
 
   ```shell
   # let the model judge which tags need translating
@@ -443,32 +439,41 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--allow_navigable_strings`:
 
-  If you want to translate strings in an e-book that aren't labeled with any tags, you can use the `--allow_navigable_strings` parameter. This will add the strings to the translation queue. **Note that it's best to look for e-books that are more standardized if possible.**
+  If you want to translate strings in an e-book that aren't labeled with any tags, you can use the `--allow_navigable_strings` parameter. This will add the strings to the translation queue.
 
 - `--prompt`:
 
-  To tweak the prompt, use the `--prompt` parameter. Valid placeholders for the `user` role template include `{text}` and `{language}`. It supports a few ways to configure the prompt:
+  To tweak the prompt, use the `--prompt` parameter. The placeholders the `user` template may use are `{text}` (required), `{language}` and `{crlf}` (a newline, for the shapes — a JSON string, a table cell — that cannot carry one). Anything else in braces is refused before the run starts rather than raising mid-book; write `{{` and `}}` for a literal brace. It supports a few ways to configure the prompt:
 
-  - If you don't need to set the `system` role content, you can simply set it up like this: `--prompt "Translate {text} to {language}."` or `--prompt prompt_template_sample.txt` (example of a text file can be found at [./prompt_template_sample.txt](./prompt_template_sample.txt)).
+  - If you don't need to set the `system` role content, you can simply set it up like this: `--prompt "Translate {text} to {language}."` or `--prompt prompt_template_sample.txt`
 
-  - If you need to set the `system` role content, you can use the following format: `--prompt '{"user":"Translate {text} to {language}", "system": "You are a professional translator."}'` or `--prompt prompt_template_sample.json` (example of a JSON file can be found at [./prompt_template_sample.json](./prompt_template_sample.json)).
+  - If you need to set the `system` role content, you can use the following format: `--prompt '{"user":"Translate {text} to {language}", "system": "You are a professional translator."}'` or `--prompt prompt_template.json`.
+
+  - A third key, `style`, is a standing instruction about how to write — register, tone, vocabulary. It is said **once where a window starts**, not repeated on every request.
+
+  - `--prompt` works on every LLM route, and on srt books too — there its sections sit on top of the subtitle loader's own prompt, section by section. Replacing the `user` template on an srt book means saying yourself that the block number and the timeline must come back unchanged; the run warns about it. The fixed machine-translation routes (google, deepl, caiyun, tencent, qwen, customapi) send text and nothing else, so they carry no prompt at all and the run says so at start.
   
-  - You can now use [PromptDown](https://github.com/btfranklin/promptdown) format (`.md` files) for more structured prompts: `--prompt prompt_md.prompt.md`. PromptDown supports both traditional system messages and developer messages (used by newer AI models). Example:
-  
+  - A `.md` file is read as the [PromptDown](https://github.com/btfranklin/promptdown) **block** form — the format is theirs, the reader is ours, so no extra package is installed: `--prompt prompt_md.prompt.md` (example at [./prompt_md.prompt.md](./prompt_md.prompt.md)). `## System Message`, an optional `## Style`, and a `## Conversation` whose `**User:**` turn is the template. The table form of a conversation is refused. Example:
+
       ```markdown
       # Translation Prompt
-      
-      ## Developer Message
+
+      ## System Message
+
       You are a professional translator who specializes in accurate translations.
-      
+
       ## Conversation
-      
-      | Role | Content                                                        |
-      | ---- | -------------------------------------------------------------- |
-      | User | Please translate the following text into {language}:\n\n{text} |
+
+      **User:**
+
+      Please translate the following text into {language}:
+
+      {text}
       ```
 
   - You can also set the `user` and `system` role prompt by setting environment variables: `BBM_CHATGPTAPI_USER_MSG_TEMPLATE` and `BBM_CHATGPTAPI_SYS_MSG`.
+
+  - An example JSON file can be found at [./prompt_template.json](./prompt_template.json).
 
 - `--batch_size`:
 
@@ -476,14 +481,14 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--accumulated_num`:
 
-  Wait for how many tokens have been accumulated before starting the translation. gpt3.5 limits the total_token to 4090. For example, if you use `--accumulated_num 1600`, maybe openai will output 2200 tokens and maybe 200 tokens for other messages in the system messages user messages, 1600+2200+200=4000, So you are close to reaching the limit. You have to choose your own
-  value, there is no way to know if the limit is reached before sending
+  Wait for how many tokens have been accumulated before starting the translation.
+  For example, if you use `--accumulated_num 1600`, maybe openai will output 2200 tokens and maybe 200 tokens for other messages in the system messages user messages, 1600+2200+200=4000 — on some local models that is close to the limit. You have to choose your own value, there is no way to know if the limit is reached before sending.
+
+  In EPUB plan mode this is a per-request token budget: consecutive units of any length share one request up to `N` tokens. Pass `1` to turn grouping off — every unit is sent on its own.
 
 - `--use_context`:
 
   Translate with context.
-  Prompts the model to create a three-paragraph summary. If it's the beginning of the translation, it will summarize the entire passage sent (the size depending on `--accumulated_num`).
-  For subsequent passages, it will amend the summary to include details from the most recent passage, creating a running one-paragraph context payload of the important details of the entire translated work. This improves consistency of flow and tone throughout the translation. The running summary is what the `openai`, `groq`, `xai`, `litellm` and `anthropic` formats do with this flag. The `gemini` format keeps its own chat history instead, and `qwen` keeps a window of recent translation pairs as translation memory — the same flag, the mechanism each route has.
 
 - `--context_paragraph_limit`:
 
@@ -492,21 +497,35 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 - `--use_context session`:
 
   Session mode keeps one append-only history and re-reads it at the cache
-  price, so the context can grow to about a chapter. When the history
-  reaches the compact budget, the model writes a handoff report, which seeds
-  the next window and is appended to `<book>_handoff.md`. Watch the progress
-  bar's `cached=`: if it is still zero after a dozen requests, the endpoint
-  is not reporting a cache; Ctrl+C and switch to window mode.
+  price, so on endpoints that support caching the context can grow to about
+  a chapter. When the history reaches the compact budget, the model writes
+  a handoff report, which seeds the next window and is appended to
+  `<book>_handoff.md`.
+  Watch the progress bar's `cached=`: if it is still zero after a dozen
+  requests, the endpoint may not have a cache; Ctrl+C and switch to window
+  mode.
 
   - `--context-compact-at`:
 
-    Session mode only. The estimated-token budget the history may reach before it is compacted into a handoff report. Default `8000`, minimum `500`.
-
-    At `8000` a run is estimated at 0.5x to 1.1x what window mode costs, while carrying several times the context; the ratio depends on the cache discount. Our calculation (August 2026) found `--context-compact-at 2500` the cheapest for most model prices (about 0.4x to 0.5x).
+    Session mode only. The estimated-token budget the history may reach before it is compacted into a handoff report. Default `8192`, minimum `500`.
 
   - `--no-context-compact`:
 
     Session mode only. Skip the handoff report. The window still rolls over at the budget, but the next one starts empty instead of inheriting a summary. Cheaper, at the cost of continuity across the seam.
+
+- `--glossary` / `--terminology`:
+
+  A file of `term → translation` lines — one per line, `#` starts a note or a
+  comment, plain text.
+  Read by the openai- and codex-shaped routes for EPUB and Markdown books.
+
+  A pinned term makes the translation say what you pinned, so pin only
+  renderings you can stand behind.
+
+  - `--glossary-auto on|off`:
+
+    Keep the renderings the handoff reports establish, so recurring names
+    stay unified across window seams. Session mode only.
 
 - `--parallel-workers`:
 
@@ -531,7 +550,7 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--no_disclosure`:
 
-  An epub output says it is an AI translation (a machine translation on the `google`, `deepl`, `caiyun`, `tencent` and `customapi` engines): the tool is added as a translator contributor, a description line names the model, and a one-page translation note closes the book. `--no_disclosure` leaves all three out. The author, rights and source metadata are carried over either way.
+  An epub output adds "Translated by gpt-5.6-luna, 2026." below the book intro; this flag leaves it out. It also turns off the translation metadata (`--translation-metadata`: the model, the date and the glossary).
 
 - `--translation_style`:
 
@@ -557,9 +576,10 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--batch` / `--batch-use`:
 
-  Two-stage EPUB translation through the ChatGPT Batch API. First run with `--batch` to
-  submit the batch, then rerun with `--batch-use` to wait for and consume its results.
-  These flags are incompatible with plan mode.
+  Two-stage translation through the ChatGPT Batch API. Currently **refused on EPUB
+  inputs**: the queue path is unreachable there, so such a run would translate live at
+  full price and then submit an empty batch job instead of writing the book. Also refused
+  on routes that do not implement the Batch API.
 
 - `--quiet`:
 
@@ -583,12 +603,9 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 - `--extra_body`:
 
   Pass additional JSON parameters on the routes built on the OpenAI request
-  path — `openai` and the OpenAI-style custom providers, and so also
-  `groq`, `xai`, `litellm` and `--model orcarouter` — and on the `anthropic`
-  route. Every other format says so and ignores it. It reaches the
-  capability probe and the JSON rungs as well as the translate calls, so the
-  endpoint is graded on the request the run actually makes. Provide a JSON
-  object with the desired parameters.
+  path — `openai` and the OpenAI-format custom providers — and on the
+  `anthropic` route. Provide a JSON object with the desired parameters.
+  Example:
 
   ```shell
   python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --extra_body '{"chat_template_kwargs": {"enable_thinking": false}}'
@@ -596,16 +613,12 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 - `--extra_headers`:
 
-  Extra HTTP headers sent with every request, on the same routes. They are
-  set on the client, so the capability probe, the model check and the model
-  listing carry them too. Values must be strings.
+  Extra HTTP headers sent with every request, on the same routes. Values
+  must be strings.
 
   ```shell
   python3 make_book.py --book_name test_books/animal_farm.epub --key ${openrouter_key} --api_base https://openrouter.ai/api/v1 --model anthropic/claude-haiku-4.5 --extra_headers '{"HTTP-Referer": "https://example.com", "X-Title": "bilingual_book_maker"}'
   ```
-
-  If the endpoint refuses a request carrying either flag, it says so and
-  quotes what the endpoint said, rather than quietly falling back.
 
   Common forms, for reference:
 
@@ -615,9 +628,9 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
   # openai route (chat completions) — reasoning effort and a token ceiling,
   # neither of which has its own flag (both model-dependent)
   --extra_body '{"reasoning_effort": "low", "max_completion_tokens": 2000}'
-  # anthropic route — turn extended thinking off, or on with a budget
+  # anthropic route — keep extended thinking off; for translation it mostly
+  # buys deviation from the source, not quality
   --extra_body '{"thinking": {"type": "disabled"}}'
-  --extra_body '{"thinking": {"type": "enabled", "budget_tokens": 2000}}'
 
   # OpenRouter attribution (shown on its dashboard)
   --extra_headers '{"HTTP-Referer": "https://example.com", "X-Title": "bilingual_book_maker"}'
@@ -639,13 +652,13 @@ codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.ep
 
 ```shell
 # Test quickly
-python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --test --language zh-hans
+python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --test --language zh-hans --use_context session
 
 # Test quickly for src
 python3 make_book.py --book_name test_books/Lex_Fridman_episode_322.srt --key ${openai_key} --test
 
 # Or translate the whole book
-python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --language zh-hans
+python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --language zh-hans --use_context session
 
 # Gemini
 python3 make_book.py --book_name test_books/animal_farm.epub --api_format gemini --key ${gemini_key} --model gemini-flash-latest
@@ -663,7 +676,7 @@ export OPENAI_API_KEY=${your_api_key}
 python3 make_book.py --book_name test_books/animal_farm.epub --model gpt-4o --use_context --language ja
 
 # Any OpenAI-compatible endpoint: base URL, key, and the model id it uses
-python3 make_book.py --book_name test_books/animal_farm.epub --api_base "https://api.lingyiwanwu.com/v1" --key ${key} --model yi-34b-chat-0205
+python3 make_book.py --book_name test_books/animal_farm.epub --api_base "https://api.lingyiwanwu.com/v1" --key ${key} --model yi-34b-chat-0205 --use_context session
 
 # DeepL, to Japanese
 python3 make_book.py --book_name test_books/animal_farm.epub --api_format deepl --key ${deepl_key} --language ja
@@ -674,8 +687,8 @@ python3 make_book.py --book_name test_books/animal_farm.epub --model claude-sonn
 # A custom translation API, to Japanese
 python3 make_book.py --book_name test_books/animal_farm.epub --api_format customapi --api_base ${custom_api} --language ja
 
-# A provider entry (e.g. DeepSeek); the key comes from the entry's env_key
-python3 make_book.py --book_name test_books/animal_farm.epub --provider deepseek --language ja
+# A provider entry (e.g. SiliconFlow); the key comes from the entry's env_key
+python3 make_book.py --book_name test_books/animal_farm.epub --provider siliconflow --language ja --use_context session
 
 # Translate contents in <div> and <p>
 python3 make_book.py --book_name test_books/animal_farm.epub --translate-tags div,p
@@ -688,7 +701,7 @@ python3 make_book.py --book_name test_books/animal_farm.epub --plan-classify all
 # Tweaking the prompt
 python3 make_book.py --book_name test_books/animal_farm.epub --prompt prompt_template_sample.txt
 # or
-python3 make_book.py --book_name test_books/animal_farm.epub --prompt prompt_template_sample.json
+python3 make_book.py --book_name test_books/animal_farm.epub --prompt prompt_template.json
 # or
 python3 make_book.py --book_name test_books/animal_farm.epub --prompt "Please translate \`{text}\` to {language}"
 
@@ -712,54 +725,64 @@ export BBM_CAIYUN_API_KEY=${your_api_key}
 More understandable example
 
 ```shell
-python3 make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'https://xxxxx/v1'
+python3 make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'https://xxxxx/v1' --use_context session
 
 # Or python3 is not in your PATH
-python make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'https://xxxxx/v1'
+python make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'https://xxxxx/v1' --use_context session
 ```
 
 Microsoft Azure Endpoints
 
 ```shell
-python3 make_book.py --book_name 'animal_farm.epub' --key XXXXX --api_base 'https://example-endpoint.openai.azure.com/openai/v1' --model 'deployment-name'
+python3 make_book.py --book_name 'animal_farm.epub' --key XXXXX --api_base 'https://example-endpoint.openai.azure.com/openai/v1' --model 'deployment-name' --use_context session
 
 # Or python3 is not in your PATH
-python make_book.py --book_name 'animal_farm.epub' --key XXXXX --api_base 'https://example-endpoint.openai.azure.com/openai/v1' --model 'deployment-name'
+python make_book.py --book_name 'animal_farm.epub' --key XXXXX --api_base 'https://example-endpoint.openai.azure.com/openai/v1' --model 'deployment-name' --use_context session
 ```
 
 ## Docker
 
-You can use [Docker](https://www.docker.com/) if you don't want to deal with setting up the environment.
+You can use [Docker](https://www.docker.com/) if you don't want to deal with setting up the environment. Prebuilt images are published to GitHub Container Registry on every merge to `main` (as `latest`) and on every release tag:
 
 ```shell
-# Build image
-docker build --tag bilingual_book_maker .
-
-# Run container
-# "$folder_path" represents the folder where your book file locates. Also, it is where the processed file will be stored.
-
-# Windows PowerShell
-$folder_path=your_folder_path # $folder_path="C:\Users\user\mybook\"
-$book_name=your_book_name # $book_name="animal_farm.epub"
-$openai_key=your_api_key # $openai_key="sk-xxx"
-$language=your_language # see utils.py
-
-docker run --rm --name bilingual_book_maker --mount type=bind,source=$folder_path,target='/app/test_books' bilingual_book_maker --book_name "/app/test_books/$book_name" --key $openai_key --language $language
-
-# Linux
-export folder_path=${your_folder_path}
-export book_name=${your_book_name}
-export openai_key=${your_api_key}
-export language=${your_language}
-
-docker run --rm --name bilingual_book_maker --mount type=bind,source=${folder_path},target='/app/test_books' bilingual_book_maker --book_name "/app/test_books/${book_name}" --key ${openai_key} --language "${language}"
+docker pull ghcr.io/yihong0618/bilingual_book_maker:latest
 ```
 
-For example:
+Mount the folder containing your book at `/book` and pass the usual flags — the container accepts every `make_book.py` option, and the translated book is written back into the same folder:
 
 ```shell
-# Linux
-docker run --rm --name bilingual_book_maker --mount type=bind,source=/home/user/my_books,target='/app/test_books' bilingual_book_maker --book_name /app/test_books/animal_farm.epub --key sk-XXX --test --test_num 1 --language zh-hant
+# Linux / macOS
+export folder_path=/path/to/your/books
+export book_name=animal_farm.epub
+export openai_key=sk-XXX
+export language=zh-hans   # see the language list in book_maker/utils.py
+
+docker run --rm -v "${folder_path}":/book ghcr.io/yihong0618/bilingual_book_maker:latest --book_name "/book/${book_name}" --key "${openai_key}" --language "${language}"
+```
+
+```powershell
+# Windows PowerShell
+$folder_path="C:\Users\user\mybook"
+$book_name="animal_farm.epub"
+$openai_key="sk-xxx"
+$language="zh-hans"
+
+docker run --rm -v ${folder_path}:/book ghcr.io/yihong0618/bilingual_book_maker:latest --book_name "/book/$book_name" --key $openai_key --language $language
+```
+
+For example, a quick test needing no key at all, over the free Google route:
+
+```shell
+docker run --rm -v /home/user/my_books:/book ghcr.io/yihong0618/bilingual_book_maker:latest --book_name /book/animal_farm.epub --api_format google --test --test_num 1 --language zh-hant
+```
+
+The container runs as a non-root user (uid 1000). On Linux, if the mounted folder is not writable for that uid, add `--user $(id -u)` (uid only — the image keeps its internal directories group-writable for exactly this case). API keys can also be passed as environment variables (`-e OPENAI_API_KEY=sk-XXX`) instead of `--key`.
+
+To build the image yourself instead of pulling:
+
+```shell
+docker build --tag bilingual_book_maker .
+docker run --rm -v /path/to/your/books:/book bilingual_book_maker --book_name /book/animal_farm.epub --key sk-XXX --language zh-hans
 ```
 
 ## Notes

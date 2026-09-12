@@ -383,6 +383,15 @@ class PDFBookLoader(BaseBookLoader):
                     "epub creation skipped or failed; bilingual text saved to txt fallback"
                 )
             self._try_create_pdfs()
+            # A pdf run leaves a txt always and an epub when it can. The book
+            # is the epub where there is one; the txt is what the operator has
+            # otherwise, and naming the fallback beats naming nothing.
+            self.announce_saved_book(
+                f"{Path(self.pdf_name).parent}/"
+                f"{Path(self.pdf_name).stem}_bilingual.epub"
+                if epub_ok
+                else txt_out
+            )
 
         except (KeyboardInterrupt, Exception) as e:
             print(e)
@@ -423,10 +432,3 @@ class PDFBookLoader(BaseBookLoader):
                 self.p_to_save = f.read().splitlines()
         except Exception as e:
             raise Exception("can not load resume file") from e
-
-    def save_file(self, book_path, content):
-        try:
-            with open(book_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(content))
-        except Exception as e:
-            raise Exception("can not save file") from e
