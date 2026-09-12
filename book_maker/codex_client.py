@@ -240,7 +240,7 @@ class CodexAppServer:
     def __init__(self, binary="codex", spawn=None):
         # `spawn` takes the extra CLI args for one sidecar spawn.
         self._spawn = spawn or self._spawn_codex
-        self.binary = binary
+        self.binary = shutil.which(binary) or binary
         # Serializes start(): during the two-phase boot `process` is set
         # before verification has run, and a concurrent start() must wait for
         # the verified sidecar rather than return the unverified one.

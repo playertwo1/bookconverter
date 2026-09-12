@@ -1,0 +1,101 @@
+# Como Usar o bilingual_book_maker no Windows
+
+O projeto foi baixado e configurado com um ambiente virtual Python (`.venv`) contendo todas as dependências instaladas.
+
+---
+
+## 1. Onde está o projeto
+- **Pasta:** `C:\Users\fael\Downloads\bilingual_book_maker`
+- **Ambiente Virtual:** `C:\Users\fael\Downloads\bilingual_book_maker\.venv`
+
+---
+
+## 2. Formas Fáceis de Executar (1 Clique)
+
+### 🖱️ Opção 1: Janela Visual (Aplicativo Gráfico)
+Dê dois cliques no arquivo:
+👉 **`traduzir_gui.bat`**
+- Abre uma interface visual com botão para escolher o livro, menu para selecionar a IA (Codex, Gemini, Tradutor Grátis, OpenAI), caixas de seleção de opções e painel de progresso em tempo real.
+
+### ⚡ Opção 2: Script Interativo no Terminal
+Dê dois cliques no arquivo:
+👉 **`traduzir.bat`**
+- Abre uma janela nativa do Windows Explorer para você escolher o arquivo com o mouse.
+- Ou simplesmente **arraste e solte** o livro `.epub` por cima do arquivo `traduzir.bat`!
+- Apresenta um menu numerado simples para escolher a IA e iniciar a tradução.
+
+### 🤖 Opção 3: Usando o Antigravity CLI (`agy`)
+No terminal da pasta:
+```powershell
+agy chat "Traduza o livro test_books/animal_farm.epub para português brasileiro"
+```
+
+---
+
+## 3. Como Executar Manualmente via Linha de Comando
+
+Abra o terminal (PowerShell) na pasta:
+```powershell
+cd C:\Users\fael\Downloads\bilingual_book_maker
+.\.venv\Scripts\python.exe make_book.py [opções]
+```
+
+---
+
+## 4. Exemplos Práticos de Uso
+
+### 3.1. Tradução Gratuita (Google Tradutor - sem precisar de API Key)
+Ideal para testar sem gastar créditos:
+```powershell
+.\.venv\Scripts\python.exe make_book.py --book_name "caminho\do\seu_livro.epub" --api_format google --language "Portuguese"
+```
+
+### 3.2. Tradução com Google Gemini
+```powershell
+.\.venv\Scripts\python.exe make_book.py --book_name "caminho\do\seu_livro.epub" --api_format gemini --key "SUA_CHAVE_GEMINI" --language "Portuguese"
+```
+
+### 3.3. Tradução com OpenAI (ChatGPT)
+```powershell
+.\.venv\Scripts\python.exe make_book.py --book_name "caminho\do\seu_livro.epub" --api_format openai --key "sk-..." --language "Portuguese"
+```
+
+### 3.4. Tradução com Claude (Anthropic)
+```powershell
+.\.venv\Scripts\python.exe make_book.py --book_name "caminho\do\seu_livro.epub" --model claude-3-5-sonnet-20241022 --key "sk-ant-..." --language "Portuguese"
+```
+
+### 3.5. Tradução com Ollama (Local)
+Se você tiver o Ollama rodando localmente no seu PC:
+```powershell
+.\.venv\Scripts\python.exe make_book.py --book_name "caminho\do\seu_livro.epub" --provider ollama --language "Portuguese"
+```
+
+---
+
+## 5. Português Brasileiro (PT-BR)
+
+Você tem duas formas de garantir que o livro seja traduzido especificamente para o Português do Brasil:
+
+### 1. Usando a opção de idioma direta:
+Adicionamos suporte nativo a `pt-br` no projeto. Basta passar:
+```powershell
+--language "pt-br"
+```
+
+### 2. Forçando o estilo e vocabulário brasileiro via `--prompt` (Recomendado para IAs):
+Com IAs como Gemini, ChatGPT ou Claude, você pode instruir o modelo a usar a norma culta e natural brasileira:
+```powershell
+--prompt "Traduza o seguinte texto para português brasileiro (pt-BR) de forma fluida, natural e fiel ao contexto literário: '{text}'"
+```
+
+---
+
+## 6. Parâmetros Mais Úteis
+
+- `--language "pt-br"`: Define o idioma para Português Brasileiro (ou `"pt"` / `"Portuguese"`).
+- `--test`: Traduz apenas os primeiros parágrafos (ótimo para testar antes de processar o livro inteiro).
+- `--single_translate`: Gera apenas o livro traduzido (sem manter o original bilíngue).
+- `--translation_style "font-style: italic; color: #555555;"`: Formatação CSS personalizada da tradução no EPUB.
+- `--use_context session`: Mantém coerência narrativa entre capítulos e parágrafos.
+

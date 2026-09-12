@@ -1,0 +1,272 @@
+import os
+import sys
+import subprocess
+import threading
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+VENV_PYTHON = os.path.join(BASE_DIR, ".venv", "Scripts", "python.exe")
+if not os.path.exists(VENV_PYTHON):
+    VENV_PYTHON = sys.executable
+
+CONFIG_FILE = os.path.join(BASE_DIR, ".gui_config.txt")
+
+def load_saved_key():
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                return f.read().strip()
+        except Exception:
+            pass
+    return ""
+
+def save_key(key):
+    try:
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            f.write(key.strip())
+    except Exception:
+        pass
+
+class TranslatorApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Bilingual Book Maker - Tradutor com IA")
+        self.geometry("750x620")
+        self.minsize(650, 520)
+
+        # Style
+        self.style = ttk.Style(self)
+        try:
+            self.style.theme_use("vista")
+        except Exception:
+            pass
+
+        self.create_widgets()
+        self.running_proc = None
+
+    def create_widgets(self):
+        main_frame = ttk.Frame(self, padding="15 15 15 15")
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        # File Selection Frame
+        file_frame = ttk.LabelFrame(main_frame, text="Arquivo do Livro / Documento", padding="10")
+        file_frame.pack(fill=tk.X, pady=(0, 10))
+
+        self.file_path_var = tk.StringVar()
+        file_entry = ttk.Entry(file_frame, textvariable=self.file_path_var, font=("Segoe UI", 9))
+        file_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+
+        btn_browse = ttk.Button(file_frame, text="Procurar...", command=self.browse_file)
+        btn_browse.pack(side=tk.RIGHT)
+
+        # Options Frame
+        opts_frame = ttk.LabelFrame(main_frame, text="Configurações de Tradução", padding="10")
+        opts_frame.pack(fill=tk.X, pady=(0, 10))
+
+        # Engine Selection
+        row1 = ttk.Frame(opts_frame)
+        row1.pack(fill=tk.X, pady=4)
+        ttk.Label(row1, text="Ferramenta de IA:", width=18).pack(side=tk.LEFT)
+        self.engine_var = tk.StringVar(value="Codex CLI (ChatGPT Plus)")
+        engine_combo = ttk.Combobox(
+            row1,
+            textvariable=self.engine_var,
+            values=[
+                "Codex CLI (ChatGPT Plus)",
+                "Google Gemini API",
+                "Google Tradutor (Grátis / Sem API Key)",
+                "OpenAI (API Key)",
+                "Claude (Anthropic API Key)",
+            ],
+            state="readonly",
+            width=38,
+        )
+        engine_combo.pack(side=tk.LEFT)
+        engine_combo.bind("<<ComboboxSelected>>", self.on_engine_change)
+
+        # API Key row
+        self.key_frame = ttk.Frame(opts_frame)
+        self.key_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(self.key_frame, text="Chave de API (Key):", width=18).pack(side=tk.LEFT)
+        self.key_var = tk.StringVar(value=load_saved_key())
+        self.key_entry = ttk.Entry(self.key_frame, textvariable=self.key_var, show="*", width=40)
+        self.key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        # Language row
+        row3 = ttk.Frame(opts_frame)
+        row3.pack(fill=tk.X, pady=4)
+        ttk.Label(row3, text="Idioma de Destino:", width=18).pack(side=tk.LEFT)
+        self.lang_var = tk.StringVar(value="pt-br")
+        lang_entry = ttk.Entry(row3, textvariable=self.lang_var, width=15)
+        lang_entry.pack(side=tk.LEFT)
+        ttk.Label(row3, text="  (ex: pt-br, Portuguese, en, es, fr)", foreground="gray").pack(side=tk.LEFT)
+
+        # Checkboxes
+        row4 = ttk.Frame(opts_frame)
+        row4.pack(fill=tk.X, pady=(6, 2))
+        self.test_var = tk.BooleanVar(value=True)
+        chk_test = ttk.Checkbutton(row4, text="Modo Teste (traduz apenas 10 parágrafos para validar)", variable=self.test_var)
+        chk_test.pack(side=tk.LEFT, padx=(0, 20))
+
+        self.single_var = tk.BooleanVar(value=False)
+        chk_single = ttk.Checkbutton(row4, text="Apenas tradução (não bilíngue)", variable=self.single_var)
+        chk_single.pack(side=tk.LEFT)
+
+        # Buttons Frame
+        btn_frame = ttk.Frame(main_frame)
+        btn_frame.pack(fill=tk.X, pady=(5, 10))
+
+        self.btn_run = tk.Button(
+            btn_frame,
+            text="▶ INICIAR TRADUÇÃO",
+            command=self.start_translation,
+            bg="#2e7d32",
+            fg="white",
+            font=("Segoe UI", 10, "bold"),
+            padx=15,
+            pady=6,
+            relief=tk.FLAT,
+            cursor="hand2",
+        )
+        self.btn_run.pack(side=tk.LEFT)
+
+        self.btn_stop = tk.Button(
+            btn_frame,
+            text="⏹ Cancelar",
+            command=self.stop_translation,
+            bg="#c62828",
+            fg="white",
+            font=("Segoe UI", 10),
+            padx=10,
+            pady=6,
+            relief=tk.FLAT,
+            state=tk.DISABLED,
+            cursor="hand2",
+        )
+        self.btn_stop.pack(side=tk.LEFT, padx=10)
+
+        # Log Console Frame
+        log_frame = ttk.LabelFrame(main_frame, text="Progresso / Terminal", padding="6")
+        log_frame.pack(fill=tk.BOTH, expand=True)
+
+        self.log_text = tk.Text(log_frame, wrap=tk.WORD, font=("Consolas", 9), bg="#1e1e1e", fg="#d4d4d4")
+        scrollbar = ttk.Scrollbar(log_frame, orient=tk.VERTICAL, command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.on_engine_change()
+
+    def on_engine_change(self, event=None):
+        engine = self.engine_var.get()
+        if "Grátis" in engine or "Codex" in engine:
+            self.key_entry.configure(state=tk.DISABLED)
+        else:
+            self.key_entry.configure(state=tk.NORMAL)
+
+    def browse_file(self):
+        types = [
+            ("Livros e Documentos (*.epub;*.pdf;*.txt;*.md;*.srt)", "*.epub;*.pdf;*.txt;*.md;*.srt"),
+            ("ePub (*.epub)", "*.epub"),
+            ("PDF (*.pdf)", "*.pdf"),
+            ("Texto / Markdown (*.txt;*.md)", "*.txt;*.md"),
+            ("Legendas (*.srt)", "*.srt"),
+            ("Todos os Arquivos (*.*)", "*.*"),
+        ]
+        chosen = filedialog.askopenfilename(
+            title="Escolha o arquivo para traduzir",
+            filetypes=types,
+            initialdir=os.path.join(BASE_DIR, "test_books"),
+        )
+        if chosen:
+            self.file_path_var.set(chosen)
+
+    def log(self, text):
+        self.log_text.insert(tk.END, text)
+        self.log_text.see(tk.END)
+
+    def start_translation(self):
+        book_path = self.file_path_var.get().strip()
+        if not book_path or not os.path.exists(book_path):
+            messagebox.showerror("Aviso", "Por favor, selecione um arquivo válido antes de continuar.")
+            return
+
+        engine = self.engine_var.get()
+        cmd = [VENV_PYTHON, "make_book.py", "--book_name", book_path, "--language", self.lang_var.get().strip() or "pt-br"]
+
+        if "Codex" in engine:
+            cmd.extend(["--api_format", "codex"])
+        elif "Gemini" in engine:
+            key = self.key_var.get().strip()
+            if not key:
+                messagebox.showerror("Aviso", "Por favor, insira sua API Key do Google Gemini.")
+                return
+            save_key(key)
+            cmd.extend(["--api_format", "gemini", "--key", key])
+        elif "Grátis" in engine:
+            cmd.extend(["--api_format", "google"])
+        elif "OpenAI" in engine:
+            key = self.key_var.get().strip()
+            if not key:
+                messagebox.showerror("Aviso", "Por favor, insira sua OpenAI API Key.")
+                return
+            save_key(key)
+            cmd.extend(["--api_format", "openai", "--key", key])
+        elif "Claude" in engine:
+            key = self.key_var.get().strip()
+            if not key:
+                messagebox.showerror("Aviso", "Por favor, insira sua Anthropic API Key.")
+                return
+            save_key(key)
+            cmd.extend(["--api_format", "anthropic", "--key", key, "-m", "claude-3-5-sonnet-20241022"])
+
+        if self.test_var.get():
+            cmd.append("--test")
+
+        if self.single_var.get():
+            cmd.append("--single_translate")
+
+        self.btn_run.configure(state=tk.DISABLED, bg="#555555")
+        self.btn_stop.configure(state=tk.NORMAL)
+        self.log_text.delete("1.0", tk.END)
+        self.log(f"Iniciando comando:\n{' '.join(cmd)}\n\n")
+
+        thread = threading.Thread(target=self._run_process, args=(cmd,), daemon=True)
+        thread.start()
+
+    def _run_process(self, cmd):
+        try:
+            self.running_proc = subprocess.Popen(
+                cmd,
+                cwd=BASE_DIR,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                encoding="utf-8",
+                errors="replace",
+            )
+            for line in self.running_proc.stdout:
+                self.log(line)
+            self.running_proc.wait()
+            ret = self.running_proc.returncode
+            if ret == 0:
+                self.log("\n[SUCESSO] Tradução concluída com êxito!\n")
+            else:
+                self.log(f"\n[FINALIZADO] Processo terminou com código: {ret}\n")
+        except Exception as e:
+            self.log(f"\n[ERRO]: {e}\n")
+        finally:
+            self.btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
+            self.btn_stop.configure(state=tk.DISABLED)
+            self.running_proc = None
+
+    def stop_translation(self):
+        if self.running_proc and self.running_proc.poll() is None:
+            self.running_proc.terminate()
+            self.log("\n[CANCELADO] Processo interrompido pelo usuário.\n")
+
+if __name__ == "__main__":
+    app = TranslatorApp()
+    app.mainloop()

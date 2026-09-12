@@ -165,3 +165,5 @@ output/
 
 # your own provider entries, copied from bbm_providers.example.json
 bbm_providers.json
+.gui_config.txt
+

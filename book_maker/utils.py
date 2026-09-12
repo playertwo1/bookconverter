@@ -14,6 +14,7 @@ LANGUAGES = {
     "fr": "french",
     "ja": "japanese",
     "pt": "portuguese",
+    "pt-br": "brazilian portuguese",
     "tr": "turkish",
     "pl": "polish",
     "ca": "catalan",

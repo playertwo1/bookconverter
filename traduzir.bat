@@ -1,0 +1,94 @@
+@echo off
+setlocal enabledelayedexpansion
+chcp 65001 >nul
+cd /d "%~dp0"
+
+set "PY="
+if exist "%~dp0.venv\Scripts\python.exe" set "PY=%~dp0.venv\Scripts\python.exe"
+if "%PY%"=="" if exist "C:\Users\fael\Downloads\bilingual_book_maker\.venv\Scripts\python.exe" set "PY=C:\Users\fael\Downloads\bilingual_book_maker\.venv\Scripts\python.exe"
+if "%PY%"=="" set "PY=python"
+
+echo ========================================================
+echo        BILINGUAL BOOK MAKER - TRADUTOR COM IA
+echo ========================================================
+echo.
+
+set "BOOK_FILE=%~1"
+
+if "%BOOK_FILE%"=="" (
+    echo Abrindo janela para selecionar o livro/documento...
+    for /f "usebackq delims=" %%I in (`powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.OpenFileDialog; $f.Filter = 'Livros e Documentos (*.epub;*.pdf;*.txt;*.md;*.srt)|*.epub;*.pdf;*.txt;*.md;*.srt|Todos (*.*)|*.*'; $f.Title = 'Selecione o livro para traduzir'; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $f.FileName }"`) do (
+        set "BOOK_FILE=%%I"
+    )
+)
+
+if "%BOOK_FILE%"=="" (
+    echo [AVISO] Nenhum arquivo foi selecionado.
+    echo Pressione qualquer tecla para sair...
+    pause >nul
+    exit /b 0
+)
+
+echo Arquivo selecionado: "%BOOK_FILE%"
+echo.
+echo Escolha a ferramenta de conversao:
+echo   [1] Codex CLI (Usa sua assinatura do ChatGPT/Codex no PC)
+echo   [2] Google Gemini API (requer chave)
+echo   [3] Google Tradutor (100%% Gratis / Sem chave)
+echo   [4] OpenAI API (requer chave sk-...)
+echo.
+set /p ENGINE_CHOICE="Opcao [1-4] (Padrao: 1): "
+if "%ENGINE_CHOICE%"=="" set "ENGINE_CHOICE=1"
+
+set "API_FORMAT=codex"
+set "EXTRA_ARGS="
+
+if "%ENGINE_CHOICE%"=="1" (
+    set "API_FORMAT=codex"
+)
+if "%ENGINE_CHOICE%"=="2" (
+    set "API_FORMAT=gemini"
+    set /p GEMINI_KEY="Digite sua Gemini API Key: "
+    set "EXTRA_ARGS=--key !GEMINI_KEY!"
+)
+if "%ENGINE_CHOICE%"=="3" (
+    set "API_FORMAT=google"
+)
+if "%ENGINE_CHOICE%"=="4" (
+    set "API_FORMAT=openai"
+    set /p OPENAI_KEY="Digite sua OpenAI API Key: "
+    set "EXTRA_ARGS=--key !OPENAI_KEY!"
+)
+
+echo.
+echo Deseja fazer apenas um TESTE rapido (primeiros 10 paragrafos)?
+set /p TEST_CHOICE="Modo teste? (S/N, Padrao: S): "
+if "%TEST_CHOICE%"=="" set "TEST_CHOICE=S"
+if /i "%TEST_CHOICE%"=="S" (
+    set "TEST_FLAG=--test"
+) else (
+    set "TEST_FLAG="
+)
+
+echo.
+echo Deseja edicao bilingue ou apenas traducao?
+set /p SINGLE_CHOICE="Apenas traducao (sem o original)? (S/N, Padrao: N): "
+if /i "%SINGLE_CHOICE%"=="S" (
+    set "SINGLE_FLAG=--single_translate"
+) else (
+    set "SINGLE_FLAG="
+)
+
+echo.
+echo ========================================================
+echo Iniciando traducao...
+echo ========================================================
+echo.
+
+"%PY%" "%~dp0make_book.py" --book_name "%BOOK_FILE%" --api_format %API_FORMAT% --language pt-br %EXTRA_ARGS% %TEST_FLAG% %SINGLE_FLAG%
+
+echo.
+echo ========================================================
+echo Processo finalizado!
+echo ========================================================
+pause
