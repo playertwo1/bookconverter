@@ -38,7 +38,7 @@ def build_agent_prompt(plan_path, book_path, rerun_command, unresolved=None):
     return f"""\
 {scope}\
 ────────────────────────────────────────────────────────────────────────
-Paste the block below into a coding-agent session (Claude Code, Codex, …)
+Paste the block below into a coding-agent session (Antigravity, Codex, Claude Code, …)
 ────────────────────────────────────────────────────────────────────────
 I am translating an EPUB with bilingual_book_maker in plan mode. The
 translation plan is at:

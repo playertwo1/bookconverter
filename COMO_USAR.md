@@ -15,20 +15,25 @@ O projeto foi baixado e configurado com um ambiente virtual Python (`.venv`) con
 ### 🖱️ Opção 1: Janela Visual (Aplicativo Gráfico)
 Dê dois cliques no arquivo:
 👉 **`traduzir_gui.bat`**
-- Abre uma interface visual com botão para escolher o livro, menu para selecionar a IA (Codex, Gemini, Tradutor Grátis, OpenAI), caixas de seleção de opções e painel de progresso em tempo real.
+- Abre uma interface visual amigável com botão para escolher o livro, menu para selecionar o motor (Codex CLI, Antigravity CLI, Gemini, Tradutor Grátis, OpenAI, Claude), caixas de seleção de opções e console de log em tempo real.
 
 ### ⚡ Opção 2: Script Interativo no Terminal
 Dê dois cliques no arquivo:
 👉 **`traduzir.bat`**
-- Abre uma janela nativa do Windows Explorer para você escolher o arquivo com o mouse.
-- Ou simplesmente **arraste e solte** o livro `.epub` por cima do arquivo `traduzir.bat`!
-- Apresenta um menu numerado simples para escolher a IA e iniciar a tradução.
+- Abre uma janela nativa do Windows Explorer para você escolher o arquivo com o mouse (ou basta **arrastar e soltar** o livro `.epub` sobre o `.bat`!).
+- Permite escolher entre Codex CLI, Antigravity CLI, Gemini, Google Tradutor ou OpenAI.
 
-### 🤖 Opção 3: Usando o Antigravity CLI (`agy`)
-No terminal da pasta:
+### 🤖 Opção 3: Tradução Direta com Antigravity CLI (`agy`)
+Dê dois cliques no arquivo:
+👉 **`traduzir_agy.bat`**
+- Permite selecionar ou arrastar o livro para iniciar diretamente o agente do Antigravity com a skill nativa `bbm-plan`!
+
+Ou execute no terminal ou no chat do Antigravity:
 ```powershell
-agy chat "Traduza o livro test_books/animal_farm.epub para português brasileiro"
+agy chat "Por favor, use a skill bbm-plan para traduzir o livro test_books/animal_farm.epub para português brasileiro."
 ```
+> O Antigravity utiliza a skill `.agents/skills/bbm-plan` inclusa no projeto para inspecionar a estrutura do livro, gerar o plano de tradução, descartar cabeçalhos/rodapés indesejados e traduzir com qualidade literária.
+
 
 ---
 

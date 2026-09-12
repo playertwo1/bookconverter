@@ -110,12 +110,14 @@ To spend a [Codex](https://developers.openai.com/codex/cli) subscription:
 python3 make_book.py --book_name test_books/animal_farm.epub --model gpt-5.6-luna --api_format codex --test
 ```
 
-Or hand it to a coding agent
+Or hand it to a coding agent (Antigravity CLI or Codex CLI)
 
 ```shell
-git clone https://github.com/yihong0618/bilingual_book_maker.git
-cd bilingual_book_maker
-codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.epub into a bilingual Chinese-English edition, thanks."
+# Using Antigravity CLI (agy)
+agy chat "Please use the bbm-plan skill to translate test_books/animal_farm.epub into a bilingual Portuguese edition, thanks."
+
+# Using Codex CLI
+codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.epub into a bilingual Portuguese edition, thanks."
 ```
 
 ## Endpoint flags

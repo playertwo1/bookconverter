@@ -33,11 +33,12 @@ echo Arquivo selecionado: "%BOOK_FILE%"
 echo.
 echo Escolha a ferramenta de conversao:
 echo   [1] Codex CLI (Usa sua assinatura do ChatGPT/Codex no PC)
-echo   [2] Google Gemini API (requer chave)
-echo   [3] Google Tradutor (100%% Gratis / Sem chave)
-echo   [4] OpenAI API (requer chave sk-...)
+echo   [2] Antigravity CLI (Inicia sessao automatica no Antigravity com a skill bbm-plan)
+echo   [3] Google Gemini API (requer chave)
+echo   [4] Google Tradutor (100%% Gratis / Sem chave)
+echo   [5] OpenAI API (requer chave sk-...)
 echo.
-set /p ENGINE_CHOICE="Opcao [1-4] (Padrao: 1): "
+set /p ENGINE_CHOICE="Opcao [1-5] (Padrao: 1): "
 if "%ENGINE_CHOICE%"=="" set "ENGINE_CHOICE=1"
 
 set "API_FORMAT=codex"
@@ -47,14 +48,23 @@ if "%ENGINE_CHOICE%"=="1" (
     set "API_FORMAT=codex"
 )
 if "%ENGINE_CHOICE%"=="2" (
+    echo.
+    echo ========================================================
+    echo Iniciando o Antigravity CLI com a skill bbm-plan...
+    echo ========================================================
+    agy chat "Por favor, use a skill bbm-plan para traduzir o livro '!BOOK_FILE!' para portugues brasileiro (pt-br)."
+    pause
+    exit /b 0
+)
+if "%ENGINE_CHOICE%"=="3" (
     set "API_FORMAT=gemini"
     set /p GEMINI_KEY="Digite sua Gemini API Key: "
     set "EXTRA_ARGS=--key !GEMINI_KEY!"
 )
-if "%ENGINE_CHOICE%"=="3" (
+if "%ENGINE_CHOICE%"=="4" (
     set "API_FORMAT=google"
 )
-if "%ENGINE_CHOICE%"=="4" (
+if "%ENGINE_CHOICE%"=="5" (
     set "API_FORMAT=openai"
     set /p OPENAI_KEY="Digite sua OpenAI API Key: "
     set "EXTRA_ARGS=--key !OPENAI_KEY!"

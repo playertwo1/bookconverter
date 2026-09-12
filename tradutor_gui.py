@@ -74,6 +74,7 @@ class TranslatorApp(tk.Tk):
             textvariable=self.engine_var,
             values=[
                 "Codex CLI (ChatGPT Plus)",
+                "Antigravity CLI (Agent / bbm-plan)",
                 "Google Gemini API",
                 "Google Tradutor (Grátis / Sem API Key)",
                 "OpenAI (API Key)",
@@ -160,7 +161,7 @@ class TranslatorApp(tk.Tk):
 
     def on_engine_change(self, event=None):
         engine = self.engine_var.get()
-        if "Grátis" in engine or "Codex" in engine:
+        if "Grátis" in engine or "Codex" in engine or "Antigravity" in engine:
             self.key_entry.configure(state=tk.DISABLED)
         else:
             self.key_entry.configure(state=tk.NORMAL)
@@ -193,6 +194,22 @@ class TranslatorApp(tk.Tk):
             return
 
         engine = self.engine_var.get()
+
+        if "Antigravity" in engine:
+            lang = self.lang_var.get().strip() or "pt-br"
+            prompt = f"Por favor, use a skill bbm-plan para traduzir o livro '{book_path}' para o idioma '{lang}'."
+            self.log("\n========================================================\n")
+            self.log("Iniciando sessao do Antigravity CLI com a skill bbm-plan...\n")
+            self.log(f"Livro: {book_path}\n")
+            self.log(f"Idioma: {lang}\n")
+            self.log("O agente Antigravity assumira o processo em modo plano.\n")
+            self.log("========================================================\n")
+            try:
+                subprocess.Popen(["cmd.exe", "/c", "start", "agy", "chat", prompt], cwd=BASE_DIR)
+            except Exception as e:
+                messagebox.showerror("Erro", f"Falha ao abrir Antigravity CLI: {e}")
+            return
+
         cmd = [VENV_PYTHON, "make_book.py", "--book_name", book_path, "--language", self.lang_var.get().strip() or "pt-br"]
 
         if "Codex" in engine:
