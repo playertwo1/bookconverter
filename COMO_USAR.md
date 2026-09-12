@@ -12,27 +12,28 @@ O projeto foi baixado e configurado com um ambiente virtual Python (`.venv`) con
 
 ## 2. Formas Fáceis de Executar (1 Clique)
 
-### 🖱️ Opção 1: Janela Visual (Aplicativo Gráfico)
+### 🤖 Opção A: Traduzir Direto com Antigravity CLI
+Dê dois cliques ou arraste o seu livro sobre:
+👉 **`traduzir_com_antigravity.bat`**
+- Inicia automaticamente o agente do Antigravity no terminal com a skill `bbm-plan`.
+- Inspeciona o livro, descarta ruídos estruturais e traduz com máxima inteligência literária.
+
+### ⚡ Opção B: Traduzir Direto com Codex CLI
+Dê dois cliques ou arraste o seu livro sobre:
+👉 **`traduzir_com_codex.bat`**
+- Conecta diretamente ao Codex CLI (usando sua assinatura do ChatGPT Plus no computador).
+- Traduz os parágrafos de forma rápida e bilíngue em português brasileiro.
+
+### 🖱️ Opção C: Janela Visual (Aplicativo Gráfico)
 Dê dois cliques no arquivo:
 👉 **`traduzir_gui.bat`**
-- Abre uma interface visual amigável com botão para escolher o livro, menu para selecionar o motor (Codex CLI, Antigravity CLI, Gemini, Tradutor Grátis, OpenAI, Claude), caixas de seleção de opções e console de log em tempo real.
+- Abre uma interface gráfica completa para quem prefere selecionar opções e acompanhar o progresso com o mouse.
 
-### ⚡ Opção 2: Script Interativo no Terminal
+### 📋 Opção D: Menu Interativo no Terminal
 Dê dois cliques no arquivo:
 👉 **`traduzir.bat`**
-- Abre uma janela nativa do Windows Explorer para você escolher o arquivo com o mouse (ou basta **arrastar e soltar** o livro `.epub` sobre o `.bat`!).
-- Permite escolher entre Codex CLI, Antigravity CLI, Gemini, Google Tradutor ou OpenAI.
+- Apresenta um menu numerado para escolher qualquer motor (Codex, Antigravity, Gemini, Google Grátis, OpenAI).
 
-### 🤖 Opção 3: Tradução Direta com Antigravity CLI (`agy`)
-Dê dois cliques no arquivo:
-👉 **`traduzir_agy.bat`**
-- Permite selecionar ou arrastar o livro para iniciar diretamente o agente do Antigravity com a skill nativa `bbm-plan`!
-
-Ou execute no terminal ou no chat do Antigravity:
-```powershell
-agy chat "Por favor, use a skill bbm-plan para traduzir o livro test_books/animal_farm.epub para português brasileiro."
-```
-> O Antigravity utiliza a skill `.agents/skills/bbm-plan` inclusa no projeto para inspecionar a estrutura do livro, gerar o plano de tradução, descartar cabeçalhos/rodapés indesejados e traduzir com qualidade literária.
 
 
 ---
