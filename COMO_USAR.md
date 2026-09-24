@@ -5,8 +5,9 @@ O projeto foi baixado e configurado com um ambiente virtual Python (`.venv`) con
 ---
 
 ## 1. Onde está o projeto
-- **Pasta:** `C:\Users\fael\Downloads\bilingual_book_maker`
-- **Ambiente Virtual:** `C:\Users\fael\Downloads\bilingual_book_maker\.venv`
+- **Repositório:** `playertwo1/bookconverter`
+- **Pasta local:** `%USERPROFILE%\projetos\bookconverter` (ou onde você clonou)
+- **Ambiente Virtual:** `.venv` local na pasta do projeto
 
 ---
 
@@ -42,7 +43,7 @@ Dê dois cliques no arquivo:
 
 Abra o terminal (PowerShell) na pasta:
 ```powershell
-cd C:\Users\fael\Downloads\bilingual_book_maker
+cd $HOME\projetos\bookconverter
 .\.venv\Scripts\python.exe make_book.py [opções]
 ```
 
