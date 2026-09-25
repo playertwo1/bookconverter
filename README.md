@@ -36,6 +36,52 @@
 > git push origin main
 > ```
 
+## 🛠️ Instalação no Windows (passo a passo)
+
+**1. Pré-requisitos**
+- [Python 3.10 ou superior](https://www.python.org/downloads/): na instalação, marque **"Add python.exe to PATH"** e mantenha marcada a opção **"tcl/tk and IDLE"** (necessária para a interface gráfica).
+- [Git para Windows](https://git-scm.com/download/win).
+- Opcional: [Codex CLI](https://developers.openai.com/codex/cli) (para traduzir com a assinatura do ChatGPT Plus) e/ou Antigravity CLI (`agy`).
+
+**2. Baixar o projeto** (no PowerShell)
+```powershell
+mkdir $env:USERPROFILE\projetos -Force
+cd $env:USERPROFILE\projetos
+git clone https://github.com/playertwo1/bookconverter.git
+cd bookconverter
+```
+
+**3. Criar o ambiente virtual e instalar as dependências**
+```powershell
+.\setup.bat
+```
+Isso cria a pasta `.venv` e instala tudo do `requirements.txt`. Precisa ser feito só uma vez (ou de novo se a pasta `.venv` for apagada/o projeto for movido).
+
+**4. Abrir o tradutor**
+```powershell
+.\traduzir_gui.bat
+```
+Ou dê dois cliques em `traduzir_gui.bat` no Explorer. Outras opções: `traduzir.bat` (menu no terminal), `traduzir_com_codex.bat`, `traduzir_com_antigravity.bat`.
+
+> No PowerShell, scripts da pasta atual precisam do prefixo `.\` (ex.: `.\setup.bat`).
+
+**5. Atualizar para a versão mais recente**
+```powershell
+cd $env:USERPROFILE\projetos\bookconverter
+git stash            # guarda alterações locais, se houver
+git pull origin main
+.\setup.bat          # só se o requirements.txt mudou
+```
+
+**Problemas comuns**
+- *A janela não abre:* rode `.\setup.bat` e tente de novo; se persistir, veja o arquivo `gui_error.log` na pasta do projeto.
+- *"Ambiente virtual .venv não encontrado":* rode `.\setup.bat`.
+- *Erro de `tkinter`:* reinstale o Python marcando "tcl/tk and IDLE".
+- *Erro com `codex`:* instale o Codex CLI e faça login com `codex login`.
+- *`git pull` reclama de "local changes":* rode `git stash` antes.
+
+Mais detalhes de uso: [`COMO_USAR.md`](./COMO_USAR.md).
+
 **[中文](./README-CN.md) | English**
 
 
