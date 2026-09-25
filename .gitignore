@@ -167,3 +167,4 @@ output/
 bbm_providers.json
 .gui_config.txt
 
+gui_error.log

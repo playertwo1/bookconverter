@@ -3,13 +3,32 @@ import sys
 import shutil
 import subprocess
 import threading
+import queue
+import traceback
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-VENV_PYTHON = os.path.join(BASE_DIR, ".venv", "Scripts", "python.exe")
-if not os.path.exists(VENV_PYTHON):
-    VENV_PYTHON = sys.executable
+ERROR_LOG = os.path.join(BASE_DIR, "gui_error.log")
+
+
+def find_python():
+    # Prefere python.exe (console) do .venv local; pythonw.exe nao serve para subprocessos com saida
+    for cand in (
+        os.path.join(BASE_DIR, ".venv", "Scripts", "python.exe"),
+        os.path.join(BASE_DIR, ".venv", "bin", "python"),
+    ):
+        if os.path.exists(cand):
+            return cand
+    exe = sys.executable
+    if os.path.basename(exe).lower() == "pythonw.exe":
+        console = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.exists(console):
+            return console
+    return exe
+
+
+VENV_PYTHON = find_python()
 
 CONFIG_FILE = os.path.join(BASE_DIR, ".gui_config.txt")
 
@@ -43,8 +62,11 @@ class TranslatorApp(tk.Tk):
         except Exception:
             pass
 
-        self.create_widgets()
+        self.log_queue = queue.Queue()
         self.running_proc = None
+        self.create_widgets()
+        self.after(100, self._drain_log_queue)
+        self.log(f"Python usado para traduzir: {VENV_PYTHON}\n")
 
     def create_widgets(self):
         main_frame = ttk.Frame(self, padding="15 15 15 15")
@@ -214,8 +236,22 @@ class TranslatorApp(tk.Tk):
             self.check_checkpoint(chosen)
 
     def log(self, text):
-        self.log_text.insert(tk.END, text)
-        self.log_text.see(tk.END)
+        # Thread-safe: widgets Tk so podem ser alterados na thread principal
+        self.log_queue.put(text)
+
+    def _drain_log_queue(self):
+        try:
+            while True:
+                item = self.log_queue.get_nowait()
+                if item is None:
+                    self.btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
+                    self.btn_stop.configure(state=tk.DISABLED)
+                    continue
+                self.log_text.insert(tk.END, item)
+                self.log_text.see(tk.END)
+        except queue.Empty:
+            pass
+        self.after(100, self._drain_log_queue)
 
     def start_translation(self):
         book_path = self.file_path_var.get().strip()
@@ -281,7 +317,7 @@ class TranslatorApp(tk.Tk):
                 messagebox.showerror("Aviso", "Por favor, insira sua Anthropic API Key.")
                 return
             save_key(key)
-            cmd.extend(["--api_format", "anthropic", "--key", key, "-m", "claude-3-5-sonnet-20241022"])
+            cmd.extend(["--api_format", "anthropic", "--key", key, "-m", "claude-sonnet-5"])
 
         if self.test_var.get() and not (has_checkpoint and self.resume_var.get()):
             cmd.append("--test")
@@ -298,10 +334,19 @@ class TranslatorApp(tk.Tk):
         thread.start()
 
     def _run_process(self, cmd):
+        env = os.environ.copy()
+        # Evita UnicodeEncodeError (cp1252) no Windows quando a saida e redirecionada
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             self.running_proc = subprocess.Popen(
                 cmd,
                 cwd=BASE_DIR,
+                env=env,
+                creationflags=flags,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -320,15 +365,32 @@ class TranslatorApp(tk.Tk):
         except Exception as e:
             self.log(f"\n[ERRO]: {e}\n")
         finally:
-            self.btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
-            self.btn_stop.configure(state=tk.DISABLED)
             self.running_proc = None
+            self.log_queue.put(None)
 
     def stop_translation(self):
         if self.running_proc and self.running_proc.poll() is None:
             self.running_proc.terminate()
             self.log("\n[CANCELADO] Processo interrompido pelo usuário.\n")
 
+def main():
+    try:
+        app = TranslatorApp()
+        app.mainloop()
+    except Exception:
+        # pythonw nao mostra erros: grava em arquivo e avisa o usuario
+        err = traceback.format_exc()
+        try:
+            with open(ERROR_LOG, "w", encoding="utf-8") as f:
+                f.write(err)
+        except Exception:
+            pass
+        try:
+            messagebox.showerror("Erro ao abrir o tradutor", f"{err}\n\nDetalhes salvos em {ERROR_LOG}")
+        except Exception:
+            pass
+        raise
+
+
 if __name__ == "__main__":
-    app = TranslatorApp()
-    app.mainloop()
+    main()
