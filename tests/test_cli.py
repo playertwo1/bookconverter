@@ -324,7 +324,7 @@ def test_the_openai_format_defaults_to_a_model(tmp_path):
         "--book_name", str(src), "--key", "sk-test", "--test", "--test_num", "1"
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "offline model list: ['gpt-5.6-luna']" in proc.stdout
+    assert "offline model list: ['gpt-6-luna']" in proc.stdout
 
 
 def test_an_old_key_flag_alone_lands_on_the_default_model(tmp_path):
@@ -336,7 +336,7 @@ def test_an_old_key_flag_alone_lands_on_the_default_model(tmp_path):
         "--book_name", str(src), "--openai_key", "sk-test", "--test", "--test_num", "1"
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "offline model list: ['gpt-5.6-luna']" in proc.stdout
+    assert "offline model list: ['gpt-6-luna']" in proc.stdout
     assert "gpt-3.5-turbo" not in proc.stdout
 
 
@@ -643,7 +643,8 @@ def test_an_unknown_provider_names_both_config_files(tmp_path):
     assert proc.returncode != 0
     assert "ghost" in output
     assert "bbm_providers.json" in output
-    assert ".bbm/providers.json" in output
+    global_config_path = str(Path.home() / ".bbm" / "providers.json")
+    assert global_config_path in output
 
 
 def test_orcarouter_needs_no_endpoint_and_reads_its_own_key(tmp_path):

@@ -271,7 +271,7 @@ class TranslatorApp(tk.Tk):
             self.log("O agente Antigravity assumira o processo em modo plano.\n")
             self.log("========================================================\n")
             try:
-                subprocess.Popen(["cmd.exe", "/c", "start", "agy", "chat", prompt], cwd=BASE_DIR)
+                subprocess.Popen(["agy", "--prompt-interactive", prompt], cwd=BASE_DIR)
             except Exception as e:
                 messagebox.showerror("Erro", f"Falha ao abrir Antigravity CLI: {e}")
             return

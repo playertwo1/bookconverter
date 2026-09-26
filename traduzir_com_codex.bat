@@ -55,18 +55,18 @@ if exist "%CHECKPOINT_FILE%" (
         set "RESUME_FLAG=--resume"
         echo [OK] O processo continuara de onde foi interrompido!
     ) else (
-        echo [SEGURANCA] Criando copia de backup do checkpoint (.bak)...
+        echo [SEGURANCA] Criando copia de backup do checkpoint .bak...
         copy /y "%CHECKPOINT_FILE%" "%CHECKPOINT_FILE%.bak" >nul 2>&1
         echo [OK] Iniciando traducao do comeco.
     )
     echo.
 )
 
-if "%RESUME_FLAG%"=="" (
-    echo Deseja fazer apenas um TESTE rapido (primeiros paragrafos)?
-    set /p TEST_CHOICE="Modo teste? (S/N, Padrao: S): "
-    if "%TEST_CHOICE%"=="" set "TEST_CHOICE=S"
-    if /i "%TEST_CHOICE%"=="S" (
+if "!RESUME_FLAG!"=="" (
+    echo Deseja fazer apenas um TESTE rapido, primeiros paragrafos?
+    set /p TEST_CHOICE="Modo teste? S/N, padrao S: "
+    if "!TEST_CHOICE!"=="" set "TEST_CHOICE=S"
+    if /i "!TEST_CHOICE!"=="S" (
         set "TEST_FLAG=--test"
     ) else (
         set "TEST_FLAG="
@@ -91,9 +91,12 @@ echo ========================================================
 echo.
 
 "%PY%" "%~dp0make_book.py" --book_name "%BOOK_FILE%" --api_format codex --language pt-br %RESUME_FLAG% %TEST_FLAG% %SINGLE_FLAG%
+set "TRANSLATE_EXIT=!ERRORLEVEL!"
+if not "!TRANSLATE_EXIT!"=="0" echo [ERRO] Traducao/Codex terminou com codigo !TRANSLATE_EXIT!.
 
 echo.
 echo ========================================================
 echo Processo finalizado!
 echo ========================================================
 pause
+exit /b !TRANSLATE_EXIT!
