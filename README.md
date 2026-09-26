@@ -36,51 +36,164 @@
 > git push origin main
 > ```
 
-## 🛠️ Instalação no Windows (passo a passo)
+## 🛠️ Manual completo de instalação e uso (Windows / PowerShell)
 
-**1. Pré-requisitos**
-- [Python 3.10 ou superior](https://www.python.org/downloads/): na instalação, marque **"Add python.exe to PATH"** e mantenha marcada a opção **"tcl/tk and IDLE"** (necessária para a interface gráfica).
-- [Git para Windows](https://git-scm.com/download/win).
-- Opcional: [Codex CLI](https://developers.openai.com/codex/cli) (para traduzir com a assinatura do ChatGPT Plus) e/ou Antigravity CLI (`agy`).
+Este manual assume uma máquina "do zero" — sem nada instalado — e cobre tudo que é preciso fazer para o tradutor funcionar, do jeito que este fork foi pensado para ser reutilizado em qualquer computador.
 
-**2. Baixar o projeto** (no PowerShell)
+### 1. Pré-requisitos
+
+| Item | Por quê | Onde pegar |
+|---|---|---|
+| **Python 3.10 ou superior** | O motor de tradução (`make_book.py`) é escrito em Python | [python.org/downloads](https://www.python.org/downloads/) |
+| **Git para Windows** | Para clonar e atualizar o repositório | [git-scm.com/download/win](https://git-scm.com/download/win) |
+| Opcional: **Codex CLI** | Só se quiser traduzir usando a assinatura do ChatGPT Plus (rota `--api_format codex`), sem gastar chave de API separada | [developers.openai.com/codex/cli](https://developers.openai.com/codex/cli) |
+| Opcional: **Antigravity CLI** (`agy`) | Só se quiser traduzir via agente de codificação (`traduzir_com_antigravity.bat`) | conforme instalação própria da ferramenta |
+
+**Na instalação do Python**, na tela de opções, marque:
+- ✅ **"Add python.exe to PATH"** (essencial — sem isso o `python` não é reconhecido no terminal)
+- ✅ **"tcl/tk and IDLE"** (necessário para a interface gráfica `traduzir_gui.bat`, que usa Tkinter)
+
+Depois de instalar, confirme abrindo um novo PowerShell e checando as versões instaladas de Python e do Git.
+
+### 2. Baixar o projeto
+
+Abra o **PowerShell** (não precisa ser administrador) e rode:
 ```powershell
 mkdir $env:USERPROFILE\projetos -Force
 cd $env:USERPROFILE\projetos
 git clone https://github.com/playertwo1/bookconverter.git
 cd bookconverter
 ```
+Isso cria a pasta `%USERPROFILE%\projetos\bookconverter` com todo o código. Repositório de origem: [github.com/playertwo1/bookconverter](https://github.com/playertwo1/bookconverter).
 
-**3. Criar o ambiente virtual e instalar as dependências**
+### 3. Criar o ambiente virtual e instalar as dependências
+
 ```powershell
 .\setup.bat
 ```
-Isso cria a pasta `.venv` e instala tudo do `requirements.txt`. Precisa ser feito só uma vez (ou de novo se a pasta `.venv` for apagada/o projeto for movido).
+> No PowerShell, scripts da pasta atual precisam do prefixo `.\` (ex.: `.\setup.bat`, não só `setup.bat`).
 
-**4. Abrir o tradutor**
+O que esse script faz, por dentro (para quem quiser entender ou reproduzir manualmente):
+```powershell
+python -m venv .venv                                   # cria o ambiente virtual isolado, pasta .venv/
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt   # instala todas as dependências travadas por hash
+```
+Isso precisa ser feito **só uma vez** por máquina/clone. Rode de novo apenas se:
+- a pasta `.venv` for apagada, ou
+- o projeto for movido de pasta, ou
+- o `requirements.txt` mudar após um `git pull`.
+
+**Por que um ambiente virtual (`.venv`) e não instalar direto no Python do sistema?** Evita conflito de versões de biblioteca com outros programas Python da máquina. Todos os `.bat` do projeto já apontam para `.venv\Scripts\python.exe` automaticamente — você não precisa ativar o venv manualmente.
+
+### 4. Configurar as chaves de API (apenas se for usar um provedor pago)
+
+Você **não precisa de nenhuma chave** para testar com o Google Tradutor grátis (`--api_format google`) ou para usar sua assinatura do Codex CLI (`--api_format codex`, se já tiver `codex login` feito).
+
+Para usar OpenAI, Gemini, Claude/Anthropic, Groq, xAI, etc., existem duas formas:
+
+**Opção A — passar a chave direto no comando** (mais simples para testar uma vez):
+```powershell
+.\.venv\Scripts\python.exe make_book.py --book_name "test_books\animal_farm.epub" --api_format openai --key "sk-..." --language "pt-br" --test
+```
+
+**Opção B — arquivo de configuração `providers.json`** (recomendado para uso recorrente, não precisa digitar a chave toda vez):
+```powershell
+copy bbm_providers.example.json bbm_providers.json
+notepad bbm_providers.json
+```
+Edite `base_url`, `default_models` e `env_key` (ou a chave direto) para o provedor desejado, salve, e use:
+```powershell
+.\.venv\Scripts\python.exe make_book.py --book_name "test_books\animal_farm.epub" --provider openai --test
+```
+O arquivo `bbm_providers.json` na pasta do projeto tem prioridade sobre `~/.bbm/providers.json` (configuração global do usuário, em `C:\Users\<seu_usuario>\.bbm\providers.json`), que por sua vez tem prioridade sobre o exemplo padrão do repositório. Nenhum desses arquivos com chave real deve ser commitado — o `.gitignore` já cobre `bbm_providers.json`.
+
+### 5. Abrir o tradutor
+
+Quatro formas, todas equivalentes na tradução final, diferindo só na interface:
+
+| Script | O que faz |
+|---|---|
+| `traduzir_gui.bat` | Abre a interface gráfica (Tkinter): escolher livro(s), motor, acompanhar % de progresso, pausar/retomar. **Recomendado para a maioria dos usos.** |
+| `traduzir.bat` | Menu numerado no terminal para escolher o motor (Codex, Antigravity, Gemini, Google Grátis, OpenAI) |
+| `traduzir_com_codex.bat` | Vai direto para a rota Codex CLI (usa a assinatura do ChatGPT Plus) |
+| `traduzir_com_antigravity.bat` | Vai direto para o agente Antigravity CLI com a skill `bbm-plan` |
+
+Rode com:
 ```powershell
 .\traduzir_gui.bat
 ```
-Ou dê dois cliques em `traduzir_gui.bat` no Explorer. Outras opções: `traduzir.bat` (menu no terminal), `traduzir_com_codex.bat`, `traduzir_com_antigravity.bat`.
+ou dê duplo clique no arquivo pelo Explorer do Windows. Também é possível arrastar o arquivo do livro sobre `traduzir_com_codex.bat` ou `traduzir_com_antigravity.bat` para traduzir direto.
 
-> No PowerShell, scripts da pasta atual precisam do prefixo `.\` (ex.: `.\setup.bat`).
+### 6. Rodar manualmente pela linha de comando (avançado)
 
-**5. Atualizar para a versão mais recente**
+Para quem quer controle total sobre os parâmetros:
 ```powershell
 cd $env:USERPROFILE\projetos\bookconverter
-git stash            # guarda alterações locais, se houver
-git pull origin main
-.\setup.bat          # só se o requirements.txt mudou
+.\.venv\Scripts\python.exe make_book.py --book_name "caminho\do\livro.epub" --api_format openai --key "sk-..." --language "pt-br" --use_context session
 ```
 
-**Problemas comuns**
-- *A janela não abre:* rode `.\setup.bat` e tente de novo; se persistir, veja o arquivo `gui_error.log` na pasta do projeto.
-- *"Ambiente virtual .venv não encontrado":* rode `.\setup.bat`.
-- *Erro de `tkinter`:* reinstale o Python marcando "tcl/tk and IDLE".
-- *Erro com `codex`:* instale o Codex CLI e faça login com `codex login`.
-- *`git pull` reclama de "local changes":* rode `git stash` antes.
+Parâmetros mais usados:
+- `--book_name`: caminho do arquivo (epub/txt/md/srt/pdf)
+- `--api_format`: `openai`, `anthropic`, `gemini`, `qwen`, `groq`, `xai`, `litellm`, `codex`, `google` (grátis), `deepl`, `deeplfree`
+- `--language "pt-br"`: idioma de destino (já usado por padrão em todos os `.bat` deste fork)
+- `--key`: chave de API (se não usar `providers.json`)
+- `--model`: modelo específico (padrão: `gpt-6-luna` na rota openai/codex)
+- `--test`: traduz só os primeiros parágrafos, para testar rápido antes de rodar o livro inteiro
+- `--single_translate`: gera apenas o arquivo traduzido, sem manter o texto original ao lado (bilíngue)
+- `--resume`: continua uma tradução interrompida a partir do checkpoint salvo
+- `--use_context session`: mantém coerência de tradução entre parágrafos/capítulos (recomendado)
 
-Mais detalhes de uso: [`COMO_USAR.md`](./COMO_USAR.md).
+Livro de teste incluído no repositório: `test_books\animal_farm.epub`.
+
+### 7. Pausar e retomar uma tradução
+
+Se a tradução for interrompida (queda de energia, `Ctrl+C`, cota esgotada), o sistema salva um checkpoint a cada parágrafo (arquivo oculto `.{nome_do_livro}.temp.bin`, na mesma pasta do livro). Ao rodar de novo o mesmo comando (ou reabrir o livro na GUI), o script detecta o checkpoint e pergunta se quer continuar de onde parou (`--resume`) — sem retrabalho nem gasto de créditos repetido.
+
+### 8. Atualizar para a versão mais recente do seu fork
+
+```powershell
+cd $env:USERPROFILE\projetos\bookconverter
+git stash            # guarda alterações locais não commitadas, se houver
+git pull origin main
+.\setup.bat          # só se o requirements.txt tiver mudado
+```
+
+### 9. Sincronizar com o projeto original (upstream)
+
+Este fork é baseado em [yihong0618/bilingual_book_maker](https://github.com/yihong0618/bilingual_book_maker). Para trazer melhorias feitas lá:
+```powershell
+git remote add upstream https://github.com/yihong0618/bilingual_book_maker.git   # só na primeira vez
+git fetch upstream
+git checkout main
+git merge upstream/main
+git push origin main
+```
+
+### 10. Resolução de problemas comuns
+
+| Sintoma | Causa provável | Solução |
+|---|---|---|
+| A janela da GUI não abre | `.venv` incompleto ou Tkinter ausente | Rode `.\setup.bat` de novo; verifique `gui_error.log` na pasta do projeto |
+| `"python" não é reconhecido` | Python não está no PATH | Reinstale marcando "Add python.exe to PATH" |
+| `"Ambiente virtual .venv não encontrado"` | `setup.bat` nunca rodou ou pasta foi apagada | Rode `.\setup.bat` |
+| Erro relacionado a `tkinter` | Python instalado sem o componente Tcl/Tk | Reinstale o Python marcando "tcl/tk and IDLE" |
+| Erro na rota `codex` | Codex CLI não instalado ou sem login | Instale o Codex CLI e rode `codex login` |
+| `git pull` reclama de "local changes" | Alterações locais não commitadas | Rode `git stash` antes do `pull` |
+| Script `.bat` não executa no PowerShell | Faltou o prefixo `.\` | Use `.\nome_do_script.bat`, não só `nome_do_script.bat` |
+
+### 11. Reutilizar este projeto em outra máquina — resumo rápido
+
+```powershell
+mkdir $env:USERPROFILE\projetos -Force; cd $env:USERPROFILE\projetos
+git clone https://github.com/playertwo1/bookconverter.git; cd bookconverter
+.\setup.bat
+.\traduzir_gui.bat
+```
+Quatro comandos, do zero ao tradutor funcionando (mais a instalação prévia do Python e Git, se ainda não estiverem na máquina).
+
+Mais detalhes de uso (formato alternativo deste manual): [`COMO_USAR.md`](./COMO_USAR.md).
+
+Roadmap de evolução futura (bot de Telegram como front-end): [`bot/ROADMAP.md`](./bot/ROADMAP.md).
 
 **[中文](./README-CN.md) | English**
 
