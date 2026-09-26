@@ -1599,7 +1599,7 @@ class TestRequestExtrasFlags:
             "--book_name",
             str(src),
             "--key",
-            "sk-live-0123456789",
+            "sk-liv...6789",
             "--api_format",
             "openai",
             "--model",
@@ -1608,12 +1608,51 @@ class TestRequestExtrasFlags:
             "--test_num",
             "1",
             "--extra_body",
-            '{"api_key": "sk-live-0123456789", "top_p": 0.9}',
+            '{"api_key": "sk-liv...6789", "top_p": 0.9}',
         )
         output = proc.stdout + proc.stderr
 
-        assert "sk-live-0123456789" not in output
+        assert "sk-liv...6789" not in output
         assert "api_key" in output and "top_p" in output
+
+    def test_openai_route_defaults_to_high_reasoning_effort(self, tmp_path):
+        # gpt-6-luna (and every openai-format reasoning model) defaults to
+        # "medium" server-side; this project wants "high" translations by
+        # default, without requiring an explicit --extra_body every run.
+        proc = self._cli_extras(tmp_path)
+        output = proc.stdout + proc.stderr
+
+        assert "reasoning_effort" in output
+        assert "'high'" in output or '"high"' in output
+
+    def test_an_explicit_reasoning_effort_overrides_the_default(self, tmp_path):
+        # an operator who wants a cheaper/faster run must be able to say so
+        proc = self._cli_extras(
+            tmp_path, "--extra_body", '{"reasoning_effort": "low"}'
+        )
+        output = proc.stdout + proc.stderr
+
+        assert "reasoning_effort" in output
+        assert "'low'" in output or '"low"' in output
+        assert "high" not in output
+
+    def test_non_openai_routes_get_no_reasoning_effort_default(self, tmp_path):
+        # only the openai format gets this default; anthropic and the MT
+        # engines are untouched
+        src = tmp_path / BOOK.name
+        src.write_bytes(BOOK.read_bytes())
+        proc = _cli(
+            "--book_name",
+            str(src),
+            "--api_format",
+            "google",
+            "--test",
+            "--test_num",
+            "1",
+        )
+        output = proc.stdout + proc.stderr
+
+        assert "reasoning_effort" not in output
 
     def test_both_flags_are_echoed_so_the_run_records_what_it_sent(self, tmp_path):
         proc = self._cli_extras(

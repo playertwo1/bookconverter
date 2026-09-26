@@ -2596,7 +2596,7 @@ def main():
     # Request extras, on the routes that build a request these can join.
     # Setting an arbitrary attribute on the others used to print success and
     # then silently drop the fields.
-    if options.extra_body or options.extra_headers:
+    if options.extra_body or options.extra_headers or api_format == "openai":
         extras_given = [
             flag
             for flag, value in (
@@ -2609,13 +2609,14 @@ def main():
             # Named by capability, not by format: `groq`, `xai`, `litellm`
             # and `orcarouter` are the openai request path and do take them,
             # and naming the format would have told those runs otherwise.
-            print(
-                f"[bold yellow]Warning:[/bold yellow] "
-                f"{' and '.join(extras_given)} "
-                f"{'is' if len(extras_given) == 1 else 'are'} ignored by the "
-                f"{api_format} route, which builds no request they could "
-                f"join; the run continues without them."
-            )
+            if extras_given:
+                print(
+                    f"[bold yellow]Warning:[/bold yellow] "
+                    f"{' and '.join(extras_given)} "
+                    f"{'is' if len(extras_given) == 1 else 'are'} ignored by the "
+                    f"{api_format} route, which builds no request they could "
+                    f"join; the run continues without them."
+                )
         else:
             extras = {}
             for flag, dest in (
@@ -2639,6 +2640,14 @@ def main():
                     )
                     exit(1)
                 extras[dest] = parsed
+            if api_format == "openai":
+                # gpt-6-luna (and every other openai-format reasoning model)
+                # defaults to "medium" effort when the caller does not ask
+                # for one; this project wants "high" by default for better
+                # translation quality, still overridable by an explicit
+                # --extra_body reasoning_effort.
+                extras.setdefault("extra_body", {})
+                extras["extra_body"].setdefault("reasoning_effort", "high")
             if "extra_headers" in extras and not all(
                 isinstance(v, str) for v in extras["extra_headers"].values()
             ):
