@@ -10,7 +10,7 @@
 > Todos os créditos pelo desenvolvimento do motor de tradução, integrações de APIs e arquitetura original pertencem a [yihong0618](https://github.com/yihong0618) e aos seus respectivos colaboradores.
 >
 > **Recursos adicionais incluídos nesta versão:**
-> - Interface gráfica simples para Windows via Tkinter (`tradutor_gui.py` e atalho `traduzir_gui.bat`)
+> - Interface gráfica simples para Windows via Tkinter (`tradutor_gui.py` e atalho `traduzir_gui.bat`), com **fila de vários livros em sequência**, barra de porcentagem por livro e opção de pausar/continuar
 > - Scripts facilitadores para Windows (`traduzir.bat`, `setup.bat`)
 > - Suporte nativo ao idioma Português Brasileiro (`pt-br`)
 > - Manual passo a passo em português: [`COMO_USAR.md`](./COMO_USAR.md)

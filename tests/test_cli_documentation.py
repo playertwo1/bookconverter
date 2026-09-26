@@ -110,6 +110,7 @@ _FOREIGN_FLAGS = frozenset(
         "--user",
         "--flag",
         "--git-common-dir",
+        "--prompt-interactive",
     }
 )
 
