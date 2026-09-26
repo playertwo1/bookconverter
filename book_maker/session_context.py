@@ -78,12 +78,12 @@ _CJK_CHARS_PER_TOKEN = 1.7
 # beside it (`SESSION_BUDGET_FLOOR`, 2400 -> 1200) would shrink per-request
 # history growth by about as much, so 4096 would hold roughly as many
 # *requests* of history as 8000 did before. The branch's price-tag eval
-# measured that and it did not hold: on animal_farm through gpt-5.6-luna,
+# measured that and it did not hold: on animal_farm through gpt-6-luna,
 # 300 units, compactions went 8 -> 19 and the session bill +27.3% against
 # the old defaults. C was raised here in response.
 #
 # The raise was then measured too, and the honest record is that it did not
-# work as intended (animal_farm / gpt-5.6-luna / 300 units, against the same
+# work as intended (animal_farm / gpt-6-luna / 300 units, against the same
 # old-defaults baseline of 33 requests and 283k tokens):
 #
 #     C=4096   63 requests   361k tokens (+27.3%)   19 compactions
@@ -686,7 +686,7 @@ def _flip_reversed(entries, target_language):
 
     Observed live (260913 eval B, deepseek): `利维坦 → Leviathan` beside
     correct pairs in the same block; and eval's prompt matrix caught
-    gpt-5.6-luna emitting a whole 16-of-16 block reversed under the correct
+    gpt-6-luna emitting a whole 16-of-16 block reversed under the correct
     instruction. Stored as written, such a pair tells a later window to
     render the target language back into the source — and it can never match
     anything either, since matching runs against *source* text.

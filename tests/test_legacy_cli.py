@@ -74,14 +74,14 @@ class TestOpenAIPresets:
 
     def test_a_real_model_id_passes_through_untouched(self):
         # --model now names an actual model; only the old aliases translate
-        assert rewrite("--model", "gpt-5.6-luna") == ["--model", "gpt-5.6-luna"]
-        assert notices("--model", "gpt-5.6-luna") == ""
+        assert rewrite("--model", "gpt-6-luna") == ["--model", "gpt-6-luna"]
+        assert notices("--model", "gpt-6-luna") == ""
 
     def test_a_vendor_prefixed_id_passes_through(self):
         # gateways address models as "vendor/model"
-        assert rewrite("--model", "openai/gpt-5.6-luna") == [
+        assert rewrite("--model", "openai/gpt-6-luna") == [
             "--model",
-            "openai/gpt-5.6-luna",
+            "openai/gpt-6-luna",
         ]
 
     def test_an_explicit_model_list_wins_over_the_preset_default(self):

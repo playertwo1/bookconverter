@@ -611,7 +611,7 @@ class TestRestartAtTheBudget:
         from book_maker.translator.codex_translator import Codex
 
         translator = Codex.__new__(Codex)
-        translator.model = "gpt-5.6-luna"
+        translator.model = "gpt-6-luna"
         translator.context_compact_at = 3000
         assert translator.classify_session().budget() == 3000
 

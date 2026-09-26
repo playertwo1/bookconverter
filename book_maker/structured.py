@@ -135,7 +135,7 @@ _SCHEMA_KEYS = {
 def unwrap_schema_echo(obj):
     """Return the answers when a model echoed the schema envelope around them.
 
-    Measured on gpt-5.6-luna, 3 of 15 live trials: asked for "a JSON object of
+    Measured on gpt-6-luna, 3 of 15 live trials: asked for "a JSON object of
     this exact shape" and handed a JSON *Schema*, the model replied with the
     envelope — `{"type": "object", "properties": {<the real answers>}, ...}` —
     and every answer sat one level too deep. That parses cleanly, so nothing

@@ -1554,11 +1554,11 @@ def test_the_price_table_finds_a_model_by_id_router_tail_or_prefix():
     from book_maker.translator.base_translator import PriceTable
 
     table = PriceTable(
-        {"gpt-5.6-luna": {"input": 0.2, "output": 1.2, "cached_input": 0.02}}
+        {"gpt-6-luna": {"input": 0.2, "output": 1.2, "cached_input": 0.02}}
     )
-    assert table.price_for("gpt-5.6-luna")["output"] == 1.2
-    assert table.price_for("openai/gpt-5.6-luna")["output"] == 1.2
-    assert table.price_for("gpt-5.6-luna-2026-07-30")["output"] == 1.2
+    assert table.price_for("gpt-6-luna")["output"] == 1.2
+    assert table.price_for("openai/gpt-6-luna")["output"] == 1.2
+    assert table.price_for("gpt-6-luna-2026-07-30")["output"] == 1.2
     assert table.price_for("gpt-5.6-terra") is None
     assert table.price_for(None) is None
 
@@ -1589,9 +1589,9 @@ def test_with_prices_the_bar_shows_spent_instead_of_tokens():
     from book_maker.translator.chatgptapi_translator import ChatGPTAPI
 
     t = ChatGPTAPI("k", "zh-hans")
-    t.model = "gpt-5.6-luna"
+    t.model = "gpt-6-luna"
     t.usage.prices = PriceTable(
-        {"gpt-5.6-luna": {"input": 0.2, "output": 1.2, "cached_input": 0.02}}
+        {"gpt-6-luna": {"input": 0.2, "output": 1.2, "cached_input": 0.02}}
     )
     t._note_usage(
         SimpleNamespace(

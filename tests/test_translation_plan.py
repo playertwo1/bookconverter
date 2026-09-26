@@ -3082,9 +3082,9 @@ class TestRerunCommandOwnsItsRunControl:
         assert "--book_name b.epub" in cmd
 
     def test_a_joined_test_num_is_stripped_too(self):
-        cmd = self._rerun(["--model", "gpt-5.6-luna", "--test_num=64"])
+        cmd = self._rerun(["--model", "gpt-6-luna", "--test_num=64"])
         assert "--test_num" not in cmd and "64" not in cmd
-        assert "--model gpt-5.6-luna" in cmd
+        assert "--model gpt-6-luna" in cmd
 
     def test_a_stale_resume_does_not_ride_along(self):
         # the handoff's full-run line adds --resume itself

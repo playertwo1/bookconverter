@@ -165,7 +165,7 @@ COMPACT_CAP_FIELDS = ("max_tokens", "max_completion_tokens")
 # only under it. That spelling is what the reasoning families answer to, and
 # on those the budget covers the reasoning *before* the reply: a cap sized for
 # the report alone is spent thinking, and the request comes back with an empty
-# message. Measured live (260913 smoke matrix, gpt-5.6-luna): every session
+# message. Measured live (260913 smoke matrix, gpt-6-luna): every session
 # cell lost its first compaction to exactly this — a billed request answering
 # nothing, the window kept, the report retried on the next unit.
 #

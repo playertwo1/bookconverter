@@ -103,7 +103,7 @@ Then tell them exactly what to edit and stop until they say it is done:
   `prices` block (`{"<model id>": {"input", "output", "cached_input"}}`,
   per million tokens; `currency` defaults to USD) makes the progress bar
   show `spent=$0.012` instead of token counts, and the closing line show
-  both. The example carries gpt-5.6-luna's list price. Ask for the price
+  both. The example carries gpt-6-luna's list price. Ask for the price
   when the user cares about the bill; a model without one puts the bar
   back on tokens, and the closing line names it.
 - `.env`: the variable `env_key` names, with the key as its value.
@@ -225,7 +225,7 @@ python make_book.py --book_name "$BOOK" --api_format codex --language "$LANG" \
   --plan-classify agent
 ```
 
-- **`--api_format codex` alone runs `gpt-5.6-luna`.** To name another
+- **`--api_format codex` alone runs `gpt-6-luna`.** To name another
   model, add `--model "$MODEL"` to it, and offer only ids the user's plan
   lists.
 - **No `--key`, no `--api_base`.** Run `codex login` once beforehand. The
@@ -423,7 +423,7 @@ so you can honour a request without guessing at legal values.
 
 | flag | values | default / recommended | choose otherwise when |
 |---|---|---|---|
-| `--model` | any model id the endpoint uses, verbatim; or `orcarouter` | the entry's `default_models`; unset on the openai format means `gpt-5.6-luna` | the user names a different model, or wants the OrcaRouter gateway, which `--model orcarouter` reaches with no `--api_base`. A ChatGPT plan is `--api_format codex` (§1c), not a `--model` value |
+| `--model` | any model id the endpoint uses, verbatim; or `orcarouter` | the entry's `default_models`; unset on the openai format means `gpt-6-luna` | the user names a different model, or wants the OrcaRouter gateway, which `--model orcarouter` reaches with no `--api_base`. A ChatGPT plan is `--api_format codex` (§1c), not a `--model` value |
 | `--model_list` | several ids, comma-separated | *unset*; one model goes in `--model` | rate limits force rotation. Naming a model in both flags is an error. Each id keeps its own prompt cache, so every switch re-pays the `--use_context session` history at full price |
 | `--key` | one key, or several comma-separated to rotate past rate limits | **never passed**; the entry's `env_key` (then `$BBM_API_KEY`, then `$OPENAI_API_KEY` / `$ANTHROPIC_API_KEY`) is read from the environment | never; omit on the `codex` route too |
 | `--api_format` | `openai`, `anthropic`, `codex`, `gemini`, `qwen`, `groq`, `xai`, `litellm`, `google`, `caiyun`, `deepl`, `deeplfree`, `tencent`, `customapi` | *unset*; inferred from `--api_base`, then from the model id | the run spends the user's ChatGPT plan (`codex`, §1c), or step 1b proved the guess wrong. The machine-translation formats cannot answer a question, so they are translation-only |

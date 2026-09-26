@@ -28,7 +28,7 @@ guess. Any model id reaches any endpoint; nothing has to be registered.
 | nothing: a local Codex sidecar on the user's plan | `--api_format codex`, no key, no base (SKILL.md §1c) |
 
 On the openai format `--model` may be left out; it defaults to
-`gpt-5.6-luna`. Every other format wants an id, and the anthropic format
+`gpt-6-luna`. Every other format wants an id, and the anthropic format
 errors without one.
 
 `codex` is the one route with no endpoint to probe. It is not a model id and
@@ -137,7 +137,7 @@ default_root = "https://api.anthropic.com" if shape == "anthropic" else OPENAI_S
 root = (entry.get("base_url") or default_root).rstrip("/")
 root = root[:-3] if root.endswith("/v1") else root
 key_var = entry.get("env_key") or "BBM_API_KEY"
-model = (entry.get("default_models") or [""])[0] or ("gpt-5.6-luna" if shape == "openai" else "")
+model = (entry.get("default_models") or [""])[0] or ("gpt-6-luna" if shape == "openai" else "")
 print(f"SHAPE={shape} ROOT={shlex.quote(root)} MODEL={shlex.quote(model)} KEY_VAR={key_var}")
 EOF
 )"
@@ -167,7 +167,7 @@ gateway), and OpenAI's own o-series/gpt-5 models reject `max_tokens`
 outright in favour of `max_completion_tokens`. A probe must test one thing.
 The repo's own probes send no cap for exactly this reason
 (`translator/capabilities.py`, `probe_structured_output` and
-`probe_model_route`); match them. A capped probe against gpt-5.6-luna came
+`probe_model_route`); match them. A capped probe against gpt-6-luna came
 back "'max_tokens' is not supported with this model" and confirmed nothing.
 The reply is a few tokens of "Hi!".
 

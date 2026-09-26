@@ -50,7 +50,7 @@ class TestCompactBudget:
     """
 
     def test_every_model_gets_the_same_budget(self):
-        for model in ("gpt-5.6-luna", "deepseek-v4-flash-0731", "glm-5.3"):
+        for model in ("gpt-6-luna", "deepseek-v4-flash-0731", "glm-5.3"):
             assert compact_budget_for(model) == DEFAULT_COMPACT_BUDGET
 
     def test_an_unknown_model_gets_it_too(self):

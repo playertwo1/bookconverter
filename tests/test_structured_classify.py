@@ -119,7 +119,7 @@ class TestJSONRecovery:
         assert extract_json_object(reply) == expected
 
     def test_schema_echo_is_unwrapped(self):
-        # measured on gpt-5.6-luna, 3 of 15 trials: the answers came back
+        # measured on gpt-6-luna, 3 of 15 trials: the answers came back
         # nested under the schema envelope, which parsed fine and linted to a
         # full page of "unsure" without a word of complaint
         echoed = {

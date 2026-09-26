@@ -2,7 +2,7 @@
 
 A measurement report, September 2026. This documents (a) the grouping
 strategy plan mode uses to batch translation units, (b) the paid
-evaluation (18 runs, `gpt-5.6-luna`, 3.27M tokens, three books from
+evaluation (18 runs, `gpt-6-luna`, 3.27M tokens, three books from
 [epub-samples](https://github.com/IDPF/epub-samples)) that the session-mode
 defaults for `--accumulated_num` and `--context-compact-at` come
 from, and (c) the follow-up fault-emergence sweep (76 cells, 923
@@ -60,7 +60,7 @@ short C damage translation continuity?
 Books: `childrens-literature` (literary prose, recurring character
 names), `moby-dick-mo` (long novel chapters), `epub30-spec` (short,
 repetitive technical units — the cache-friendly extreme). Every cell:
-official OpenAI endpoint, `gpt-5.6-luna`, `--language zh-hans`,
+official OpenAI endpoint, `gpt-6-luna`, `--language zh-hans`,
 `--use_context session`, cell sizes chosen so each run makes ~25
 requests.
 
@@ -399,7 +399,7 @@ in, which is exactly why it did not earn its complexity.
 
 ```
 python make_book.py --book_name childrens-literature.epub \
-  --model gpt-5.6-luna --key "$OPENAI_API_KEY" \
+  --model gpt-6-luna --key "$OPENAI_API_KEY" \
   --use_context session --language zh-hans \
   --test --test_num 301 --context-compact-at 4000 --accumulated_num 800
 ```
