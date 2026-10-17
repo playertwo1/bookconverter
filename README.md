@@ -14,6 +14,7 @@
 > - Scripts facilitadores para Windows (`traduzir.bat`, `setup.bat`)
 > - Suporte nativo ao idioma Português Brasileiro (`pt-br`)
 > - Manual passo a passo em português: [`COMO_USAR.md`](./COMO_USAR.md)
+> - Documentação do fork: [`STATE.md`](./STATE.md) (onde paramos), [`ROADMAP.md`](./ROADMAP.md), [`PROJECT.md`](./PROJECT.md), [`AGENTS.md`](./AGENTS.md) e [`CHANGELOG.md`](./CHANGELOG.md). Comandos de verificação: seção "Comandos" do `AGENTS.md`.
 >
 > ---
 >
