@@ -11,6 +11,7 @@ from anthropic import (
 )
 
 from .base_translator import Base
+from .reasoning import ANTHROPIC_NO_THINKING
 from ..config import config
 from ..session_context import (
     SEED_MAX_TOKENS,
@@ -168,6 +169,11 @@ class Claude(Base):
     SUPPORTS_SESSION_CONTEXT = True
     SUPPORTS_PARALLEL_CONTEXT = True
     SUPPORTS_REQUEST_EXTRAS = True
+    SUPPORTS_MESSAGE_BATCHES = True
+
+    # `--batch-api`: a `claude_batch.ClaudeBatchQueue` every translation
+    # request goes through (`_create`); None sends each one live.
+    batch_queue = None
 
     # Session-mode state, declared here so the window-mode path is well
     # defined on any instance — including the test fixtures that build one
@@ -271,6 +277,18 @@ class Claude(Base):
         the very content it just sent.
         """
         return self.session is None
+
+    def request_extra_body(self, model=None):
+        """See `Base.request_extra_body`.
+
+        One spelling, no negotiation: `thinking` is part of the anthropic
+        wire format itself rather than a vendor extension, so every endpoint
+        that speaks the format takes the field and there is nothing to learn
+        by being refused. `--extra_body` still wins the merge.
+        """
+        if not self.no_thinking:
+            return self.extra_body or None
+        return {**ANTHROPIC_NO_THINKING, **self.extra_body}
 
     def set_request_extras(self, extra_body=None, extra_headers=None):
         """See `Base.set_request_extras`. Headers ride on the client."""
@@ -474,7 +492,7 @@ class Claude(Base):
                 system=self.standing_instructions(),
                 temperature=self.temperature,
                 model=self.model,
-                extra_body=self.extra_body or None,
+                extra_body=self.request_extra_body(),
                 **self._cache_kwargs(),
             )
             self._note_usage(r)
@@ -540,7 +558,7 @@ class Claude(Base):
                 max_tokens=4096,
                 model=model or self.model,
                 messages=[{"role": "user", "content": prompt}],
-                extra_body=self.extra_body or None,
+                extra_body=self.request_extra_body(),
             )
         except (BadRequestError, UnprocessableEntityError) as e:
             self.warn_if_extras_refused(e)
@@ -550,25 +568,67 @@ class Claude(Base):
         self._note_usage(r, model)
         return _reply_text(r)
 
+    def attach_batch_queue(self, queue):
+        """Send translation requests through `queue` (`--batch-api`).
+
+        The batch calls get a client of their own, pinned to the key in use
+        now: a batch is read back with the credentials that created it, and
+        `rotate_key` moves the translation client on. Longer timeout too --
+        a create carries the whole book.
+        """
+        self.batch_queue = queue
+        self.batch_client = self.client.with_options(
+            api_key=self.client.api_key, timeout=600
+        )
+
+    def run_batch(self):
+        """Submit what the collection pass recorded and wait for it."""
+        self.batch_queue.run(self.batch_client, note_usage=self._note_usage)
+
+    def _create(self, **params):
+        """`messages.create`, or the batch's stored reply for the same request.
+
+        Returns `(message, replayed)`. A replayed reply was metered when the
+        batch was read, so the caller does not count it again. In the
+        collection pass a request with no stored reply raises
+        `BatchPending` from here, before anything is sent.
+        """
+        if self.batch_queue is not None:
+            stored = self.batch_queue.request(params)
+            if stored is not None:
+                return stored, True
+        return self.client.messages.create(**params), False
+
     def translate(self, text):
         self.rotate_key()
 
         # Create messages with context
         messages = self.create_messages(text, self.create_context_messages())
+        params = dict(
+            max_tokens=4096,
+            messages=messages,
+            system=self.standing_instructions(),
+            temperature=self.temperature,
+            model=self.model,
+            extra_body=self.request_extra_body(),
+            **self._cache_kwargs(),
+        )
+
+        # The EPUB loader's collection copy (`claude_batch`): every request
+        # is recorded and answered with its own source, stored reply or not,
+        # so the copy takes the same path through the book whatever the
+        # store already holds. A grouped request's source is the joined
+        # segments, which split back into exactly the segments sent.
+        if self.batch_queue is not None and self.batch_queue.stand_in:
+            self.batch_queue.collect(params)
+            return text
 
         try:
-            r = self.client.messages.create(
-                max_tokens=4096,
-                messages=messages,
-                system=self.standing_instructions(),
-                temperature=self.temperature,
-                model=self.model,
-                extra_body=self.extra_body or None,
-                **self._cache_kwargs(),
-            )
+            r, replayed = self._create(**params)
         except APIStatusError as e:
             self._explain_wrong_shape(e)
-        self._note_usage(r)
+        if not replayed:
+            self._note_usage(r)
         # Blocks first, fences second: the strip has to see the final joined
         # text, or a reply split across two text blocks ("```" + "译文```")
         # keeps its wrapper. Everything downstream — the batch splitter, the

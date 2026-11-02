@@ -7,22 +7,31 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg?style=flat-square&logo=python)](https://www.python.org/)
 [![Plataforma](https://img.shields.io/badge/Plataforma-Windows-0078D6.svg?style=flat-square&logo=windows)](https://www.microsoft.com/)
+[![Upstream](https://img.shields.io/badge/Upstream-yihong0618%2Fbilingual__book__maker-orange.svg?style=flat-square&logo=github)](https://github.com/yihong0618/bilingual_book_maker)
+[![Wiki Oficial](https://img.shields.io/badge/Wiki-Documenta%C3%A7%C3%A3o%20Oficial-purple.svg?style=flat-square&logo=gitbook)](https://github.com/yihong0618/bilingual_book_maker/wiki)
 [![Codex CLI](https://img.shields.io/badge/OpenAI-Codex%20CLI-10a37f.svg?style=flat-square&logo=openai)](https://developers.openai.com/codex/cli)
-[![Antigravity](https://img.shields.io/badge/Google-Antigravity%20CLI-4285F4.svg?style=flat-square&logo=google)](https://deepmind.google/)
 [![Google Drive](https://img.shields.io/badge/Nuvem-Google%20Drive%20Sync-34A853.svg?style=flat-square&logo=googledrive)](https://drive.google.com/)
 [![Licença](https://img.shields.io/badge/Licen%C3%A7a-MIT-green.svg?style=flat-square)](LICENSE)
 
-*Traduza livros inteiros (EPUB, PDF, TXT, MD, SRT) mantendo o formato original intacto, com controle total de **modelos**, **níveis de esforço de raciocínio (reasoning effort)**, **fila persistente de trabalhos**, **limpeza inteligente de disco** e **envio automático para o Google Drive**.*
+*Traduza livros inteiros (EPUB, PDF, TXT, MD, SRT) mantendo o formato original intacto, com controle total de **modelos**, **níveis de esforço de raciocínio (reasoning effort)**, **conversão de PDF para EPUB fluido**, **fila persistente de trabalhos**, **limpeza inteligente de disco** e **envio automático para o Google Drive**.*
 
 ---
 
 </div>
 
-## 📌 Sobre este Fork & Créditos
+## 📌 Sobre este Fork & Créditos ao Criador Original
 
-Este repositório ([playertwo1/bookconverter](https://github.com/playertwo1/bookconverter)) é uma edição aprimorada baseada no projeto original [**bilingual_book_maker**](https://github.com/yihong0618/bilingual_book_maker) de [@yihong0618](https://github.com/yihong0618).
+Este projeto ([playertwo1/bookconverter](https://github.com/playertwo1/bookconverter)) é um fork mantido e aprimorado a partir do extraordinário trabalho original [**bilingual_book_maker**](https://github.com/yihong0618/bilingual_book_maker), criado e arquitetado por [**@yihong0618**](https://github.com/yihong0618) com a colaboração da comunidade de código aberto.
 
-Todos os créditos fundamentais pelo motor de tradução e engenharia de prompts pertencem a [yihong0618](https://github.com/yihong0618) e seus colaboradores.
+> ### 👑 Reconhecimento & Créditos
+> - **Motor Central & Algoritmos:** A lógica de parsing de EPUB/PDF/Markdown/SRT, os algoritmos de particionamento greedy, o modo plan, a extração de PDFs via Docling/Datalab e a engenharia de prompts são criações originais de [yihong0618](https://github.com/yihong0618).
+> - **Documentação Aprofundada:** Conheça também a [Wiki Oficial do Upstream](https://github.com/yihong0618/bilingual_book_maker/wiki) para guias aprofundados sobre benchmarks de modelos e formatos de extração.
+> - **O que este Fork adiciona:**
+>   1. Interface gráfica completa em Tkinter para Windows com fila reordenável e persistente (`tradutor_gui.py` / `traduzir_gui.bat`);
+>   2. Seleção simplificada de modelos e níveis de esforço de raciocínio (`--effort low|medium|high|max`);
+>   3. Sincronização automática e reenvio em um clique com o Google Drive (pasta `Livros`);
+>   4. Limpeza inteligente pós-tradução sem retenção de arquivos intermediários ou duplicados;
+>   5. Scripts de inicialização interativos facilitados para Windows (`traduzir.bat`, `traduzir_com_codex.bat`, `traduzir_com_antigravity.bat`).
 
 ---
 
@@ -36,29 +45,37 @@ Todos os créditos fundamentais pelo motor de tradução e engenharia de prompts
 
 ### 1. 🖥️ Interface Gráfica Completa para Windows (`traduzir_gui.bat`)
 * **Fila de múltiplos livros:** Adicione vários livros de uma vez e acompanhe a tradução em sequência.
-* **Barra de progresso em tempo real:** Mostra a porcentagem exata de conclusão de cada livro e tempo estimado.
-* **Pausar e Retomar:** Pause a fila a qualquer momento sem perder o progresso salvo.
+* **Barra de progresso em tempo real:** Mostra a porcentagem exata de conclusão de cada livro e tempo restante estimado.
+* **Pausar e Retomar:** Pause a fila a qualquer momento sem perder os checkpoints intermediários salvos.
 * **Fila Persistente:** Se fechar o aplicativo ou desligar o PC, a fila é restaurada automaticamente ao reabrir (`.gui_queue.json`).
-* **Aba de Livros Concluídos:** Histórico de livros traduzidos com botões diretos para *Abrir Pasta*, *Abrir Arquivo* no leitor de e-books e *Enviar para o Google Drive*.
+* **Aba de Livros Concluídos:** Histórico de livros finalizados com botões diretos para *Abrir Pasta*, *Abrir Arquivo* no leitor de e-books e *Enviar para o Google Drive*.
 * **Memória de diretório:** Lembra a última pasta utilizada ao adicionar livros.
 
 ### 2. 🧠 Seleção de Modelo & Esforço de Raciocínio (`Reasoning Effort`)
-* **Escolha de Modelos:** Alterne facilmente entre modelos de alta capacidade (como `gpt-6-luna`, `gemini-4-argon`, `claude-sonnet-5`) ou modelos ultra rápidos e econômicos (`gpt-5-mini`, `gemini-3.8-flash`, `o3-mini`).
+* **Escolha de Modelos:** Alterne facilmente entre modelos de ponta (`gpt-6-luna`, `gemini-2.5-pro`, `claude-sonnet-5`) ou versões ultra econômicas (`gpt-5-mini`, `gemini-2.5-flash`, `o3-mini`).
 * **Nível de Esforço de Raciocínio (`--effort`):**
   * `max`: Máxima reflexão textual, ideal para passagens poéticas, metafóricas e termos complexos.
   * `high` (padrão): Alta fidelidade literária com análise de estilo e tom.
   * `medium`: Equilíbrio refinado entre velocidade, custo e qualidade.
   * `low`: Tradução rápida e direta para documentos operacionais.
 
-### 3. ☁️ Sincronização Automática com o Google Drive
+### 3. 📄 PDFs para EPUBs Fluidos e Reflowable (`--to-epub`)
+* **Leitura perfeita em e-readers:** Converte arquivos PDF em EPUBs reflowable com capítulos e índice estrutural (TOC), sem ficar preso ao layout rígido de página fixa.
+* **Fórmulas e Figuras:** Recorte automático de equações matemáticas como imagens e alinhamento preciso de legendas.
+* **Nuvem ou Local:** Suporte a extração local via **Docling** ou em nuvem sem instalar modelos pesados via **Datalab API** (`--pdf-parser datalab`).
+
+### 4. 💰 Economia de 50% com Claude Batch API (`--batch-api`)
+* Redução de até metade do custo em tokens para livros grandes em formato Markdown ou EPUB através do processamento assíncrono em lote da Anthropic.
+
+### 5. ☁️ Sincronização Automática com o Google Drive
 * **Upload Direto:** Ao concluir a tradução de qualquer livro (na GUI ou no terminal), o arquivo traduzido é enviado automaticamente para a sua pasta na nuvem (**pasta `Livros`**).
 * **Reenvio com 1 Clique:** Na aba de livros concluídos da interface gráfica, envie qualquer livro anterior para o Drive clicando em `☁️ Enviar para Google Drive`.
 * **Zero Configuração Extra:** Utiliza o utilitário integrado `gdrive` do sistema.
 
-### 4. 🧹 Limpeza Automática Segura
+### 6. 🧹 Limpeza Automática Segura
 * **Zero Lixo Residual:** Ao finalizar um livro com sucesso e validar a integridade do arquivo traduzido no disco, o sistema apaga com segurança os arquivos temporários, checkpoints intermediários (`.temp.bin`, `.bak`, `_plan.json`) e o livro original antigo, mantendo **apenas o livro traduzido pronto**.
 
-### 5. ⚡ Múltiplos Motores de IA
+### 7. ⚡ Múltiplos Motores de IA
 * **Codex CLI (ChatGPT Plus):** Traduz sem custos adicionais de tokens de API, utilizando sua assinatura do ChatGPT Plus diretamente no computador.
 * **Antigravity CLI (`agy`):** Integração autônoma com o agente de tradução literária sob demanda (`bbm-plan`).
 * **Google Gemini API:** Suporte nativo aos modelos `gemini-2.5-flash` e `gemini-2.5-pro`.
@@ -97,7 +114,7 @@ Execute o assistente automático:
 
 Você pode usar o tradutor de 4 formas diferentes, conforme a sua preferência:
 
-```
+```text
 ┌────────────────────────────────────────────────────────────────────────┐
 │                        FORMAS DE TRADUÇÃO                              │
 ├──────────────────────────┬─────────────────────────────────────────────┤
@@ -161,6 +178,11 @@ Você também pode acionar o script Python diretamente com argumentos detalhados
 | `--api_format` | Motor de tradução: `codex`, `openai`, `gemini`, `google`, `anthropic`, `groq`, `xai`, `qwen` |
 | `--model` / `-m` | Identificador do modelo (ex.: `gpt-6-luna`, `gpt-5-mini`, `gemini-2.5-flash`) |
 | `--effort` | Esforço de raciocínio para modelos compatíveis: `low`, `medium`, `high`, `max` |
+| `--to-epub` | Transforma PDFs em EPUBs fluidos com TOC e capítulos (novo no upstream!) |
+| `--pdf-parser` | Motor de PDF: `datalab` (nuvem, sem GPU) ou `docling` (local) |
+| `--batch-api` | Envio em lote com 50% de desconto na Anthropic (Claude) |
+| `--classify-model` | Classificador de tags do modo plan (`agent`, `jev` ou nome de modelo) |
+| `--no-thinking` | Desativa reasoning em modelos pensantes que suportam a flag |
 | `--language` | Idioma de destino (padrão: `pt-br`) |
 | `--single_translate` | Gera apenas o livro traduzido (sem manter o parágrafo original lado a lado) |
 | `--resume` | Retoma o trabalho exatamente de onde parou em caso de interrupção |
@@ -176,13 +198,21 @@ O tradutor possui integração nativa com o **Google Drive** via `gdrive` CLI pa
 * **Na GUI:** A opção vem marcada por padrão, e cada livro traduzido conta com o botão `☁️ Enviar para Google Drive` na aba de concluídos.
 * **No terminal:** Após a conclusão, o script pergunta se deseja fazer o envio com um simples Enter.
 
-> **Primeira utilização fora do Antigravity:** Caso execute em uma máquina limpa e seja solicitado login, basta executar uma única vez `gdrive auth login` no PowerShell para autorizar a sua conta do Google no navegador.
+---
+
+## 🗺️ Roadmap de Evolução da Interface Gráfica & BATs
+
+Consulte o arquivo [`ROADMAP.md`](ROADMAP.md) para acompanhar os próximos lançamentos planejados para a interface visual e os scripts bat, incluindo:
+1. **Opções visuais de PDF para EPUB (`--to-epub` e seletor Datalab/Docling);**
+2. **Ativação da Anthropic Batch API (`--batch-api`) com indicador de economia;**
+3. **Seleção de classificador de tags EPUB (Jev / Agent / LLM);**
+4. **Notificações nativas do Windows Toast ao concluir a fila.**
 
 ---
 
 ## 🔄 Como Sincronizar com o Projeto Upstream
 
-Para incorporar atualizações e novos recursos desenvolvidos no repositório original do autor:
+Para incorporar futuras novidades do repositório original do autor:
 
 ```bash
 # 1. Adicionar o remote upstream oficial (se ainda não existir):
@@ -203,9 +233,10 @@ git push origin main
 
 ## 📄 Licença
 
-Distribuído sob a licença **MIT**. Consulte o arquivo [LICENSE](LICENSE) para obter detalhes.
+Distribuído sob a licença **MIT**, originalmente outorgada por [yihong0618](https://github.com/yihong0618). Consulte o arquivo [LICENSE](LICENSE) para obter detalhes.
 
 ---
 <div align="center">
-Desenvolvido com carinho para leitura fluida de livros estrangeiros em Português Brasileiro 🇧🇷
+Desenvolvido com carinho para leitura fluida de livros estrangeiros em Português Brasileiro 🇧🇷<br>
+Agradecimento especial a <a href="https://github.com/yihong0618">@yihong0618</a> pelo projeto original.
 </div>

@@ -15,6 +15,13 @@ O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.
 ## [Novembro de 2026]
 
 ### Adicionado
+- **Sincronização com Upstream (v1.3.0 a v1.3.2) & Créditos a @yihong0618**:
+  - Incorporação completa dos novos recursos do projeto original [bilingual_book_maker](https://github.com/yihong0618/bilingual_book_maker):
+    - **Conversão de PDF para EPUB Fluido (`--to-epub`)**: Gera EPUBs reflowable com capítulos e TOC a partir de PDFs, com suporte a modelos locais (Docling) ou conversão em nuvem via Datalab API (`--pdf-parser datalab`).
+    - **Anthropic Message Batches (`--batch-api`)**: Suporte a envios assíncronos em lote para Claude com 50% de desconto no custo de tokens.
+    - **Classificador Jev via Cloudflare AI Gateway (`--classify-model jev`)**: Classificação rápida de tags EPUB no modo plan.
+    - **Flag `--no-thinking`**: Controle para desligar raciocínio demorado em modelos compatíveis.
+    - **Correções de Robustez em Textos Longos**: Fim de quebras falsas por enumerações numéricas `(1)...(2)`, proteção de tags `<sup>`/`<sub>`, autocerramento de tags `<br/>` no EPUB e descarte de code fences espúrios.
 - **Seleção Dinâmica de Modelo e Esforço de Raciocínio (Reasoning Effort)**:
   - Adicionada a flag CLI `--effort` / `--reasoning_effort` (`low`, `medium`, `high`, `xhigh`, `max`) no núcleo `make_book.py`.
   - Conectada à rota OpenAI (injetando `reasoning_effort` no `extra_body`) e à rota Codex CLI (injetando `model_reasoning_effort` no daemon do Codex app-server).

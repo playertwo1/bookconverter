@@ -329,6 +329,55 @@ def test_markdown_structure_blocks_are_not_sent_to_translator(tmp_path):
     assert "https://example.com/path" in output
 
 
+def test_a_thematic_break_is_kept_and_never_translated(tmp_path):
+    book = tmp_path / "book.md"
+    book.write_text(
+        "\n".join(
+            [
+                "First paragraph.",
+                "",
+                "---",
+                "",
+                "Second paragraph.",
+                "* * *",
+                "A Setext Title",
+                "---",
+                "",
+                "Last paragraph.",
+            ]
+        )
+    )
+
+    loader = make_loader(book)
+    loader.batch_size = 1
+    loader.make_bilingual_book()
+
+    calls = EchoModel.instances[-1].calls
+    assert calls == [
+        "First paragraph.",
+        "Second paragraph.",
+        "A Setext Title\n---",
+        "Last paragraph.",
+    ]
+    output = (tmp_path / "book_bilingual.md").read_text(encoding="utf-8")
+    assert "<T>---</T>" not in output and "<T>* * *</T>" not in output
+    assert "\n---\n" in output and "\n* * *\n" in output
+
+
+def test_quiet_echoes_no_translated_block(tmp_path, capsys):
+    book = tmp_path / "book.md"
+    book.write_text("First paragraph.\n\nSecond paragraph.\n")
+    loader = make_loader(book)
+    loader.quiet = True
+    loader.make_bilingual_book()
+    captured = capsys.readouterr()
+    assert "First paragraph." not in captured.out
+    assert "batch" not in captured.err, "the progress bar still printed"
+    assert "<T>First paragraph.</T>" in (tmp_path / "book_bilingual.md").read_text(
+        encoding="utf-8"
+    )
+
+
 def test_markdown_uses_translate_list_and_interleaves_per_block(tmp_path):
     book = tmp_path / "book.md"
     book.write_text("# Heading\n\nFirst paragraph.\n\nSecond paragraph.\n")
@@ -646,3 +695,33 @@ def test_markdown_parallel_interrupt_persists_contiguous_prefix_and_resumes(tmp_
     assert content.count("<T>One.</T>") == 1
     assert content.count("<T>Two.</T>") == 1
     assert content.count("<T>Three.</T>") == 1
+
+
+def test_every_block_knows_the_source_line_it_starts_on(tmp_path):
+    # PIN (lead 260925 with astra consult, docs/260925-docs-SKILL_FIELD_TEST_FRICTIONS.md):
+    # a block's 1-based start line is its identity in what the run reports
+    # back (the reading edition's echo warning names "line N" of source.md).
+    book = tmp_path / "book.md"
+    book.write_text(
+        "---\ntitle: x\n---\n"  # 1-3
+        "# Heading\n"  # 4
+        "\n"
+        "First line of a paragraph\nand its second line.\n"  # 6-7
+        "```\ncode\n```\n"  # 8-10
+        "| a | b |\n| --- | --- |\n| 1 | 2 |\n"  # 11-13
+        "![img](x.png)\n"  # 14
+        "Last paragraph.",  # 15, no trailing newline
+        encoding="utf-8",
+    )
+    loader = make_loader(book)
+    assert [(block.line, block.text.splitlines()[0]) for block in loader.md_blocks] == [
+        (1, "---"),
+        (4, "# Heading"),
+        (6, "First line of a paragraph"),
+        (8, "```"),
+        (11, "| a | b |"),
+        (14, "![img](x.png)"),
+        (15, "Last paragraph."),
+    ]
+    _, batches = loader._enumerate_render_items()
+    assert [line for batch in batches for line in batch.block_lines] == [4, 6, 15]
