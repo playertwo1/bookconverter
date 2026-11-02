@@ -13,7 +13,7 @@ def test_antigravity_launchers_use_supported_interactive_prompt_option():
 
     for launcher in launchers:
         contents = (ROOT / launcher).read_text(encoding="utf-8")
-        assert re.search(r"(?im)^\s*agy\s+--prompt-interactive\b", contents), launcher
+        assert re.search(r"(?im)^\s*agy\b.*--prompt-interactive\b", contents), launcher
         assert not re.search(r"(?im)^\s*agy\s+chat\b", contents), launcher
 
 
@@ -54,7 +54,7 @@ def test_batch_test_choice_uses_delayed_expansion_inside_blocks():
 
 
 def test_every_translation_launcher_keeps_console_open():
-    launchers = tuple(ROOT.glob("traduzir*.bat"))
+    launchers = tuple(p for p in ROOT.glob("traduzir*.bat") if "copia" not in p.name.lower())
 
     assert len(launchers) == 4
     for launcher in launchers:

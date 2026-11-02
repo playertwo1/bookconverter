@@ -1,982 +1,211 @@
-<div align="left">
+<div align="center">
 
-# Bilingual Book Maker
+![Bilingual Book Maker Banner](docs/img/hero_banner.png)
 
-> [!NOTE]
-> ### 📌 Sobre este Fork / Créditos ao Projeto Original
-> 
-> Este repositório ([playertwo1/bookconverter](https://github.com/playertwo1/bookconverter)) é um fork/derivação para uso pessoal baseado no projeto original [**bilingual_book_maker**](https://github.com/yihong0618/bilingual_book_maker), criado e mantido por [@yihong0618](https://github.com/yihong0618).
->
-> Todos os créditos pelo desenvolvimento do motor de tradução, integrações de APIs e arquitetura original pertencem a [yihong0618](https://github.com/yihong0618) e aos seus respectivos colaboradores.
->
-> **Recursos adicionais incluídos nesta versão:**
-> - Interface gráfica simples para Windows via Tkinter (`tradutor_gui.py` e atalho `traduzir_gui.bat`), com **fila de vários livros em sequência**, barra de porcentagem por livro e opção de pausar/continuar
-> - Scripts facilitadores para Windows (`traduzir.bat`, `setup.bat`)
-> - Suporte nativo ao idioma Português Brasileiro (`pt-br`)
-> - Manual passo a passo em português: [`COMO_USAR.md`](./COMO_USAR.md)
->
-> ---
->
-> ### 🔄 Como Sincronizar com as Atualizações do Projeto Oficial (Upstream)
-> 
-> Para trazer as novas versões e melhorias desenvolvidas pelo criador original:
-> 
-> ```bash
-> # 1. Configurar o remote upstream (caso ainda não esteja configurado):
-> git remote add upstream https://github.com/yihong0618/bilingual_book_maker.git
-> 
-> # 2. Buscar as novidades do autor original:
-> git fetch upstream
-> 
-> # 3. Mesclar as mudanças na sua branch principal:
-> git checkout main
-> git merge upstream/main
-> 
-> # 4. Enviar as atualizações sincronizadas para o seu repositório:
-> git push origin main
-> ```
+# 📚 Bilingual Book Maker — AI Edition
+### Tradução Literária de Livros e Documentos com Inteligência Artificial Avançada
 
-## 🛠️ Manual completo de instalação e uso (Windows / PowerShell)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg?style=flat-square&logo=python)](https://www.python.org/)
+[![Plataforma](https://img.shields.io/badge/Plataforma-Windows-0078D6.svg?style=flat-square&logo=windows)](https://www.microsoft.com/)
+[![Codex CLI](https://img.shields.io/badge/OpenAI-Codex%20CLI-10a37f.svg?style=flat-square&logo=openai)](https://developers.openai.com/codex/cli)
+[![Antigravity](https://img.shields.io/badge/Google-Antigravity%20CLI-4285F4.svg?style=flat-square&logo=google)](https://deepmind.google/)
+[![Google Drive](https://img.shields.io/badge/Nuvem-Google%20Drive%20Sync-34A853.svg?style=flat-square&logo=googledrive)](https://drive.google.com/)
+[![Licença](https://img.shields.io/badge/Licen%C3%A7a-MIT-green.svg?style=flat-square)](LICENSE)
 
-Este manual assume uma máquina "do zero" — sem nada instalado — e cobre tudo que é preciso fazer para o tradutor funcionar, do jeito que este fork foi pensado para ser reutilizado em qualquer computador.
+*Traduza livros inteiros (EPUB, PDF, TXT, MD, SRT) mantendo o formato original intacto, com controle total de **modelos**, **níveis de esforço de raciocínio (reasoning effort)**, **fila persistente de trabalhos**, **limpeza inteligente de disco** e **envio automático para o Google Drive**.*
+
+---
+
+</div>
+
+## 📌 Sobre este Fork & Créditos
+
+Este repositório ([playertwo1/bookconverter](https://github.com/playertwo1/bookconverter)) é uma edição aprimorada baseada no projeto original [**bilingual_book_maker**](https://github.com/yihong0618/bilingual_book_maker) de [@yihong0618](https://github.com/yihong0618).
+
+Todos os créditos fundamentais pelo motor de tradução e engenharia de prompts pertencem a [yihong0618](https://github.com/yihong0618) e seus colaboradores.
+
+---
+
+## 🌟 Principais Recursos Desta Versão
+
+<div align="center">
+
+![Arquitetura do Tradutor](docs/img/architecture.svg)
+
+</div>
+
+### 1. 🖥️ Interface Gráfica Completa para Windows (`traduzir_gui.bat`)
+* **Fila de múltiplos livros:** Adicione vários livros de uma vez e acompanhe a tradução em sequência.
+* **Barra de progresso em tempo real:** Mostra a porcentagem exata de conclusão de cada livro e tempo estimado.
+* **Pausar e Retomar:** Pause a fila a qualquer momento sem perder o progresso salvo.
+* **Fila Persistente:** Se fechar o aplicativo ou desligar o PC, a fila é restaurada automaticamente ao reabrir (`.gui_queue.json`).
+* **Aba de Livros Concluídos:** Histórico de livros traduzidos com botões diretos para *Abrir Pasta*, *Abrir Arquivo* no leitor de e-books e *Enviar para o Google Drive*.
+* **Memória de diretório:** Lembra a última pasta utilizada ao adicionar livros.
+
+### 2. 🧠 Seleção de Modelo & Esforço de Raciocínio (`Reasoning Effort`)
+* **Escolha de Modelos:** Alterne facilmente entre modelos de alta capacidade (como `gpt-6-luna`, `gemini-4-argon`, `claude-sonnet-5`) ou modelos ultra rápidos e econômicos (`gpt-5-mini`, `gemini-3.8-flash`, `o3-mini`).
+* **Nível de Esforço de Raciocínio (`--effort`):**
+  * `max`: Máxima reflexão textual, ideal para passagens poéticas, metafóricas e termos complexos.
+  * `high` (padrão): Alta fidelidade literária com análise de estilo e tom.
+  * `medium`: Equilíbrio refinado entre velocidade, custo e qualidade.
+  * `low`: Tradução rápida e direta para documentos operacionais.
+
+### 3. ☁️ Sincronização Automática com o Google Drive
+* **Upload Direto:** Ao concluir a tradução de qualquer livro (na GUI ou no terminal), o arquivo traduzido é enviado automaticamente para a sua pasta na nuvem (**pasta `Livros`**).
+* **Reenvio com 1 Clique:** Na aba de livros concluídos da interface gráfica, envie qualquer livro anterior para o Drive clicando em `☁️ Enviar para Google Drive`.
+* **Zero Configuração Extra:** Utiliza o utilitário integrado `gdrive` do sistema.
+
+### 4. 🧹 Limpeza Automática Segura
+* **Zero Lixo Residual:** Ao finalizar um livro com sucesso e validar a integridade do arquivo traduzido no disco, o sistema apaga com segurança os arquivos temporários, checkpoints intermediários (`.temp.bin`, `.bak`, `_plan.json`) e o livro original antigo, mantendo **apenas o livro traduzido pronto**.
+
+### 5. ⚡ Múltiplos Motores de IA
+* **Codex CLI (ChatGPT Plus):** Traduz sem custos adicionais de tokens de API, utilizando sua assinatura do ChatGPT Plus diretamente no computador.
+* **Antigravity CLI (`agy`):** Integração autônoma com o agente de tradução literária sob demanda (`bbm-plan`).
+* **Google Gemini API:** Suporte nativo aos modelos `gemini-2.5-flash` e `gemini-2.5-pro`.
+* **OpenAI API:** Compatível com `gpt-6-luna`, `gpt-5-mini`, `o3-mini`, `gpt-4o` e modelos de raciocínio.
+* **Google Tradutor (Web):** 100% gratuito e sem necessidade de chave de API.
+
+---
+
+## 🚀 Instalação Rápida no Windows (Passo a Passo)
 
 ### 1. Pré-requisitos
+1. **Python 3.10 ou superior:** [python.org/downloads](https://www.python.org/downloads/)  
+   *(⚠️ Na tela de instalação, certifique-se de marcar **"Add python.exe to PATH"** e **"tcl/tk and IDLE"**)*.
+2. **Git para Windows:** [git-scm.com/download/win](https://git-scm.com/download/win).
+3. *(Opcional)* **Codex CLI:** [developers.openai.com/codex/cli](https://developers.openai.com/codex/cli) para traduzir com o plano do ChatGPT Plus.
 
-| Item | Por quê | Onde pegar |
-|---|---|---|
-| **Python 3.10 ou superior** | O motor de tradução (`make_book.py`) é escrito em Python | [python.org/downloads](https://www.python.org/downloads/) |
-| **Git para Windows** | Para clonar e atualizar o repositório | [git-scm.com/download/win](https://git-scm.com/download/win) |
-| Opcional: **Codex CLI** | Só se quiser traduzir usando a assinatura do ChatGPT Plus (rota `--api_format codex`), sem gastar chave de API separada | [developers.openai.com/codex/cli](https://developers.openai.com/codex/cli) |
-| Opcional: **Antigravity CLI** (`agy`) | Só se quiser traduzir via agente de codificação (`traduzir_com_antigravity.bat`) | conforme instalação própria da ferramenta |
-
-**Na instalação do Python**, na tela de opções, marque:
-- ✅ **"Add python.exe to PATH"** (essencial — sem isso o `python` não é reconhecido no terminal)
-- ✅ **"tcl/tk and IDLE"** (necessário para a interface gráfica `traduzir_gui.bat`, que usa Tkinter)
-
-Depois de instalar, confirme abrindo um novo PowerShell e checando as versões instaladas de Python e do Git.
-
-### 2. Baixar o projeto
-
-Abra o **PowerShell** (não precisa ser administrador) e rode:
+### 2. Clonar o Repositório
+Abra o **PowerShell** e execute:
 ```powershell
 mkdir $env:USERPROFILE\projetos -Force
 cd $env:USERPROFILE\projetos
 git clone https://github.com/playertwo1/bookconverter.git
 cd bookconverter
 ```
-Isso cria a pasta `%USERPROFILE%\projetos\bookconverter` com todo o código. Repositório de origem: [github.com/playertwo1/bookconverter](https://github.com/playertwo1/bookconverter).
 
-### 3. Criar o ambiente virtual e instalar as dependências
-
+### 3. Configurar o Ambiente Virtual
+Execute o assistente automático:
 ```powershell
 .\setup.bat
 ```
-> No PowerShell, scripts da pasta atual precisam do prefixo `.\` (ex.: `.\setup.bat`, não só `setup.bat`).
+> O script cria o ambiente virtual `.venv` e instala todas as dependências travadas com segurança. Isso só precisa ser feito uma vez!
 
-O que esse script faz, por dentro (para quem quiser entender ou reproduzir manualmente):
-```powershell
-python -m venv .venv                                   # cria o ambiente virtual isolado, pasta .venv/
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt   # instala todas as dependências travadas por hash
+---
+
+## 📖 Como Utilizar
+
+Você pode usar o tradutor de 4 formas diferentes, conforme a sua preferência:
+
 ```
-Isso precisa ser feito **só uma vez** por máquina/clone. Rode de novo apenas se:
-- a pasta `.venv` for apagada, ou
-- o projeto for movido de pasta, ou
-- o `requirements.txt` mudar após um `git pull`.
-
-**Por que um ambiente virtual (`.venv`) e não instalar direto no Python do sistema?** Evita conflito de versões de biblioteca com outros programas Python da máquina. Todos os `.bat` do projeto já apontam para `.venv\Scripts\python.exe` automaticamente — você não precisa ativar o venv manualmente.
-
-### 4. Configurar as chaves de API (apenas se for usar um provedor pago)
-
-Você **não precisa de nenhuma chave** para testar com o Google Tradutor grátis (`--api_format google`) ou para usar sua assinatura do Codex CLI (`--api_format codex`, se já tiver `codex login` feito).
-
-Para usar OpenAI, Gemini, Claude/Anthropic, Groq, xAI, etc., existem duas formas:
-
-**Opção A — passar a chave direto no comando** (mais simples para testar uma vez):
-```powershell
-.\.venv\Scripts\python.exe make_book.py --book_name "test_books\animal_farm.epub" --api_format openai --key "sk-..." --language "pt-br" --test
+┌────────────────────────────────────────────────────────────────────────┐
+│                        FORMAS DE TRADUÇÃO                              │
+├──────────────────────────┬─────────────────────────────────────────────┤
+│ 1. traduzir_gui.bat      │ Interface gráfica com fila e progresso (★)  │
+│ 2. traduzir.bat          │ Menu interativo completo no terminal        │
+│ 3. traduzir_com_codex.bat│ Atalho rápido para ChatGPT Plus (Codex CLI) │
+│ 4. traduzir_com_antigrav.│ Sessão autônoma com o agente Antigravity    │
+└──────────────────────────┴─────────────────────────────────────────────┘
 ```
 
-**Opção B — arquivo de configuração `providers.json`** (recomendado para uso recorrente, não precisa digitar a chave toda vez):
-```powershell
-copy bbm_providers.example.json bbm_providers.json
-notepad bbm_providers.json
-```
-Edite `base_url`, `default_models` e `env_key` (ou a chave direto) para o provedor desejado, salve, e use:
-```powershell
-.\.venv\Scripts\python.exe make_book.py --book_name "test_books\animal_farm.epub" --provider openai --test
-```
-O arquivo `bbm_providers.json` na pasta do projeto tem prioridade sobre `~/.bbm/providers.json` (configuração global do usuário, em `C:\Users\<seu_usuario>\.bbm\providers.json`), que por sua vez tem prioridade sobre o exemplo padrão do repositório. Nenhum desses arquivos com chave real deve ser commitado — o `.gitignore` já cobre `bbm_providers.json`.
-
-### 5. Abrir o tradutor
-
-Quatro formas, todas equivalentes na tradução final, diferindo só na interface:
-
-| Script | O que faz |
-|---|---|
-| `traduzir_gui.bat` | Abre a interface gráfica (Tkinter): escolher livro(s), motor, acompanhar % de progresso, pausar/retomar. **Recomendado para a maioria dos usos.** |
-| `traduzir.bat` | Menu numerado no terminal para escolher o motor (Codex, Antigravity, Gemini, Google Grátis, OpenAI) |
-| `traduzir_com_codex.bat` | Vai direto para a rota Codex CLI (usa a assinatura do ChatGPT Plus) |
-| `traduzir_com_antigravity.bat` | Vai direto para o agente Antigravity CLI com a skill `bbm-plan` |
-
-Rode com:
+### 🖱️ Opção 1: Interface Gráfica (Recomendado)
+Dê duplo clique em **`traduzir_gui.bat`** ou execute pelo terminal:
 ```powershell
 .\traduzir_gui.bat
 ```
-ou dê duplo clique no arquivo pelo Explorer do Windows. Também é possível arrastar o arquivo do livro sobre `traduzir_com_codex.bat` ou `traduzir_com_antigravity.bat` para traduzir direto.
+1. Clique em **`+ Adicionar Livros`** e escolha um ou mais arquivos (`.epub`, `.pdf`, `.txt`, `.md`, `.srt`).
+2. Selecione a **Ferramenta de IA**, o **Modelo** e o **Esforço de Raciocínio**.
+3. Clique em **`▶ INICIAR FILA DE TRADUÇÃO`** e acompanhe a barra de progresso em tempo real!
 
-### 6. Rodar manualmente pela linha de comando (avançado)
+---
 
-Para quem quer controle total sobre os parâmetros:
+### ⌨️ Opção 2: Menu Interativo no Terminal
+Dê duplo clique em **`traduzir.bat`**:
+1. Uma janela de seleção de arquivo se abrirá para escolher o livro.
+2. Escolha o motor desejado:
+   ```text
+   Escolha a ferramenta de conversao:
+     [1] Codex CLI (Usa sua assinatura do ChatGPT/Codex no PC)
+     [2] Antigravity CLI (Inicia sessao automatica com a skill bbm-plan)
+     [3] Google Gemini API (requer chave)
+     [4] Google Tradutor (100% Gratis / Sem chave)
+     [5] OpenAI API (requer chave sk-...)
+   ```
+3. Escolha o **Modelo** e o **Esforço de Raciocínio** no menu numerado.
+4. Ao término, confirme o envio para a pasta de livros do seu Google Drive!
+
+---
+
+### ⚡ Opção 3 e 4: Atalhos Rápidos com Arrastar e Soltar
+* **`traduzir_com_codex.bat`**: Arraste qualquer livro sobre este arquivo para iniciar a tradução via ChatGPT Plus.
+* **`traduzir_com_antigravity.bat`**: Arraste qualquer livro para acionar o agente interativo via `agy --prompt-interactive` com a skill `bbm-plan`.
+
+---
+
+### 💻 Opção Avançada: Linha de Comando (CLI Direta)
+Você também pode acionar o script Python diretamente com argumentos detalhados:
 ```powershell
-cd $env:USERPROFILE\projetos\bookconverter
-.\.venv\Scripts\python.exe make_book.py --book_name "caminho\do\livro.epub" --api_format openai --key "sk-..." --language "pt-br" --use_context session
+.\.venv\Scripts\python.exe make_book.py `
+  --book_name "meu_livro.epub" `
+  --api_format codex `
+  --model gpt-6-luna `
+  --effort high `
+  --language pt-br `
+  --single_translate
 ```
 
-Parâmetros mais usados:
-- `--book_name`: caminho do arquivo (epub/txt/md/srt/pdf)
-- `--api_format`: `openai`, `anthropic`, `gemini`, `qwen`, `groq`, `xai`, `litellm`, `codex`, `google` (grátis), `deepl`, `deeplfree`
-- `--language "pt-br"`: idioma de destino (já usado por padrão em todos os `.bat` deste fork)
-- `--key`: chave de API (se não usar `providers.json`)
-- `--model`: modelo específico (padrão: `gpt-6-luna` na rota openai/codex)
-- `--test`: traduz só os primeiros parágrafos, para testar rápido antes de rodar o livro inteiro
-- `--single_translate`: gera apenas o arquivo traduzido, sem manter o texto original ao lado (bilíngue)
-- `--resume`: continua uma tradução interrompida a partir do checkpoint salvo
-- `--use_context session`: mantém coerência de tradução entre parágrafos/capítulos (recomendado)
+#### Principais Argumentos:
+| Argumento | Descrição |
+|---|---|
+| `--book_name` | Caminho do livro (`.epub`, `.pdf`, `.txt`, `.md`, `.srt`) |
+| `--api_format` | Motor de tradução: `codex`, `openai`, `gemini`, `google`, `anthropic`, `groq`, `xai`, `qwen` |
+| `--model` / `-m` | Identificador do modelo (ex.: `gpt-6-luna`, `gpt-5-mini`, `gemini-2.5-flash`) |
+| `--effort` | Esforço de raciocínio para modelos compatíveis: `low`, `medium`, `high`, `max` |
+| `--language` | Idioma de destino (padrão: `pt-br`) |
+| `--single_translate` | Gera apenas o livro traduzido (sem manter o parágrafo original lado a lado) |
+| `--resume` | Retoma o trabalho exatamente de onde parou em caso de interrupção |
+| `--test` | Traduz apenas os primeiros parágrafos para smoke test rápido |
 
-Livro de teste incluído no repositório: `test_books\animal_farm.epub`.
+---
 
-### 7. Pausar e retomar uma tradução
+## ☁️ Google Drive: Sincronização em Nuvem
 
-Se a tradução for interrompida (queda de energia, `Ctrl+C`, cota esgotada), o sistema salva um checkpoint a cada parágrafo (arquivo oculto `.{nome_do_livro}.temp.bin`, na mesma pasta do livro). Ao rodar de novo o mesmo comando (ou reabrir o livro na GUI), o script detecta o checkpoint e pergunta se quer continuar de onde parou (`--resume`) — sem retrabalho nem gasto de créditos repetido.
+O tradutor possui integração nativa com o **Google Drive** via `gdrive` CLI para salvar automaticamente os livros traduzidos diretamente na sua pasta na nuvem.
 
-### 8. Atualizar para a versão mais recente do seu fork
+* **Pasta padrão de destino:** `Livros` (ID: `1OVIEEYK-Gl8xNkkU-4sOo-Rwd09UGLm2`)
+* **Na GUI:** A opção vem marcada por padrão, e cada livro traduzido conta com o botão `☁️ Enviar para Google Drive` na aba de concluídos.
+* **No terminal:** Após a conclusão, o script pergunta se deseja fazer o envio com um simples Enter.
 
-```powershell
-cd $env:USERPROFILE\projetos\bookconverter
-git stash            # guarda alterações locais não commitadas, se houver
-git pull origin main
-.\setup.bat          # só se o requirements.txt tiver mudado
-```
+> **Primeira utilização fora do Antigravity:** Caso execute em uma máquina limpa e seja solicitado login, basta executar uma única vez `gdrive auth login` no PowerShell para autorizar a sua conta do Google no navegador.
 
-### 9. Sincronizar com o projeto original (upstream)
+---
 
-Este fork é baseado em [yihong0618/bilingual_book_maker](https://github.com/yihong0618/bilingual_book_maker). Para trazer melhorias feitas lá:
-```powershell
-git remote add upstream https://github.com/yihong0618/bilingual_book_maker.git   # só na primeira vez
+## 🔄 Como Sincronizar com o Projeto Upstream
+
+Para incorporar atualizações e novos recursos desenvolvidos no repositório original do autor:
+
+```bash
+# 1. Adicionar o remote upstream oficial (se ainda não existir):
+git remote add upstream https://github.com/yihong0618/bilingual_book_maker.git
+
+# 2. Buscar as novidades do autor original:
 git fetch upstream
+
+# 3. Mesclar as novidades mantendo as customizações locais:
 git checkout main
 git merge upstream/main
+
+# 4. Enviar a versão mesclada para o seu repositório:
 git push origin main
 ```
 
-### 10. Resolução de problemas comuns
+---
 
-| Sintoma | Causa provável | Solução |
-|---|---|---|
-| A janela da GUI não abre | `.venv` incompleto ou Tkinter ausente | Rode `.\setup.bat` de novo; verifique `gui_error.log` na pasta do projeto |
-| `"python" não é reconhecido` | Python não está no PATH | Reinstale marcando "Add python.exe to PATH" |
-| `"Ambiente virtual .venv não encontrado"` | `setup.bat` nunca rodou ou pasta foi apagada | Rode `.\setup.bat` |
-| Erro relacionado a `tkinter` | Python instalado sem o componente Tcl/Tk | Reinstale o Python marcando "tcl/tk and IDLE" |
-| Erro na rota `codex` | Codex CLI não instalado ou sem login | Instale o Codex CLI e rode `codex login` |
-| `git pull` reclama de "local changes" | Alterações locais não commitadas | Rode `git stash` antes do `pull` |
-| Script `.bat` não executa no PowerShell | Faltou o prefixo `.\` | Use `.\nome_do_script.bat`, não só `nome_do_script.bat` |
+## 📄 Licença
 
-### 11. Reutilizar este projeto em outra máquina — resumo rápido
+Distribuído sob a licença **MIT**. Consulte o arquivo [LICENSE](LICENSE) para obter detalhes.
 
-```powershell
-mkdir $env:USERPROFILE\projetos -Force; cd $env:USERPROFILE\projetos
-git clone https://github.com/playertwo1/bookconverter.git; cd bookconverter
-.\setup.bat
-.\traduzir_gui.bat
-```
-Quatro comandos, do zero ao tradutor funcionando (mais a instalação prévia do Python e Git, se ainda não estiverem na máquina).
-
-Mais detalhes de uso (formato alternativo deste manual): [`COMO_USAR.md`](./COMO_USAR.md).
-
-Roadmap de evolução futura (bot de Telegram como front-end): [`bot/ROADMAP.md`](./bot/ROADMAP.md).
-
-**[中文](./README-CN.md) | English**
-
-
-The bilingual_book_maker is an AI translation tool that uses ChatGPT to assist users in creating multi-language versions of epub/txt/md/srt/pdf files and books. Use it only with material you have the right to translate — works for which you hold the necessary rights, suitably licensed or permitted works, public-domain books, or uses otherwise allowed by applicable law. Before using this tool, please review the project's **[disclaimer](./disclaimer.md)**.
-
-[![Stars](https://img.shields.io/github/stars/yihong0618/bilingual_book_maker)](https://github.com/yihong0618/bilingual_book_maker/stargazers)
-[![CI](https://github.com/yihong0618/bilingual_book_maker/actions/workflows/make_test_ebook.yaml/badge.svg)](https://github.com/yihong0618/bilingual_book_maker/actions/workflows/make_test_ebook.yaml)
-[![PyPI](https://img.shields.io/pypi/v/bbook-maker.svg)](https://pypi.org/project/bbook-maker/)
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
-[![Code style](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
-[![litellm](https://img.shields.io/badge/%20%F0%9F%9A%85%20liteLLM-OpenAI%7CAzure%7CAnthropic%7CPalm%7CCohere%7CReplicate%7CHugging%20Face-blue?color=green)](https://github.com/BerriAI/litellm)
-
+---
+<div align="center">
+Desenvolvido com carinho para leitura fluida de livros estrangeiros em Português Brasileiro 🇧🇷
 </div>
-
-
-![image](https://user-images.githubusercontent.com/15976103/222317531-a05317c5-4eee-49de-95cd-04063d9539d9.png)
-
-## Supported endpoints
-
-OpenAI and Anthropic format endpoints are supported.
-Usually it comes with three fields, two if you are using the official endpoints, such as `gpt-6-luna` (the default)
-or `claude-sonnet-4-6`. 
-Specify `openai`, or `anthropic` at `--api_format` for API request formats.
-This argument also supports selecting some machine-translation engines (`google`, `caiyun`, `deepl`, `deeplfree`,
-`tencent`, `customapi` — not an OpenAI format) or `codex`
-if you want to use your Codex quota instead. 
-
-`--provider` is an alternative way to pass credentials, through a JSON config file
-`bbm_providers.json`. 
-
-Epub tags classification is auto enabled on JSON-schema endpoints, and on any endpoint that can hold a conversation — the codex route and plain reseller proxies included — where the model is asked for exact `skip`/`translate` verdicts instead. Only routes with no conversation at all (the MT engines) fall back to translating `p` tags only, so some poetry or verse may be omitted there. See plan mode for details.
-
-Older flags (`--model gpt4o`,
-`--model gemini`, `--openai_key`, …) still work: see
-[Models and languages](./docs/model_lang.md).
-
-## Preparation
-
-1. ChatGPT or OpenAI token [^token]
-2. epub/txt/md/pdf books
-3. Environment with internet access or proxy
-4. Python 3.10+
-
-## Quick Start
-
-A sample book, `test_books/animal_farm.epub`, is provided for testing purposes.
-`--test` translates only its first few paragraphs.
-
-```shell
-pip install -r requirements.txt      # or: pip install -U bbook_maker
-```
-
-Then:
-
-```shell
-cp bbm_providers.example.json bbm_providers.json
-# edit base_url, default_models and env_key in ./bbm_providers.json
-python3 make_book.py --book_name test_books/animal_farm.epub --provider openai --test --use_context session
-```
-
-You can also pass the key on the command line:
-
-```shell
-python3 make_book.py --book_name test_books/animal_farm.epub \
-  --key sk-... --model gpt-6-luna --api_base https://api.openai.com/v1 --test --use_context session
-```
-
-To spend a [Codex](https://developers.openai.com/codex/cli) subscription:
-
-```shell
-python3 make_book.py --book_name test_books/animal_farm.epub --model gpt-6-luna --api_format codex --test
-```
-
-Or hand it to a coding agent (Antigravity CLI or Codex CLI)
-
-```shell
-# Using Antigravity CLI (agy)
-agy --prompt-interactive "Please use the bbm-plan skill to translate test_books/animal_farm.epub into a bilingual Portuguese edition, thanks."
-
-# Using Codex CLI
-codex "Hi, please use bbm-plan to translate this book: test_books/animal_farm.epub into a bilingual Portuguese edition, thanks."
-```
-
-## Endpoint flags
-
-- `--api_format` names the API the endpoint speaks: `openai`, `anthropic`,
-  `gemini`, `qwen`, `groq`, `xai`, `litellm`, `codex`, or one of the
-  machine-translation engines (`google`, `caiyun`, `deepl`, `deeplfree`,
-  `tencent`, `customapi`). A format that belongs to one vendor already
-  knows that vendor's address, so the format and a `--key` are a whole
-  command.
-- **Any other OpenAI-compatible API**: `--api_base` (ending in `/v1`),
-  `--key` the API key, and the model id in `--model`. Omit `--api_base` for
-  OpenAI's own API, and `--model` for `gpt-6-luna`.
-- Or translate through `--provider`: `bbm_providers.example.json` has an
-  entry for each vendor below (Gemini, Qwen, xAI, Groq, OrcaRouter, Ollama,
-  LiteLLM, SiliconFlow, OpenRouter). Copy it to
-  `bbm_providers.json`, set the key in it, and `--provider gemini` uses the
-  Gemini API from it.
-- `--use_context session` translates in session mode; the history compacts
-  at 8k by default (`--context-compact-at` overrides). It keeps one cached
-  history for consistency and learns a glossary from its own handoff
-  reports (`--glossary-auto`), so recurring names stay stable across the
-  book — the recommended mode on OpenAI-compatible endpoints, and what the
-  examples below use.
-- The old preset names and key flags still work, see
-  [Migrating from the old flags](./docs/migration.md).
-
-## Supported translation services
-* DeepL
-  Support DeepL model [DeepL Translator](https://rapidapi.com/splintPRO/api/dpl-translator) need pay to get the token
-
-  ```
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format deepl --key ${deepl_key}
-  ```
-
-* DeepL free
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format deeplfree
-  ```
-
-* [Claude](https://console.anthropic.com/docs)
-
-  A `claude-*` model id selects the anthropic format on its own.
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --model claude-sonnet-4-6 --key ${claude_key}
-  ```
-
-* Google Translate
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format google
-  ```
-
-* Caiyun Translate
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format caiyun --key ${caiyun_key}
-  ```
-
-* Gemini
-
-  Google [Gemini](https://aistudio.google.com/app/apikey), over the Gemini
-  API itself. Name any Gemini model id; without `--model` it is
-  `gemini-flash-latest`. `--interval` sets the pause between requests, which
-  is how the free tier's rate limit is stayed under.
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format gemini --key ${gemini_key} --model gemini-flash-latest
-  ```
-
-* Qwen
-
-  [Qwen-MT](https://www.aliyun.com/product/dashscope) on DashScope, a
-  translation model: the request states a source and a target language.
-  `qwen-mt-turbo` (the default) and `qwen-mt-plus` are supported, and
-  `--source_lang` states the source language when auto-detection is not
-  wanted.
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format qwen --key ${qwen_key} --model qwen-mt-turbo --language "Simplified Chinese"
-  ```
-
-* [Tencent TranSmart](https://transmart.qq.com)
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format tencent
-  ```
-
-* [xAI](https://x.ai)
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format xai --key ${xai_key} --model grok-4.3 --use_context session
-  ```
-
-* [OrcaRouter](https://www.orcarouter.ai)
-
-  The [OrcaRouter](https://www.orcarouter.ai) gateway, defaulting to its
-  `orcarouter/auto` smart routing. The address comes with the route, so there
-  is no `--api_base`; the key is `--key` or `BBM_ORCAROUTER_API_KEY`.
-  `--provider orcarouter` reaches the same place.
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --model orcarouter --key ${orcarouter_key} --use_context session
-  ```
-
-  To name one model instead: `--provider orcarouter --model <id>`.
-
-* [Ollama](https://github.com/ollama/ollama)
-
-  Translate with [Ollama](https://github.com/ollama/ollama) self-hosted models.
-  If the ollama server is not local, point `--api_base http://x.x.x.x:port/v1` at it.
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_base http://localhost:11434/v1 --model ${ollama_model_name} --use_context session
-  ```
-
-* [groq](https://console.groq.com/keys)
-
-  `--model` is required: GroqCloud's catalogue turns over, so pick a current
-  id from [Supported Models](https://console.groq.com/docs/models).
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format groq --key [your_key] --model llama-3.3-70b-versatile --use_context session
-  ```
-
-* [LiteLLM](https://docs.litellm.ai/docs/simple_proxy)
-
-  A LiteLLM proxy, which fans out to whatever backends its own config names.
-  `--model` is the name that config gives one of them. The default address is
-  the proxy's own, on this machine; elsewhere it is `--api_base`.
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format litellm --model ${name_in_your_litellm_config} --use_context session
-  ```
-
-* [Codex](https://developers.openai.com/codex/cli)
-
-  Spend your ChatGPT/Codex plan. Install the
-  [Codex CLI](https://developers.openai.com/codex/cli). The default model is `gpt-6-luna`; `--api_format codex --model <id>` names another. One session is reused for the whole book and compacted at `--context-compact-at`;
-  it runs sandboxed, with shell, MCP servers and browsing off, but hooks may still fire.
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format codex --language zh-hans
-  ```
-
-## Custom API Provider
-
-  When the built-in models do not cover your needs, define a provider in a JSON config file. Without a code change, any OpenAI-compatible or Anthropic-format API (SiliconFlow, a local proxy, ...) becomes usable.
-
-  Create `bbm_providers.json` in the current directory (or `~/.bbm/providers.json`):
-
-  ```json
-  {
-    "providers": {
-      "siliconflow": {
-        "api_style": "openai",
-        "base_url": "https://api.siliconflow.cn/v1",
-        "default_models": ["Qwen/Qwen2.5-72B-Instruct"],
-        "env_key": "BBM_SILICONFLOW_API_KEY"
-      },
-      "openai": {
-        "api_style": "openai",
-        "base_url": "https://api.openai.com/v1",
-        "default_models": ["gpt-6-luna"],
-        "env_key": "OPENAI_API_KEY",
-        "prices": {
-          "gpt-6-luna": {"input": 0.20, "output": 1.20, "cached_input": 0.02}
-        }
-      }
-    }
-  }
-  ```
-
-  Config fields:
-
-  | Field | Required | Description |
-  |-------|----------|-------------|
-  | `api_style` | Yes | API request format: `openai`, `anthropic`, `gemini`, `qwen`, `groq`, `xai` or `litellm` |
-  | `base_url` | No | The API address. Omitted means the api_style's default address |
-  | `default_models` | No | Default model list. Required if `--model` is not provided |
-  | `env_key` | No | Environment variable name for API key. Required if `--key` is not provided |
-  | `prices` | No | Prices per million tokens, per model: `{"<model id>": {"input": …, "output": …, "cached_input": …}}`. When every model in the run has a price, the progress bar shows money spent (`spent=$0.012`) instead of token counts, and the closing line shows both. Without `cached_input`, cache reads are charged at the input price. A model without a price puts the bar back on tokens, and the closing line names it |
-  | `currency` | No | Currency code for the prices, default `USD`. `USD`, `EUR`, `GBP`, `CNY` and `JPY` print with their symbol; any other code prints after the amount, as in `0.500 CHF` |
-
-  The spent amount and the token counts are estimates, accumulated from the usage each request reports — close enough to steer by, but the vendor's bill is the number that counts.
-
-  Priority: project-level `./bbm_providers.json` overrides global `~/.bbm/providers.json`.
-
-  `--model` names a model at that provider; without it the first of `default_models` is used.
-
-  ```shell
-  python3 make_book.py --provider siliconflow --key sk-xxx --book_name test_books/animal_farm.epub --use_context session
-
-  export BBM_SILICONFLOW_API_KEY=sk-xxx
-  python3 make_book.py --provider siliconflow --book_name test_books/animal_farm.epub --use_context session
-  ```
-
-## Usage
-
-- Once the translation is complete, a bilingual book named `${book_name}_bilingual.epub` would be generated for EPUB inputs; for TXT/MD/SRT inputs a bilingual text (or subtitle) file named `${book_name}_bilingual.txt` (or `_bilingual.srt`) will be generated. For **PDF inputs** the tool will produce a bilingual `.txt` fallback and will also attempt to create `${book_name}_bilingual.epub` — if EPUB creation fails, the TXT fallback remains so you do not need to retranslate.
-- If there are any errors or you wish to interrupt the translation by pressing `CTRL+C`, a temporary bilingual file (for example `{book_name}_bilingual_temp.epub` or `{book_name}_bilingual_temp.txt`) would be generated. You can simply rename it to any desired name.
-
-## Params
-
-- `--model`:
-
-  The model id, exactly as the endpoint spells it. On the OpenAI format the default is `gpt-6-luna`. The second column is the `--api_format` the id needs:
-
-  | model | `--api_format` | notes |
-  |-------|---------------|-------|
-  | `gpt-6-luna` | `openai` | the default, at OpenAI's own address |
-  | `claude-sonnet-4-6` | `anthropic` | Anthropic's own address |
-  | `gpt-4o-mini` | `openai` | OpenAI |
-  | `gemini-flash-latest` | `gemini` | the default there, at Google's own address |
-  | `qwen-mt-turbo` | `qwen` | the default there, on DashScope |
-  | `llama-3.3-70b-versatile` | `groq` | Groq's own address |
-
-  The old preset values still parse and are rewritten to a real model id with a note; [Migrating from the old flags](./docs/migration.md) lists them. Anything else is an endpoint: `--api_base <url> --key <key> --model <id>`, or a `--provider` entry (see the Custom API Provider section).
-
-- `--key`:
-
-  API key for the endpoint. Without the flag the key is read from `$BBM_API_KEY`, then from the format's own variable. Same flag as `--api_key`.
-
-- `--api_format`:
-
-  The API the endpoint speaks. When omitted it is inferred: an `anthropic.com` host, or a model id containing `claude` with no `--api_base`, means `anthropic`; anything else means `openai`. Pass it when the guess is wrong, to reach a vendor without typing its address, or to pick an engine.
-
-  | format | key | notes |
-  |--------|-----|-------|
-  | `openai` (default) | required: `--key`, else `$BBM_API_KEY`, `$OPENAI_API_KEY`; not for a local address such as Ollama | any OpenAI-compatible endpoint: OpenAI itself, OpenRouter, Ollama and the rest, the address in `--api_base` |
-  | `anthropic` | required: `--key`, else `$BBM_API_KEY`, `$ANTHROPIC_API_KEY` | Anthropic itself, and gateways that speak the Messages API |
-  | `gemini` | required: `--key`, else `$BBM_API_KEY`, `$BBM_GOOGLE_GEMINI_KEY`, `$GEMINI_API_KEY` | the Gemini API, default `gemini-flash-latest`; paced by `--interval` |
-  | `qwen` | required: `--key`, else `$BBM_API_KEY`, `$BBM_QWEN_API_KEY`, `$DASHSCOPE_API_KEY` | Qwen-MT on DashScope, default `qwen-mt-turbo`; reads `--source_lang` |
-  | `groq` | required: `--key`, else `$BBM_API_KEY`, `$BBM_GROQ_API_KEY`, `$GROQ_API_KEY` | GroqCloud; `--model` required |
-  | `xai` | required: `--key`, else `$BBM_API_KEY`, `$BBM_XAI_API_KEY`, `$XAI_API_KEY` | xAI; `--model` required |
-  | `litellm` | none for a proxy on this machine, else `--key` or `$LITELLM_MASTER_KEY` | a LiteLLM proxy, `http://localhost:4000` unless `--api_base` says otherwise; `--model` required |
-  | `codex` | none: `codex login` (Codex CLI) | the local `codex app-server` sidecar on a ChatGPT/Codex plan, default `gpt-6-luna` |
-  | `orcarouter` | required: `--key` or `$BBM_ORCAROUTER_API_KEY` | OrcaRouter |
-  | `google` | none | Google Translate, free |
-  | `caiyun` | required: `--key` or `$BBM_CAIYUN_API_KEY` | Caiyun |
-  | `deepl` | required: `--key` or `$BBM_DEEPL_API_KEY` | DeepL (paid) |
-  | `deeplfree` | none | DeepL free tier |
-  | `tencent` | none | Tencent TranSmart, free |
-  | `customapi` | none | a `{text, source_lang, target_lang}` format API |
-
-- `--interval`:
-
-  Seconds to wait between requests, e.g. `--interval 0.1` for 100ms. Only `--api_format gemini` paces itself with it; every other route ignores it. Default: `0.01`.
-
-- `--test`:
-
-  Use `--test` option to preview the result if you haven't paid for the service. Note that there is a limit and it may take some time.
-
-- `--language`:
-
-  Set the target language: a tag (`--language zh-hant`), a name (`--language "Traditional Chinese"`), or both at once — `--language "zh-hant:Traditional Chinese"`. The tag names the JSON structured-output field; the name is what the model is asked for. Default `zh-hans`. See also [available tags](./docs/languages.md).
-
-- `--source_lang`:
-
-  Source language. Stated, it appends a prompt line ("Translate from English"), and on `--api_format qwen` (whose request names a language pair) and `--api_format customapi` it rides in the request itself. Default: auto-detect.
-
-- `--proxy`:
-
-  Use `--proxy` option to specify proxy server for internet access. Enter a string such as `http://127.0.0.1:7890`.
-
-- `--resume`:
-
-  Use `--resume` option to manually resume the process after an interruption. Mutually
-  exclusive with `--parallel-workers`.
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --api_format google --resume
-  ```
-
-- `--translate-tags`:
-
-  epub is made of html files. By default, we only translate contents in `<p>`.
-  Use `--translate-tags` to specify tags need for translation. Use comma to separate multiple tags.
-  For example: `--translate-tags h1,h2,h3,p,div`
-
-- `--plan-classify` (epub only):
-
-  **Plan mode**: classify epub tags with the translating model, or with codex / claude code.
-
-  The value decides how is translation decision of each tag made:
-
-  - `auto` (default): when the book is an epub, ask the LLM what to translate. Only when the route cannot hold a conversation, and when the plan fails, translate the `--translate-tags` selection instead. Rows decided over a plain session appear in `<book>_plan.json` with an `unnamed (…)` content type naming how the verdict was reached rather than what the content is.
-  - `none`: no plan; only the `--translate-tags` selection — unselected, that defaults to `p`, most body text.
-  - `all`: translate the whole partition, no classification.
-  - `model`: the translating LLM judges, then translates. `--plan-classify-model X` picks the model that classifies.
-  - `agent`: writes the classification plan for the book and prints instructions to paste into your coding tool for classification. 
-  (or you could also do it by hand). Then run the translation with `--plan-classify agent` again.
-
-  - `--plan-dry-run`: print the per-signature table, write `<book>_plan.json`, and exit. Honors `--only_filelist` / `--exclude_filelist`.
-  - `<book>_plan.json`: the translation plan; delete it to classify again.
-  - `--plan-min-coverage` (default 0.5, range 0–1): plan mode aborts if the plan covers less than this fraction of the text. `0` disables the guard and values above `0.9` usually abort after classification is already paid for — both warn.
-
-  - `--max-batch-units`: the most units one grouped request may carry. Raise it together with `--accumulated_num` for fewer, larger (cheaper) requests; lower them once the run prints degradation warnings such as the misalignment-recovery hint. Content is also bounded by the token budget (`--accumulated_num`).
-
-  ```shell
-  # let the model judge which tags need translating
-  python3 make_book.py --book_name my_book.epub --key ${key} --plan-classify model
-  # or hand it to an agent: stops, prints instructions, then you give them to your AI
-  python3 make_book.py --book_name my_book.epub --key ${key} --plan-classify agent
-  ```
-
-- `--exclude-translate-tags`:
-
-  Use `--exclude-translate-tags` to exclude content within specified HTML tags from translation. This is useful for preserving code blocks, preformatted text, or other special content. Use comma to separate multiple tags.
-  Default: `sup,code`.
-  For example: `--exclude-translate-tags code,pre`
-
-  **Tip**: Use `--exclude-translate-tags ""` to translate all content including code blocks (overrides the default exclusion).
-
-- `--api_base`:
-
-  If you want to change api_base like using Cloudflare Workers, use `--api_base <URL>` to support it.
-  **Note: the api url should be '`https://xxxx/v1`'. Quotation marks are required.**
-
-- `--allow_navigable_strings`:
-
-  If you want to translate strings in an e-book that aren't labeled with any tags, you can use the `--allow_navigable_strings` parameter. This will add the strings to the translation queue.
-
-- `--prompt`:
-
-  To tweak the prompt, use the `--prompt` parameter. The placeholders the `user` template may use are `{text}` (required), `{language}` and `{crlf}` (a newline, for the shapes — a JSON string, a table cell — that cannot carry one). Anything else in braces is refused before the run starts rather than raising mid-book; write `{{` and `}}` for a literal brace. It supports a few ways to configure the prompt:
-
-  - If you don't need to set the `system` role content, you can simply set it up like this: `--prompt "Translate {text} to {language}."` or `--prompt prompt_template_sample.txt`
-
-  - If you need to set the `system` role content, you can use the following format: `--prompt '{"user":"Translate {text} to {language}", "system": "You are a professional translator."}'` or `--prompt prompt_template.json`.
-
-  - A third key, `style`, is a standing instruction about how to write — register, tone, vocabulary. It is said **once where a window starts**, not repeated on every request.
-
-  - `--prompt` works on every LLM route, and on srt books too — there its sections sit on top of the subtitle loader's own prompt, section by section. Replacing the `user` template on an srt book means saying yourself that the block number and the timeline must come back unchanged; the run warns about it. The fixed machine-translation routes (google, deepl, caiyun, tencent, qwen, customapi) send text and nothing else, so they carry no prompt at all and the run says so at start.
-  
-  - A `.md` file is read as the [PromptDown](https://github.com/btfranklin/promptdown) **block** form — the format is theirs, the reader is ours, so no extra package is installed: `--prompt prompt_md.prompt.md` (example at [./prompt_md.prompt.md](./prompt_md.prompt.md)). `## System Message`, an optional `## Style`, and a `## Conversation` whose `**User:**` turn is the template. The table form of a conversation is refused. Example:
-
-      ```markdown
-      # Translation Prompt
-
-      ## System Message
-
-      You are a professional translator who specializes in accurate translations.
-
-      ## Conversation
-
-      **User:**
-
-      Please translate the following text into {language}:
-
-      {text}
-      ```
-
-  - You can also set the `user` and `system` role prompt by setting environment variables: `BBM_CHATGPTAPI_USER_MSG_TEMPLATE` and `BBM_CHATGPTAPI_SYS_MSG`.
-
-  - An example JSON file can be found at [./prompt_template.json](./prompt_template.json).
-
-- `--batch_size`:
-
-  Use the `--batch_size` parameter to specify the number of lines for batch translation (default is 10, currently only effective for txt files).
-
-- `--accumulated_num`:
-
-  Wait for how many tokens have been accumulated before starting the translation.
-  For example, if you use `--accumulated_num 1600`, maybe openai will output 2200 tokens and maybe 200 tokens for other messages in the system messages user messages, 1600+2200+200=4000 — on some local models that is close to the limit. You have to choose your own value, there is no way to know if the limit is reached before sending.
-
-  In EPUB plan mode this is a per-request token budget: consecutive units of any length share one request up to `N` tokens. Pass `1` to turn grouping off — every unit is sent on its own.
-
-- `--use_context`:
-
-  Translate with context.
-
-- `--context_paragraph_limit`:
-
-  Use `--context_paragraph_limit` to set a limit on the number of context paragraphs when using the `--use_context` option. This applies to window mode only.
-
-- `--use_context session`:
-
-  Session mode keeps one append-only history and re-reads it at the cache
-  price, so on endpoints that support caching the context can grow to about
-  a chapter. When the history reaches the compact budget, the model writes
-  a short handoff report (the run asks for ~300 tokens and truncates
-  anything runaway), whose summary seeds the next window; `<book>_handoff.md`
-  holds the latest snapshot, overwritten at each compaction.
-  Watch the progress bar's `cached=`: if it is still zero after a dozen
-  requests, the endpoint may not have a cache; Ctrl+C and switch to window
-  mode.
-
-  - `--context-compact-at`:
-
-    Session mode only. The estimated-token budget the whole window — the
-    inherited seed included — may reach before it is compacted into a
-    handoff report. Default `8192`, minimum `1500`: a window shorter than
-    that is mostly seed and seams, so below it use window mode instead.
-
-  - `--no-context-compact`:
-
-    Session mode only. Skip the handoff report. The window still rolls over at the budget, but the next one starts empty instead of inheriting a summary. Cheaper, at the cost of continuity across the seam.
-
-- `--glossary` / `--terminology`:
-
-  A file of `term → translation` lines — one per line, `#` starts a note or a
-  comment, plain text.
-  Read by the openai- and codex-shaped routes for EPUB, Markdown, and PDF books.
-
-  A pinned term makes the translation say what you pinned, so pin only
-  renderings you can stand behind.
-
-  - `--glossary-auto on|off`:
-
-    Keep the renderings the handoff reports establish, so recurring names
-    stay unified across window seams. Session mode only, and off by
-    default: it relies on the model reporting its own renderings
-    accurately, which takes a capable model — most runs don't need it,
-    since the handoff summary already carries the recurring names.
-
-- `--parallel-workers`:
-
-  Use `--parallel-workers` to process EPUB chapters or Markdown batches/sections in
-  parallel. Values greater than `1` spin up multiple workers (recommended: `2-4`) and
-  automatically fall back to sequential mode when there is only one unit of work. Other
-  input loaders currently accept this shared CLI option but do not parallelize their work.
-
-- `--temperature`:
-
-  Sampling temperature for the openai and anthropic formats (the codex
-  format has none). For example: `--temperature 0.7`.
-
-- `--block_size`:
-
-  Use `--block_size` to merge multiple paragraphs into one block. This may increase accuracy and speed up the process.
-  For example: `--block_size 5`.
-
-- `--single_translate`:
-
-  Use `--single_translate` to output only the translated book without creating a bilingual version.
-
-- `--no_disclosure`:
-
-  An epub output adds "Translated by gpt-6-luna, 2026." below the book intro; this flag leaves it out. It also turns off the translation metadata (`--translation-metadata`: the model, the date and the glossary).
-
-- `--translation_style`:
-
-  Apply custom CSS to translated EPUB text, for example
-  `--translation_style "color: #808080; font-style: italic;"`.
-
-- `--translation_color`:
-
-  Shorthand for setting only the translated EPUB text color, for example
-  `--translation_color "#1e90ff"`. If `--translation_style` is also present, the full style
-  takes precedence.
-
-- `--pdf_layout {none,top-bottom,side-by-side,all}`:
-
-  Select additional bilingual PDF outputs for PDF inputs. The default `none` creates no
-  extra PDF; `all` attempts both top-bottom and side-by-side layouts. The bilingual TXT and
-  EPUB outputs are unaffected.
-
-- `--sentence_mode`:
-
-  Translate EPUB text sentence by sentence instead of translating each paragraph as one
-  unit. It is incompatible with EPUB plan mode.
-
-- `--batch` / `--batch-use`:
-
-  Two-stage translation through the ChatGPT Batch API. Currently **refused on EPUB
-  inputs**: the queue path is unreachable there, so such a run would translate live at
-  full price and then submit an empty batch job instead of writing the book. Also refused
-  on routes that do not implement the Batch API.
-
-- `--quiet`:
-
-  Suppress EPUB progress bars and per-paragraph source/translation echoes while retaining
-  reports and errors. Recommended for log files and non-interactive agent runs.
-
-- `--retranslate "$translated_filepath" "file_name_in_epub" "start_str" "end_str"`:
-
-  Retranslate from start_str to end_str's tag:
-
-  ```shell
-  python3 "make_book.py" --book_name "test_books/animal_farm.epub" --retranslate 'test_books/animal_farm_bilingual.epub' 'index_split_002.html' 'in spite of the present book shortage which' 'This kind of thing is not a good symptom. Obviously'
-  ```
-
-  To retranslate only the tag containing `start_str`, pass an empty fourth argument:
-
-  ```shell
-  python3 "make_book.py" --book_name "test_books/animal_farm.epub" --retranslate 'test_books/animal_farm_bilingual.epub' 'index_split_002.html' 'in spite of the present book shortage which' ''
-  ```
-
-- `--extra_body`:
-
-  Pass additional JSON parameters on the routes built on the OpenAI request
-  path — `openai` and the OpenAI-format custom providers — and on the
-  `anthropic` route. Provide a JSON object with the desired parameters.
-  Example:
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --extra_body '{"chat_template_kwargs": {"enable_thinking": false}}'
-  ```
-
-- `--extra_headers`:
-
-  Extra HTTP headers sent with every request, on the same routes. Values
-  must be strings.
-
-  ```shell
-  python3 make_book.py --book_name test_books/animal_farm.epub --key ${openrouter_key} --api_base https://openrouter.ai/api/v1 --model anthropic/claude-haiku-4.5 --extra_headers '{"HTTP-Referer": "https://example.com", "X-Title": "bilingual_book_maker"}'
-  ```
-
-  Common forms, for reference:
-
-  ```shell
-  # openai route — disable a local/vLLM chat template's thinking block
-  --extra_body '{"chat_template_kwargs": {"enable_thinking": false}}'
-  # openai route (chat completions) — reasoning effort and a token ceiling,
-  # neither of which has its own flag (both model-dependent)
-  --extra_body '{"reasoning_effort": "low", "max_completion_tokens": 2000}'
-  # anthropic route — keep extended thinking off; for translation it mostly
-  # buys deviation from the source, not quality
-  --extra_body '{"thinking": {"type": "disabled"}}'
-
-  # OpenRouter attribution (shown on its dashboard)
-  --extra_headers '{"HTTP-Referer": "https://example.com", "X-Title": "bilingual_book_maker"}'
-  # a gateway's own auth or routing header (the value stays out of the logs)
-  --extra_headers '{"X-API-Key": "sk-gateway-..."}'
-  ```
-
-- `--provider`:
-
-  Use a custom provider defined in `bbm_providers.json`; `--model` picks a model at it. See the "Custom API Provider" section above.
-
-- `--api_key`:
-
-  Same as `--key`.
-
-### Examples
-
-**Note if use `pip install bbook_maker` all commands can change to `bbook_maker args`**
-
-```shell
-# Test quickly
-python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --test --language zh-hans --use_context session
-
-# Test quickly for src
-python3 make_book.py --book_name test_books/Lex_Fridman_episode_322.srt --key ${openai_key} --test
-
-# Or translate the whole book
-python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --language zh-hans --use_context session
-
-# Gemini
-python3 make_book.py --book_name test_books/animal_farm.epub --api_format gemini --key ${gemini_key} --model gemini-flash-latest
-
-# Translate an EPUB with parallel chapter processing
-python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --parallel-workers 4
-
-# Rotate across several models
-python3 make_book.py --book_name test_books/animal_farm.epub --key ${openai_key} --model_list gpt-5-mini,gpt-4o-mini
-
-# Set env OPENAI_API_KEY to leave out --key
-export OPENAI_API_KEY=${your_api_key}
-
-# Name a model and add context, translating to Japanese
-python3 make_book.py --book_name test_books/animal_farm.epub --model gpt-4o --use_context --language ja
-
-# Any OpenAI-compatible endpoint: base URL, key, and the model id it uses
-python3 make_book.py --book_name test_books/animal_farm.epub --api_base "https://api.lingyiwanwu.com/v1" --key ${key} --model yi-34b-chat-0205 --use_context session
-
-# DeepL, to Japanese
-python3 make_book.py --book_name test_books/animal_farm.epub --api_format deepl --key ${deepl_key} --language ja
-
-# Claude, to Japanese
-python3 make_book.py --book_name test_books/animal_farm.epub --model claude-sonnet-4-6 --key ${claude_key} --language ja
-
-# A custom translation API, to Japanese
-python3 make_book.py --book_name test_books/animal_farm.epub --api_format customapi --api_base ${custom_api} --language ja
-
-# A provider entry (e.g. SiliconFlow); the key comes from the entry's env_key
-python3 make_book.py --book_name test_books/animal_farm.epub --provider siliconflow --language ja --use_context session
-
-# Translate contents in <div> and <p>
-python3 make_book.py --book_name test_books/animal_farm.epub --translate-tags div,p
-
-# Plan mode: auto-discover translatable content (poetry, blockquotes, table cells,
-# ...) and batch verse lines in stanza windows; preview the plan with --plan-dry-run
-python3 make_book.py --book_name test_books/animal_farm.epub --plan-dry-run
-python3 make_book.py --book_name test_books/animal_farm.epub --plan-classify all
-
-# Tweaking the prompt
-python3 make_book.py --book_name test_books/animal_farm.epub --prompt prompt_template_sample.txt
-# or
-python3 make_book.py --book_name test_books/animal_farm.epub --prompt prompt_template.json
-# or
-python3 make_book.py --book_name test_books/animal_farm.epub --prompt "Please translate \`{text}\` to {language}"
-
-# translate txt file
-python3 make_book.py --book_name test_books/the_little_prince.txt --test --language zh-hans
-# aggregated translation txt file
-python3 make_book.py --book_name test_books/the_little_prince.txt --test --batch_size 20
-
-# Using Caiyun model to translate
-# (the api currently only support: simplified chinese <-> english, simplified chinese <-> japanese)
-# the official Caiyun has provided a test token (3975l6lr5pcbvidl6jl2)
-# you can apply your own token by following this tutorial(https://bobtranslate.com/service/translate/caiyun.html)
-python3 make_book.py --api_format caiyun --key 3975l6lr5pcbvidl6jl2 --book_name test_books/animal_farm.epub
-
-
-# Set env BBM_CAIYUN_API_KEY to leave out --key
-export BBM_CAIYUN_API_KEY=${your_api_key}
-
-```
-
-More understandable example
-
-```shell
-python3 make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'https://xxxxx/v1' --use_context session
-
-# Or python3 is not in your PATH
-python make_book.py --book_name 'animal_farm.epub' --key sk-XXXXX --api_base 'https://xxxxx/v1' --use_context session
-```
-
-Microsoft Azure Endpoints
-
-```shell
-python3 make_book.py --book_name 'animal_farm.epub' --key XXXXX --api_base 'https://example-endpoint.openai.azure.com/openai/v1' --model 'deployment-name' --use_context session
-
-# Or python3 is not in your PATH
-python make_book.py --book_name 'animal_farm.epub' --key XXXXX --api_base 'https://example-endpoint.openai.azure.com/openai/v1' --model 'deployment-name' --use_context session
-```
-
-## Docker
-
-You can use [Docker](https://www.docker.com/) if you don't want to deal with setting up the environment. Prebuilt images are published to GitHub Container Registry on every merge to `main` (as `latest`) and on every release tag:
-
-```shell
-docker pull ghcr.io/yihong0618/bilingual_book_maker:latest
-```
-
-Mount the folder containing your book at `/book` and pass the usual flags — the container accepts every `make_book.py` option, and the translated book is written back into the same folder:
-
-```shell
-# Linux / macOS
-export folder_path=/path/to/your/books
-export book_name=animal_farm.epub
-export openai_key=sk-XXX
-export language=zh-hans   # see the language list in book_maker/utils.py
-
-docker run --rm -v "${folder_path}":/book ghcr.io/yihong0618/bilingual_book_maker:latest --book_name "/book/${book_name}" --key "${openai_key}" --language "${language}"
-```
-
-```powershell
-# Windows PowerShell
-$folder_path="C:\Users\user\mybook"
-$book_name="animal_farm.epub"
-$openai_key="sk-xxx"
-$language="zh-hans"
-
-docker run --rm -v ${folder_path}:/book ghcr.io/yihong0618/bilingual_book_maker:latest --book_name "/book/$book_name" --key $openai_key --language $language
-```
-
-For example, a quick test needing no key at all, over the free Google route:
-
-```shell
-docker run --rm -v /home/user/my_books:/book ghcr.io/yihong0618/bilingual_book_maker:latest --book_name /book/animal_farm.epub --api_format google --test --test_num 1 --language zh-hant
-```
-
-The container runs as a non-root user (uid 1000). On Linux, if the mounted folder is not writable for that uid, add `--user $(id -u)` (uid only — the image keeps its internal directories group-writable for exactly this case). API keys can also be passed as environment variables (`-e OPENAI_API_KEY=sk-XXX`) instead of `--key`.
-
-To build the image yourself instead of pulling:
-
-```shell
-docker build --tag bilingual_book_maker .
-docker run --rm -v /path/to/your/books:/book bilingual_book_maker --book_name /book/animal_farm.epub --key sk-XXX --language zh-hans
-```
-
-## Notes
-
-1. API token from free trial has limit. If you want to speed up the process, consider paying for the service or use multiple OpenAI tokens
-2. PR is welcome
-
-# Thanks
-
-- @[yetone](https://github.com/yetone)
-
-# Contribution
-
-- Any issues or PRs are welcome.
-- TODOs in the issue can also be selected.
-- Please run `black make_book.py`[^black] before submitting the code.
-
-# Others better
-
-- 书译 BookTranslator -> [Book Translator](https://www.booktranslator.app)
-
-## Appreciation
-
-Thank you, that's enough.
-
-![image](https://user-images.githubusercontent.com/15976103/222407199-1ed8930c-13a8-402b-9993-aaac8ee84744.png)
-
-[^token]: You can get a token from [OpenAI](https://platform.openai.com/account/api-keys) or [Anthropic](https://console.anthropic.com/account/api-keys).
-[^black]: https://github.com/psf/black

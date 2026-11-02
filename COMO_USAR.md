@@ -29,11 +29,15 @@ Dê dois cliques ou arraste o seu livro sobre:
 Dê dois cliques no arquivo:
 👉 **`traduzir_gui.bat`**
 - Abre uma interface gráfica completa para quem prefere selecionar opções e acompanhar o progresso com o mouse.
+- Suporta fila de múltiplos livros com barra de porcentagem por livro e pausa/retomada.
+- Memoriza automaticamente a última pasta utilizada ao adicionar livros.
+- Limpa automaticamente os arquivos temporários e o livro original ao concluir com sucesso (mantendo apenas o traduzido).
+- Envia automaticamente o livro traduzido para a sua pasta do Google Drive ('Livros').
 
 ### 📋 Opção D: Menu Interativo no Terminal
 Dê dois cliques no arquivo:
 👉 **`traduzir.bat`**
-- Apresenta um menu numerado para escolher qualquer motor (Codex, Antigravity, Gemini, Google Grátis, OpenAI).
+- Apresenta um menu numerado para escolher qualquer motor (Codex, Antigravity, Gemini, Google Grátis, OpenAI), o modelo desejado e o nível de esforço de raciocínio (reasoning effort).
 
 
 

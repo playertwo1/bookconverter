@@ -94,6 +94,49 @@ def test_build_translate_command_single_translate_flag():
     assert "google" in cmd
 
 
+def test_build_translate_command_with_model_and_effort():
+    cmd = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "Codex CLI (ChatGPT Plus)",
+        "pt-br",
+        model="gpt-5-mini",
+        effort="medium",
+    )
+    assert "--model" in cmd
+    assert "gpt-5-mini" in cmd
+    assert "--effort" in cmd
+    assert "medium" in cmd
+
+
+def test_upload_to_gdrive_returns_false_for_missing_file():
+    assert gui.upload_to_gdrive("caminho_inexistente_123.epub") is False
+
+
+def test_upload_to_gdrive_invokes_gdrive_cli(monkeypatch, tmp_path):
+    test_file = tmp_path / "livro_traduzido.epub"
+    test_file.write_text("conteudo fake", encoding="utf-8")
+
+    called = []
+    def fake_run(args, **kwargs):
+        called.append(args)
+        class Res:
+            returncode = 0
+            stdout = "Uploaded: livro_traduzido.epub (ID: test_id_123)"
+            stderr = ""
+        return Res()
+
+    monkeypatch.setattr(gui.subprocess, "run", fake_run)
+    monkeypatch.setattr(gui, "find_gdrive_cmd", lambda: "gdrive")
+
+    ok = gui.upload_to_gdrive(str(test_file))
+    assert ok is True
+    assert len(called) == 1
+    assert "mutate" in called[0]
+    assert "upload" in called[0]
+    assert gui.GDRIVE_FOLDER_ID in called[0]
+
+
 def test_checkpoint_path_for_matches_make_book_naming():
     import os
 
@@ -124,3 +167,258 @@ def test_gui_still_uses_supported_antigravity_command():
     source = GUI_PATH.read_text(encoding="utf-8")
     assert '"--prompt-interactive"' in source
     assert '"chat"' not in source
+
+
+def test_find_translated_book_finds_standard_bilingual(tmp_path):
+    orig = tmp_path / "meulivro.epub"
+    orig.write_text("orig", encoding="utf-8")
+    trans = tmp_path / "meulivro_bilingual.epub"
+    trans.write_text("trans", encoding="utf-8")
+
+    found = gui.find_translated_book(str(orig))
+    assert found == str(trans.resolve())
+
+
+def test_find_translated_book_prefers_captured_path(tmp_path):
+    orig = tmp_path / "outro.pdf"
+    orig.write_text("pdf", encoding="utf-8")
+    custom = tmp_path / "outro_custom.epub"
+    custom.write_text("custom", encoding="utf-8")
+
+    found = gui.find_translated_book(str(orig), captured_path=str(custom))
+    assert found == str(custom.resolve())
+
+
+def test_find_translated_book_returns_none_when_missing_or_empty(tmp_path):
+    orig = tmp_path / "livro.txt"
+    orig.write_text("texto", encoding="utf-8")
+    assert gui.find_translated_book(str(orig)) is None
+
+    empty_trans = tmp_path / "livro_bilingual.txt"
+    empty_trans.write_text("", encoding="utf-8")
+    assert gui.find_translated_book(str(orig)) is None
+
+
+def test_get_artifacts_to_cleanup_includes_temp_and_original(tmp_path):
+    orig = tmp_path / "conto.epub"
+    orig.write_text("orig", encoding="utf-8")
+    trans = tmp_path / "conto_bilingual.epub"
+    trans.write_text("traduzido", encoding="utf-8")
+    chk = tmp_path / ".conto.temp.bin"
+    chk.write_text("chk", encoding="utf-8")
+    chk_bak = tmp_path / ".conto.temp.bin.bak"
+    chk_bak.write_text("chk_bak", encoding="utf-8")
+    temp_epub = tmp_path / "conto_bilingual_temp.epub"
+    temp_epub.write_text("temp", encoding="utf-8")
+    plan = tmp_path / "conto_plan.json"
+    plan.write_text("{}", encoding="utf-8")
+    other = tmp_path / "outro_livro.epub"
+    other.write_text("outro", encoding="utf-8")
+
+    artifacts = gui.get_artifacts_to_cleanup(str(orig), str(trans))
+
+    # O livro traduzido e livros de terceiros NUNCA sao incluidos
+    assert str(trans.resolve()) not in artifacts
+    assert str(other.resolve()) not in artifacts
+
+    # O livro antigo e os temporarios DEVEM estar na lista
+    assert str(orig.resolve()) in artifacts
+    assert str(chk.resolve()) in artifacts
+    assert str(chk_bak.resolve()) in artifacts
+    assert str(temp_epub.resolve()) in artifacts
+    assert str(plan.resolve()) in artifacts
+
+
+def test_cleanup_translation_artifacts_deletes_old_and_temp_safely(tmp_path):
+    orig = tmp_path / "obra.epub"
+    orig.write_text("conteudo original", encoding="utf-8")
+    trans = tmp_path / "obra_bilingual.epub"
+    trans.write_text("conteudo traduzido", encoding="utf-8")
+    chk = tmp_path / ".obra.temp.bin"
+    chk.write_text("bin", encoding="utf-8")
+
+    logs = []
+    deleted, failed = gui.cleanup_translation_artifacts(str(orig), str(trans), log_callback=logs.append)
+
+    assert not failed
+    # O arquivo traduzido DEVE permanecer intacto
+    assert trans.exists()
+    assert trans.read_text(encoding="utf-8") == "conteudo traduzido"
+
+    # O livro original e o checkpoint DEVEM ter sido apagados
+    assert not orig.exists()
+    assert not chk.exists()
+
+
+def test_cleanup_refuses_when_translated_is_missing_or_identical(tmp_path):
+    orig = tmp_path / "seguro.epub"
+    orig.write_text("conteudo", encoding="utf-8")
+    chk = tmp_path / ".seguro.temp.bin"
+    chk.write_text("bin", encoding="utf-8")
+
+    # Arquivo traduzido inexistente: nao pode apagar nada
+    deleted, failed = gui.cleanup_translation_artifacts(str(orig), str(tmp_path / "inexistente.epub"))
+    assert not deleted
+    assert orig.exists()
+    assert chk.exists()
+
+    # Original igual ao traduzido: nao pode apagar nada
+    deleted, failed = gui.cleanup_translation_artifacts(str(orig), str(orig))
+    assert not deleted
+    assert orig.exists()
+
+
+def test_gui_source_has_cleanup_feature():
+    source = GUI_PATH.read_text(encoding="utf-8")
+    assert "cleanup_var" in source
+    assert "find_translated_book" in source
+    assert "cleanup_translation_artifacts" in source
+
+
+def test_load_and_save_last_dir(tmp_path, monkeypatch):
+    cfg_file = tmp_path / ".gui_last_dir.txt"
+    monkeypatch.setattr(gui, "DIR_CONFIG_FILE", str(cfg_file))
+
+    # Sem arquivo, cai no fallback existente
+    fallback = gui.load_saved_dir()
+    assert Path(fallback).is_dir()
+
+    # Salva uma pasta especifica
+    minha_pasta = tmp_path / "meus_livros"
+    minha_pasta.mkdir()
+    gui.save_last_dir(str(minha_pasta))
+
+    assert cfg_file.read_text(encoding="utf-8") == str(minha_pasta)
+    assert gui.load_saved_dir() == str(minha_pasta)
+
+
+def test_gui_source_removes_test_mode_and_remembers_last_dir():
+    source = GUI_PATH.read_text(encoding="utf-8")
+    # Modo Teste removido da interface
+    assert "self.test_var" not in source
+    assert "Modo Teste" not in source
+
+    # Lembra a pasta selecionada
+    assert "self.last_dir" in source
+    assert "initialdir=self.last_dir" in source
+    assert "save_last_dir(self.last_dir)" in source
+
+    # Opcao apenas traducao marcada por padrao
+    assert "self.single_var = tk.BooleanVar(value=True)" in source
+
+
+def test_save_and_load_saved_queue(tmp_path):
+    q_file = tmp_path / ".gui_queue.json"
+    book1 = tmp_path / "livro1.epub"
+    book1.write_text("conteudo 1", encoding="utf-8")
+    book2 = tmp_path / "livro2.epub"
+    book2.write_text("conteudo 2", encoding="utf-8")
+    book3_missing = tmp_path / "livro3_deletado.epub"
+
+    items = [
+        {"path": str(book1), "status": gui.STATUS_PENDENTE, "percent": None},
+        {"path": str(book2), "status": gui.STATUS_TRADUZINDO, "percent": 45},
+        {"path": str(book3_missing), "status": gui.STATUS_PENDENTE, "percent": None},
+    ]
+
+    gui.save_queue_state(items, filepath=str(q_file))
+    assert q_file.exists()
+
+    loaded = gui.load_saved_queue(filepath=str(q_file))
+    # O arquivo inexistente deve ter sido descartado
+    assert len(loaded) == 2
+    assert loaded[0]["path"] == str(book1)
+    assert loaded[0]["status"] == gui.STATUS_PENDENTE
+    assert loaded[0]["percent"] is None
+
+    # O livro que estava traduzindo deve ser recarregado como pausado
+    assert loaded[1]["path"] == str(book2)
+    assert loaded[1]["status"] == gui.STATUS_PAUSADO
+    assert loaded[1]["percent"] == 45
+
+
+def test_save_and_load_saved_completed(tmp_path):
+    c_file = tmp_path / ".gui_completed.json"
+    trans1 = tmp_path / "livro1_bilingual.epub"
+    trans1.write_text("traduzido 1", encoding="utf-8")
+
+    items = [
+        {
+            "name": trans1.name,
+            "path": str(trans1),
+            "original_name": "livro1.epub",
+            "completed_at": "03/10/2026 10:00",
+        }
+    ]
+
+    gui.save_completed_state(items, filepath=str(c_file))
+    assert c_file.exists()
+
+    loaded = gui.load_saved_completed(filepath=str(c_file))
+    assert len(loaded) == 1
+    assert loaded[0]["name"] == trans1.name
+    assert loaded[0]["path"] == str(trans1)
+    assert loaded[0]["original_name"] == "livro1.epub"
+    assert loaded[0]["completed_at"] == "03/10/2026 10:00"
+
+
+def test_gui_source_has_tabs_and_persistence_integration():
+    source = GUI_PATH.read_text(encoding="utf-8")
+    # Constantes de persistencia
+    assert "QUEUE_FILE" in source
+    assert "COMPLETED_FILE" in source
+    assert "load_saved_queue" in source
+    assert "save_queue_state" in source
+    assert "load_saved_completed" in source
+    assert "save_completed_state" in source
+
+    # Estrutura com ttk.Notebook e abas separadas
+    assert "ttk.Notebook" in source
+    assert "tab_queue" in source
+    assert "tab_completed" in source
+    assert "completed_listbox" in source
+
+    # Acoes na aba de concluidos
+    assert "open_completed_folder" in source or "Abrir Pasta" in source
+    assert "open_completed_file" in source or "Abrir Arquivo" in source
+
+    # Fechamento seguro da janela
+    assert "WM_DELETE_WINDOW" in source
+    assert "on_close" in source
+
+
+def test_load_saved_queue_handles_corrupted_or_non_list_file(tmp_path):
+    q_file = tmp_path / ".gui_queue.json"
+    # Corrompido
+    q_file.write_text("{nao_e_json_valido", encoding="utf-8")
+    assert gui.load_saved_queue(filepath=str(q_file)) == []
+
+    # Valido mas nao e lista
+    q_file.write_text('{"item": "objeto"}', encoding="utf-8")
+    assert gui.load_saved_queue(filepath=str(q_file)) == []
+
+
+def test_load_saved_completed_handles_corrupted_or_non_list_file(tmp_path):
+    c_file = tmp_path / ".gui_completed.json"
+    # Corrompido
+    c_file.write_text("{invalido", encoding="utf-8")
+    assert gui.load_saved_completed(filepath=str(c_file)) == []
+
+    # Valido mas nao e lista
+    c_file.write_text('"string"', encoding="utf-8")
+    assert gui.load_saved_completed(filepath=str(c_file)) == []
+
+
+def test_save_queue_converts_traduzindo_to_pausado_on_disk(tmp_path):
+    q_file = tmp_path / ".gui_queue.json"
+    book = tmp_path / "livro.epub"
+    book.write_text("x", encoding="utf-8")
+
+    items = [{"path": str(book), "status": gui.STATUS_TRADUZINDO, "percent": 75}]
+    gui.save_queue_state(items, filepath=str(q_file))
+
+    # Leitura direta do json gravado no disco
+    import json
+    data = json.loads(q_file.read_text(encoding="utf-8"))
+    assert data[0]["status"] == gui.STATUS_PAUSADO
+    assert data[0]["percent"] == 75

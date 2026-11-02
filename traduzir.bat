@@ -48,11 +48,48 @@ set "EXTRA_ARGS="
 
 if "%ENGINE_CHOICE%"=="1" (
     set "API_FORMAT=codex"
+    echo.
+    echo Escolha o modelo para o Codex:
+    echo   [1] gpt-6-luna (Padrao - Qualidade maxima)
+    echo   [2] gpt-5-mini (Rapido e economico)
+    echo   [3] o3-mini (Raciocinio rapido)
+    echo   [4] Digitar outro modelo
+    set /p MODEL_OPT="Opcao de modelo [1-4] (Padrao: 1): "
+    if "!MODEL_OPT!"=="2" (
+        set "MODEL_NAME=gpt-5-mini"
+    ) else if "!MODEL_OPT!"=="3" (
+        set "MODEL_NAME=o3-mini"
+    ) else if "!MODEL_OPT!"=="4" (
+        set /p MODEL_NAME="Digite o identificador do modelo: "
+    ) else (
+        set "MODEL_NAME=gpt-6-luna"
+    )
+    if "!MODEL_NAME!"=="" set "MODEL_NAME=gpt-6-luna"
+
+    echo.
+    echo Escolha o esforco de raciocinio (reasoning effort):
+    echo   [1] max (Padrao)
+    echo   [2] high
+    echo   [3] medium
+    echo   [4] low
+    set /p EFFORT_OPT="Opcao de esforco [1-4] (Padrao: 1): "
+    if "!EFFORT_OPT!"=="2" (
+        set "REASONING_EFFORT=high"
+    ) else if "!EFFORT_OPT!"=="3" (
+        set "REASONING_EFFORT=medium"
+    ) else if "!EFFORT_OPT!"=="4" (
+        set "REASONING_EFFORT=low"
+    ) else (
+        set "REASONING_EFFORT=max"
+    )
+    if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=max"
+
+    set "EXTRA_ARGS=--model !MODEL_NAME! --effort !REASONING_EFFORT!"
 )
 if "%ENGINE_CHOICE%"=="2" (
     echo.
     echo ========================================================
-    echo Iniciando o Antigravity CLI com a skill bbm-plan...
+    echo Configurando Antigravity CLI com a skill bbm-plan...
     echo ========================================================
     where agy >nul 2>&1
     if errorlevel 1 (
@@ -60,7 +97,45 @@ if "%ENGINE_CHOICE%"=="2" (
         pause
         exit /b 1
     )
-    agy --prompt-interactive "Por favor, use a skill bbm-plan para traduzir o livro '!BOOK_FILE!' para portugues brasileiro, idioma pt-br."
+    echo.
+    echo Escolha o modelo para o Antigravity:
+    echo   [1] gemini-3.8-flash-high (Padrao - Rapido e eficiente)
+    echo   [2] gemini-4-argon-high (Mais inteligente)
+    echo   [3] claude-sonnet-5-5-high (Claude Sonnet 5.5)
+    echo   [4] Digitar outro modelo
+    set /p MODEL_OPT="Opcao de modelo [1-4] (Padrao: 1): "
+    if "!MODEL_OPT!"=="2" (
+        set "MODEL_NAME=gemini-4-argon-high"
+    ) else if "!MODEL_OPT!"=="3" (
+        set "MODEL_NAME=claude-sonnet-5-5-high"
+    ) else if "!MODEL_OPT!"=="4" (
+        set /p MODEL_NAME="Digite o identificador do modelo: "
+    ) else (
+        set "MODEL_NAME=gemini-3.8-flash-high"
+    )
+    if "!MODEL_NAME!"=="" set "MODEL_NAME=gemini-3.8-flash-high"
+
+    echo.
+    echo Escolha o esforco de raciocinio (reasoning effort):
+    echo   [1] high (Padrao)
+    echo   [2] medium
+    echo   [3] low
+    echo   [4] max
+    set /p EFFORT_OPT="Opcao de esforco [1-4] (Padrao: 1): "
+    if "!EFFORT_OPT!"=="2" (
+        set "REASONING_EFFORT=medium"
+    ) else if "!EFFORT_OPT!"=="3" (
+        set "REASONING_EFFORT=low"
+    ) else if "!EFFORT_OPT!"=="4" (
+        set "REASONING_EFFORT=max"
+    ) else (
+        set "REASONING_EFFORT=high"
+    )
+    if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=high"
+
+    echo.
+    echo Iniciando o Antigravity com modelo !MODEL_NAME! e esforco !REASONING_EFFORT!...
+    agy --model !MODEL_NAME! --effort !REASONING_EFFORT! --prompt-interactive "Por favor, use a skill bbm-plan para traduzir o livro '!BOOK_FILE!' para portugues brasileiro, idioma pt-br."
     set "AGY_EXIT=!ERRORLEVEL!"
     if not "!AGY_EXIT!"=="0" echo [ERRO] Antigravity encerrou com codigo !AGY_EXIT!.
     pause
@@ -68,16 +143,76 @@ if "%ENGINE_CHOICE%"=="2" (
 )
 if "%ENGINE_CHOICE%"=="3" (
     set "API_FORMAT=gemini"
-    set /p GEMINI_KEY="Digite sua Gemini API Key: "
-    set "EXTRA_ARGS=--key !GEMINI_KEY!"
+    set "GEMINI_KEY=%GEMINI_API_KEY%"
+    if "!GEMINI_KEY!"=="" (
+        set /p GEMINI_KEY="Digite sua Gemini API Key: "
+    )
+    echo.
+    echo Escolha o modelo Gemini:
+    echo   [1] gemini-2.5-flash (Padrao - Rapido)
+    echo   [2] gemini-2.5-pro (Mais avancado)
+    echo   [3] Digitar outro modelo
+    set /p MODEL_OPT="Opcao de modelo [1-3] (Padrao: 1): "
+    if "!MODEL_OPT!"=="2" (
+        set "MODEL_NAME=gemini-2.5-pro"
+    ) else if "!MODEL_OPT!"=="3" (
+        set /p MODEL_NAME="Digite o identificador do modelo: "
+    ) else (
+        set "MODEL_NAME=gemini-2.5-flash"
+    )
+    if "!MODEL_NAME!"=="" set "MODEL_NAME=gemini-2.5-flash"
+    set "EXTRA_ARGS=--key !GEMINI_KEY! --model !MODEL_NAME!"
 )
 if "%ENGINE_CHOICE%"=="4" (
     set "API_FORMAT=google"
+    echo [INFO] Motor Google Tradutor gratuito selecionado (sem modelo/esforco).
 )
 if "%ENGINE_CHOICE%"=="5" (
     set "API_FORMAT=openai"
-    set /p OPENAI_KEY="Digite sua OpenAI API Key: "
-    set "EXTRA_ARGS=--key !OPENAI_KEY!"
+    set "OPENAI_KEY=%OPENAI_API_KEY%"
+    if "!OPENAI_KEY!"=="" (
+        set /p OPENAI_KEY="Digite sua OpenAI API Key: "
+    )
+    echo.
+    echo Escolha o modelo OpenAI:
+    echo   [1] gpt-6-luna (Padrao - Qualidade maxima)
+    echo   [2] gpt-5-mini (Rapido e economico)
+    echo   [3] o3-mini (Raciocinio rapido)
+    echo   [4] gpt-4o
+    echo   [5] Digitar outro modelo
+    set /p MODEL_OPT="Opcao de modelo [1-5] (Padrao: 1): "
+    if "!MODEL_OPT!"=="2" (
+        set "MODEL_NAME=gpt-5-mini"
+    ) else if "!MODEL_OPT!"=="3" (
+        set "MODEL_NAME=o3-mini"
+    ) else if "!MODEL_OPT!"=="4" (
+        set "MODEL_NAME=gpt-4o"
+    ) else if "!MODEL_OPT!"=="5" (
+        set /p MODEL_NAME="Digite o identificador do modelo: "
+    ) else (
+        set "MODEL_NAME=gpt-6-luna"
+    )
+    if "!MODEL_NAME!"=="" set "MODEL_NAME=gpt-6-luna"
+
+    echo.
+    echo Escolha o esforco de raciocinio (reasoning effort):
+    echo   [1] high (Padrao)
+    echo   [2] medium
+    echo   [3] low
+    echo   [4] max
+    set /p EFFORT_OPT="Opcao de esforco [1-4] (Padrao: 1): "
+    if "!EFFORT_OPT!"=="2" (
+        set "REASONING_EFFORT=medium"
+    ) else if "!EFFORT_OPT!"=="3" (
+        set "REASONING_EFFORT=low"
+    ) else if "!EFFORT_OPT!"=="4" (
+        set "REASONING_EFFORT=max"
+    ) else (
+        set "REASONING_EFFORT=high"
+    )
+    if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=high"
+
+    set "EXTRA_ARGS=--key !OPENAI_KEY! --model !MODEL_NAME! --effort !REASONING_EFFORT!"
 )
 
 for %%F in ("%BOOK_FILE%") do (
@@ -139,6 +274,16 @@ echo.
 "%PY%" "%~dp0make_book.py" --book_name "%BOOK_FILE%" --api_format %API_FORMAT% --language pt-br %EXTRA_ARGS% %RESUME_FLAG% %TEST_FLAG% %SINGLE_FLAG%
 set "TRANSLATE_EXIT=!ERRORLEVEL!"
 if not "!TRANSLATE_EXIT!"=="0" echo [ERRO] Traducao terminou com codigo !TRANSLATE_EXIT!.
+
+if "!TRANSLATE_EXIT!"=="0" (
+    echo.
+    echo Deseja enviar o livro traduzido para o Google Drive (pasta 'Livros')?
+    set /p GDRIVE_CHOICE="Enviar para o Google Drive? (S/N, Padrao: S): "
+    if "!GDRIVE_CHOICE!"=="" set "GDRIVE_CHOICE=S"
+    if /i "!GDRIVE_CHOICE!"=="S" (
+        "%PY%" -c "from tradutor_gui import upload_to_gdrive, find_translated_book; b = find_translated_book(r'!BOOK_FILE!'); upload_to_gdrive(b) if b else print('[AVISO] Livro traduzido nao localizado no disco.')"
+    )
+)
 
 echo.
 echo ========================================================

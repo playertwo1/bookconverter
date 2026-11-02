@@ -2155,6 +2155,15 @@ off. Minimum 1.
         "dispatched before the first one finishes",
     )
     parser.add_argument(
+        "--effort",
+        "--reasoning_effort",
+        dest="reasoning_effort",
+        type=str,
+        choices=["low", "medium", "high", "xhigh", "max"],
+        default=None,
+        help="reasoning effort for reasoning models (low, medium, high, xhigh, max)",
+    )
+    parser.add_argument(
         "--extra_body",
         dest="extra_body",
         type=str,
@@ -2645,9 +2654,10 @@ def main():
                 # defaults to "medium" effort when the caller does not ask
                 # for one; this project wants "high" by default for better
                 # translation quality, still overridable by an explicit
-                # --extra_body reasoning_effort.
+                # --extra_body reasoning_effort or --effort.
                 extras.setdefault("extra_body", {})
-                extras["extra_body"].setdefault("reasoning_effort", "high")
+                effort = options.reasoning_effort or "high"
+                extras["extra_body"].setdefault("reasoning_effort", effort)
             if "extra_headers" in extras and not all(
                 isinstance(v, str) for v in extras["extra_headers"].values()
             ):
@@ -2807,6 +2817,11 @@ def main():
             except Exception as ex:
                 print(f"[red]Error: {ex}[/red]")
                 exit(1)
+        if api_format == "codex" and options.reasoning_effort:
+            if hasattr(e.translate_model, "set_reasoning_effort"):
+                e.translate_model.set_reasoning_effort(options.reasoning_effort)
+            elif hasattr(getattr(e.translate_model, "server", None), "reasoning_effort"):
+                e.translate_model.server.reasoning_effort = options.reasoning_effort
         # Settled before the first paid request: the codex sidecar is up and
         # signed in.
         if hasattr(e.translate_model, "preflight"):

@@ -166,5 +166,8 @@ output/
 # your own provider entries, copied from bbm_providers.example.json
 bbm_providers.json
 .gui_config.txt
+.gui_queue.json
+.gui_completed.json
+.gui_last_dir.txt
 
 gui_error.log

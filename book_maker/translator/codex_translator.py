@@ -199,12 +199,14 @@ class Codex(Base):
         handoff_path=None,
         prompt_template=None,
         prompt_sys_msg=None,
+        reasoning_effort=None,
         **kwargs,
     ) -> None:
         # `key` is accepted and ignored: this format authenticates through
         # codex's stored ChatGPT session.
         super().__init__(key or "", language)
-        self.server = server or CodexAppServer(binary=binary)
+        self.reasoning_effort = reasoning_effort
+        self.server = server or CodexAppServer(binary=binary, reasoning_effort=reasoning_effort)
         self._started = server is not None
         self.model = DEFAULT_MODEL
         self.model_list = None
@@ -256,6 +258,11 @@ class Codex(Base):
         # formats where a missing model has nothing to fall back on.
         self.model_list = names
         self.model = names[0] if names else DEFAULT_MODEL
+
+    def set_reasoning_effort(self, effort):
+        self.reasoning_effort = effort
+        if self.server:
+            self.server.reasoning_effort = effort
 
     def _ensure_server(self):
         if not self._started:

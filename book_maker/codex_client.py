@@ -237,10 +237,11 @@ class CodexAppServer:
     removal, so nothing here trusts instructions to do a flag's job.
     """
 
-    def __init__(self, binary="codex", spawn=None):
+    def __init__(self, binary="codex", spawn=None, reasoning_effort=None):
         # `spawn` takes the extra CLI args for one sidecar spawn.
         self._spawn = spawn or self._spawn_codex
         self.binary = shutil.which(binary) or binary
+        self.reasoning_effort = reasoning_effort
         # Serializes start(): during the two-phase boot `process` is set
         # before verification has run, and a concurrent start() must wait for
         # the verified sidecar rather than return the unverified one.
@@ -375,6 +376,8 @@ class CodexAppServer:
         overrides = []
         for name in servers:
             overrides += ["-c", f"mcp_servers.{name}.enabled=false"]
+        if self.reasoning_effort:
+            overrides += ["-c", f'model_reasoning_effort="{self.reasoning_effort}"']
         while True:
             args = [arg for f in disables for arg in ("--disable", f)] + overrides
             try:

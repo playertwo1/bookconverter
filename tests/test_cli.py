@@ -1636,6 +1636,14 @@ class TestRequestExtrasFlags:
         assert "'low'" in output or '"low"' in output
         assert "high" not in output
 
+    def test_effort_flag_sets_reasoning_effort(self, tmp_path):
+        proc = self._cli_extras(tmp_path, "--effort", "low")
+        output = proc.stdout + proc.stderr
+
+        assert "reasoning_effort" in output
+        assert "'low'" in output or '"low"' in output
+        assert "high" not in output
+
     def test_non_openai_routes_get_no_reasoning_effort_default(self, tmp_path):
         # only the openai format gets this default; anthropic and the MT
         # engines are untouched

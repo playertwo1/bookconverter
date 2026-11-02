@@ -27,6 +27,41 @@ if "%BOOK_FILE%"=="" (
 echo Arquivo selecionado: "%BOOK_FILE%"
 echo Motor selecionado: Antigravity CLI (Agent com skill bbm-plan)
 echo.
+echo Escolha o modelo para o Antigravity:
+echo   [1] gemini-3.8-flash-high (Padrao - Rapido e eficiente)
+echo   [2] gemini-4-argon-high (Mais inteligente)
+echo   [3] claude-sonnet-5-5-high (Claude Sonnet 5.5)
+echo   [4] Digitar outro modelo
+set /p MODEL_OPT="Opcao de modelo [1-4] (Padrao: 1): "
+if "!MODEL_OPT!"=="2" (
+    set "MODEL_NAME=gemini-4-argon-high"
+) else if "!MODEL_OPT!"=="3" (
+    set "MODEL_NAME=claude-sonnet-5-5-high"
+) else if "!MODEL_OPT!"=="4" (
+    set /p MODEL_NAME="Digite o identificador do modelo: "
+) else (
+    set "MODEL_NAME=gemini-3.8-flash-high"
+)
+if "!MODEL_NAME!"=="" set "MODEL_NAME=gemini-3.8-flash-high"
+
+echo.
+echo Escolha o esforco de raciocinio (reasoning effort):
+echo   [1] high (Padrao)
+echo   [2] medium
+echo   [3] low
+echo   [4] max
+set /p EFFORT_OPT="Opcao de esforco [1-4] (Padrao: 1): "
+if "!EFFORT_OPT!"=="2" (
+    set "REASONING_EFFORT=medium"
+) else if "!EFFORT_OPT!"=="3" (
+    set "REASONING_EFFORT=low"
+) else if "!EFFORT_OPT!"=="4" (
+    set "REASONING_EFFORT=max"
+) else (
+    set "REASONING_EFFORT=high"
+)
+if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=high"
+echo.
 
 for %%F in ("%BOOK_FILE%") do (
     set "BOOK_DIR=%%~dpF"
@@ -82,7 +117,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-agy --prompt-interactive "%PROMPT_MSG%"
+agy --model !MODEL_NAME! --effort !REASONING_EFFORT! --prompt-interactive "%PROMPT_MSG%"
 set "AGY_EXIT=%ERRORLEVEL%"
 if not "%AGY_EXIT%"=="0" echo [ERRO] Antigravity encerrou com codigo %AGY_EXIT%.
 

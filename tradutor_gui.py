@@ -1,8 +1,10 @@
 import os
 import re
 import sys
+import json
 import shutil
 import signal
+import datetime
 import subprocess
 import threading
 import queue
@@ -37,6 +39,9 @@ def find_python():
 VENV_PYTHON = find_python()
 
 CONFIG_FILE = os.path.join(BASE_DIR, ".gui_config.txt")
+DIR_CONFIG_FILE = os.path.join(BASE_DIR, ".gui_last_dir.txt")
+QUEUE_FILE = os.path.join(BASE_DIR, ".gui_queue.json")
+COMPLETED_FILE = os.path.join(BASE_DIR, ".gui_completed.json")
 
 # Status possiveis de um item da fila
 STATUS_PENDENTE = "pendente"
@@ -45,6 +50,26 @@ STATUS_PAUSADO = "pausado"
 STATUS_CONCLUIDO = "concluido"
 STATUS_ERRO = "erro"
 STATUS_CANCELADO = "cancelado"
+
+ENGINE_MODELS = {
+    "Codex CLI (ChatGPT Plus)": ["gpt-6-luna", "gpt-5-mini", "o3-mini", "gpt-5", "o1"],
+    "Antigravity CLI (Agent / bbm-plan)": [
+        "gemini-3.8-flash-high",
+        "gemini-4-argon-high",
+        "claude-sonnet-5-5-high",
+        "claude-opus-5-5-high",
+        "gpt-oss-120b-medium",
+    ],
+    "Google Gemini API": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-1.5-flash", "gemini-1.5-pro"],
+    "Google Tradutor (Grátis / Sem API Key)": [],
+    "OpenAI (API Key)": ["gpt-6-luna", "gpt-5-mini", "o3-mini", "gpt-4o", "o1"],
+    "Claude (Anthropic API Key)": [
+        "claude-sonnet-5",
+        "claude-3-7-sonnet-20250219",
+        "claude-3-5-sonnet-20241022",
+        "claude-3-5-haiku-20241022",
+    ],
+}
 
 STATUS_ICON = {
     STATUS_PENDENTE: "\u23f3",
@@ -70,6 +95,122 @@ def save_key(key):
     try:
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             f.write(key.strip())
+    except Exception:
+        pass
+
+
+def load_saved_dir():
+    """Recupera o ultimo diretorio utilizado para abrir livros."""
+    if os.path.exists(DIR_CONFIG_FILE):
+        try:
+            with open(DIR_CONFIG_FILE, "r", encoding="utf-8") as f:
+                d = f.read().strip()
+                if os.path.isdir(d):
+                    return d
+        except Exception:
+            pass
+    test_books = os.path.join(BASE_DIR, "test_books")
+    if os.path.isdir(test_books):
+        return test_books
+    return BASE_DIR
+
+
+def save_last_dir(directory):
+    """Salva o ultimo diretorio selecionado para as proximas aberturas."""
+    try:
+        if directory and os.path.isdir(directory):
+            with open(DIR_CONFIG_FILE, "w", encoding="utf-8") as f:
+                f.write(directory.strip())
+    except Exception:
+        pass
+
+
+def load_saved_queue(filepath=None):
+    """Recupera a fila de livros salva anteriormente.
+
+    Itens com status 'traduzindo' sao convertidos para 'pausado',
+    e arquivos que nao existem mais no disco sao ignorados.
+    """
+    path = filepath or QUEUE_FILE
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, list):
+            return []
+        loaded = []
+        for item in data:
+            if not isinstance(item, dict) or "path" not in item:
+                continue
+            book_path = item["path"]
+            if not os.path.exists(book_path):
+                continue
+            status = item.get("status", STATUS_PENDENTE)
+            if status == STATUS_TRADUZINDO:
+                status = STATUS_PAUSADO
+            percent = item.get("percent")
+            loaded.append({
+                "path": book_path,
+                "status": status,
+                "percent": percent,
+            })
+        return loaded
+    except Exception:
+        return []
+
+
+def save_queue_state(items, filepath=None):
+    """Persiste a fila atual no disco em formato JSON."""
+    path = filepath or QUEUE_FILE
+    try:
+        serialized = []
+        for item in items:
+            st = item.get("status", STATUS_PENDENTE)
+            if st == STATUS_TRADUZINDO:
+                st = STATUS_PAUSADO
+            serialized.append({
+                "path": item.get("path"),
+                "status": st,
+                "percent": item.get("percent"),
+            })
+        tmp_path = f"{path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(serialized, f, ensure_ascii=False, indent=2)
+        if os.path.exists(path):
+            os.replace(tmp_path, path)
+        else:
+            os.rename(tmp_path, path)
+    except Exception:
+        pass
+
+
+def load_saved_completed(filepath=None):
+    """Recupera o historico de livros concluidos salvo no disco."""
+    path = filepath or COMPLETED_FILE
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, list):
+            return []
+        return [item for item in data if isinstance(item, dict) and "path" in item]
+    except Exception:
+        return []
+
+
+def save_completed_state(items, filepath=None):
+    """Persiste a lista de livros concluidos no disco."""
+    path = filepath or COMPLETED_FILE
+    try:
+        tmp_path = f"{path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=2)
+        if os.path.exists(path):
+            os.replace(tmp_path, path)
+        else:
+            os.rename(tmp_path, path)
     except Exception:
         pass
 
@@ -107,6 +248,8 @@ def build_translate_command(
     single_mode=False,
     has_checkpoint=False,
     resume_wanted=True,
+    model=None,
+    effort=None,
 ):
     """Monta a linha de comando do make_book.py para um unico livro.
 
@@ -129,12 +272,20 @@ def build_translate_command(
         cmd.extend(["--api_format", "codex"])
     elif "Gemini" in engine:
         cmd.extend(["--api_format", "gemini", "--key", api_key or ""])
-    elif "Gr\u00e1tis" in engine:
+    elif "Grátis" in engine or "Gratis" in engine:
         cmd.extend(["--api_format", "google"])
     elif "OpenAI" in engine:
         cmd.extend(["--api_format", "openai", "--key", api_key or ""])
     elif "Claude" in engine:
-        cmd.extend(["--api_format", "anthropic", "--key", api_key or "", "-m", "claude-sonnet-5"])
+        cmd.extend(["--api_format", "anthropic", "--key", api_key or ""])
+        if not model:
+            model = "claude-sonnet-5"
+
+    if model and not ("Grátis" in engine or "Gratis" in engine):
+        cmd.extend(["--model", model])
+
+    if effort and effort != "(Padrão)" and any(x in engine for x in ("Codex", "OpenAI")):
+        cmd.extend(["--effort", effort])
 
     if use_resume:
         cmd.append("--resume")
@@ -145,6 +296,243 @@ def build_translate_command(
         cmd.append("--single_translate")
 
     return cmd
+
+
+def find_translated_book(book_path, captured_path=None):
+    """Localiza o livro traduzido gerado no disco.
+
+    Retorna o caminho absoluto do arquivo traduzido se ele existir e
+    tiver tamanho > 0, ou None caso nao seja encontrado.
+    """
+    if captured_path:
+        clean_captured = captured_path.strip().strip("'\"")
+        if not os.path.isabs(clean_captured):
+            clean_captured = os.path.join(os.path.dirname(book_path), clean_captured)
+        if os.path.isfile(clean_captured) and os.path.getsize(clean_captured) > 0:
+            return os.path.abspath(clean_captured)
+
+    book_dir = os.path.dirname(os.path.abspath(book_path))
+    stem, ext = os.path.splitext(os.path.basename(book_path))
+
+    candidates = [
+        os.path.join(book_dir, f"{stem}_bilingual{ext}"),
+        os.path.join(book_dir, f"{stem}_bilingual.epub"),
+        os.path.join(book_dir, f"{stem}_bilingual.txt"),
+        os.path.join(book_dir, f"{stem}_bilingual.md"),
+        os.path.join(book_dir, f"{stem}_bilingual.srt"),
+        os.path.join(book_dir, f"{stem}_bilingual_top-bottom.pdf"),
+        os.path.join(book_dir, f"{stem}_bilingual_left-right.pdf"),
+        os.path.join(book_dir, f"{stem}_fix{ext}"),
+        os.path.join(book_dir, f"{stem}_fix.epub"),
+    ]
+
+    for cand in candidates:
+        if os.path.isfile(cand) and os.path.getsize(cand) > 0:
+            return os.path.abspath(cand)
+
+    if os.path.isdir(book_dir):
+        matched = []
+        for fname in os.listdir(book_dir):
+            if fname.startswith(f"{stem}_bilingual") and "_temp" not in fname:
+                full = os.path.join(book_dir, fname)
+                if os.path.isfile(full) and os.path.getsize(full) > 0:
+                    matched.append(full)
+        if matched:
+            matched.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+            return os.path.abspath(matched[0])
+
+    return None
+
+
+def get_artifacts_to_cleanup(book_path, translated_path):
+    """Lista todos os arquivos temporarios e o livro original para exclusao.
+
+    Garante estritamente que o livro traduzido (e outras saidas finais)
+    NUNCA sejam incluidos na lista de exclusao.
+    """
+    if not translated_path:
+        return []
+
+    abs_orig = os.path.abspath(book_path)
+    abs_trans = os.path.abspath(translated_path)
+
+    # Seguranca: se o original for o mesmo arquivo que o traduzido, nao apaga nada
+    if abs_orig == abs_trans:
+        return []
+
+    book_dir = os.path.dirname(abs_orig)
+    stem = os.path.splitext(os.path.basename(abs_orig))[0]
+    to_delete = set()
+
+    # 1. Livro original antigo
+    if os.path.isfile(abs_orig):
+        to_delete.add(abs_orig)
+
+    # 2. Checkpoint e backups
+    chk = checkpoint_path_for(abs_orig)
+    if os.path.isfile(chk):
+        to_delete.add(chk)
+    if os.path.isfile(f"{chk}.bak"):
+        to_delete.add(f"{chk}.bak")
+
+    # 3. Arquivos conhecidos no diretorio do livro
+    candidates = [
+        os.path.join(book_dir, f"{stem}_plan.json"),
+        os.path.join(book_dir, f".{stem}_plan.json"),
+        os.path.join(book_dir, f"{stem}_plan.ledger"),
+        os.path.join(book_dir, f"{stem}_ledger.json"),
+        os.path.join(book_dir, f"{stem}_bilingual_temp.epub"),
+        os.path.join(book_dir, f"{stem}_bilingual_temp.txt"),
+        os.path.join(book_dir, f"{stem}_bilingual_temp.srt"),
+        os.path.join(book_dir, f"{stem}_bilingual_temp.md"),
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            to_delete.add(os.path.abspath(c))
+
+    # 4. Varredura no diretorio do livro por temporarios especificos
+    if os.path.isdir(book_dir):
+        try:
+            for fname in os.listdir(book_dir):
+                full = os.path.join(book_dir, fname)
+                if not os.path.isfile(full):
+                    continue
+                if fname.startswith(f"{stem}_bilingual_temp"):
+                    to_delete.add(os.path.abspath(full))
+                elif fname.startswith(f".{stem}.temp."):
+                    to_delete.add(os.path.abspath(full))
+                elif fname in (f".{stem}.temp.bin", f".{stem}.temp.bin.bak"):
+                    to_delete.add(os.path.abspath(full))
+                elif fname in (f"{stem}_plan.json", f".{stem}_plan.json", f"{stem}_plan.ledger", f"{stem}_ledger.json"):
+                    to_delete.add(os.path.abspath(full))
+        except Exception:
+            pass
+
+    # 5. Arquivos de lote (batch_files)
+    batch_dir = os.path.join(BASE_DIR, "batch_files")
+    if os.path.isdir(batch_dir):
+        try:
+            for fname in os.listdir(batch_dir):
+                if fname.startswith(stem):
+                    full = os.path.join(batch_dir, fname)
+                    if os.path.isfile(full):
+                        to_delete.add(os.path.abspath(full))
+        except Exception:
+            pass
+
+    # Imunidade absoluta: remover o arquivo traduzido e qualquer saida final
+    to_delete.discard(abs_trans)
+    for p in list(to_delete):
+        fname = os.path.basename(p)
+        if fname.startswith(f"{stem}_bilingual") and "_temp" not in fname:
+            to_delete.discard(p)
+        elif fname.startswith(f"{stem}_fix") and "_temp" not in fname:
+            to_delete.discard(p)
+
+    return sorted(list(to_delete))
+
+
+GDRIVE_FOLDER_ID = "1OVIEEYK-Gl8xNkkU-4sOo-Rwd09UGLm2"
+
+
+def find_gdrive_cmd():
+    found = shutil.which("gdrive")
+    if found:
+        return found
+    candidates = [
+        os.path.expanduser(r"~\.gemini\antigravity\bin\gdrive.cmd"),
+        os.path.expanduser(r"~\.gemini\config\plugins\gdrive\skills\gdrive\scripts\gdrive.cmd"),
+        os.path.expanduser(r"~\.gemini\antigravity\plugin_data\gdrive\bin\gdrive-999922155.exe"),
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return "gdrive"
+
+
+def upload_to_gdrive(file_path, folder_id=GDRIVE_FOLDER_ID, log_callback=None):
+    """Envia o arquivo traduzido para a pasta especificada no Google Drive."""
+    def _log(msg):
+        if log_callback:
+            log_callback(msg)
+        else:
+            print(msg, end="")
+
+    if not file_path or not os.path.isfile(file_path):
+        _log(f"[GDRIVE] Arquivo nao encontrado para envio: {file_path}\n")
+        return False
+
+    gdrive_bin = find_gdrive_cmd()
+    filename = os.path.basename(file_path)
+    _log(f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta 'Livros')...\n")
+
+    try:
+        proc = subprocess.run(
+            [gdrive_bin, "mutate", "upload", file_path, "--parent", folder_id],
+            shell=True,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            out = (proc.stdout or "").strip()
+            _log(f"[GDRIVE SUCESSO] Livro salvo no Google Drive! {out}\n")
+            return True
+        else:
+            err = (proc.stderr or proc.stdout or "").strip()
+            _log(f"[AVISO GDRIVE] Nao foi possivel enviar para o Google Drive: {err}\n")
+            return False
+    except Exception as e:
+        _log(f"[ERRO GDRIVE] Falha ao executar upload: {e}\n")
+        return False
+
+
+def cleanup_translation_artifacts(book_path, translated_path, log_callback=None):
+    """Executa a exclusao segura do livro original e arquivos temporarios.
+
+    Retorna uma tupla (deleted_list, failed_list).
+    """
+    def _log(msg):
+        if log_callback:
+            log_callback(msg)
+
+    if not translated_path or not os.path.isfile(translated_path) or os.path.getsize(translated_path) == 0:
+        _log("[AVISO LIMPEZA] O livro traduzido nao foi encontrado ou esta vazio. Nenhum arquivo foi apagado por seguranca.\n")
+        return [], []
+
+    files_to_delete = get_artifacts_to_cleanup(book_path, translated_path)
+    if not files_to_delete:
+        _log("[LIMPEZA] Nenhum arquivo temporario ou original precisou ser removido.\n")
+        return [], []
+
+    import time
+    deleted = []
+    failed = []
+
+    for fpath in files_to_delete:
+        if not os.path.exists(fpath):
+            continue
+        try:
+            os.remove(fpath)
+            deleted.append(fpath)
+        except Exception:
+            time.sleep(0.2)
+            try:
+                os.remove(fpath)
+                deleted.append(fpath)
+            except Exception as err:
+                failed.append((fpath, str(err)))
+
+    abs_orig = os.path.abspath(book_path)
+    if abs_orig in deleted:
+        _log(f"[LIMPEZA] Livro antigo removido: {os.path.basename(abs_orig)}\n")
+    for f in deleted:
+        if f != abs_orig:
+            _log(f"[LIMPEZA] Documento temporario removido: {os.path.basename(f)}\n")
+    for f, err in failed:
+        _log(f"[AVISO LIMPEZA] Nao foi possivel remover {os.path.basename(f)}: {err}\n")
+
+    _log(f"[LIMPEZA] Concluido! Apenas o livro traduzido foi mantido: {os.path.basename(translated_path)}\n")
+    return deleted, failed
 
 
 class TranslatorApp(tk.Tk):
@@ -168,9 +556,16 @@ class TranslatorApp(tk.Tk):
         self.queue_running = False
         self.paused = False
         # Cada item: {"path": str, "status": str, "percent": int|None}
-        self.book_queue = []
+        self.book_queue = load_saved_queue()
+        self.completed_books = load_saved_completed()
+        self.last_dir = load_saved_dir()
+
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self.create_widgets()
+        self._refresh_queue_view()
+        self._refresh_completed_view()
+        self._update_run_button_label()
         self.after(100, self._drain_log_queue)
         self.log(f"Python usado para traduzir: {VENV_PYTHON}\n")
 
@@ -178,11 +573,15 @@ class TranslatorApp(tk.Tk):
         main_frame = ttk.Frame(self, padding="15 15 15 15")
         main_frame.pack(fill=tk.BOTH, expand=True)
 
-        # Queue Frame (fila de livros)
-        queue_frame = ttk.LabelFrame(main_frame, text="Fila de Livros / Documentos", padding="10")
-        queue_frame.pack(fill=tk.X, pady=(0, 10))
+        # Abas: Fila de Tradu\u00e7\u00e3o e Livros Conclu\u00eddos
+        self.notebook = ttk.Notebook(main_frame)
+        self.notebook.pack(fill=tk.X, pady=(0, 10))
 
-        list_row = ttk.Frame(queue_frame)
+        # Aba 1: Fila de Tradu\u00e7\u00e3o
+        self.tab_queue = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(self.tab_queue, text=" \U0001f4d6 Fila de Tradu\u00e7\u00e3o ")
+
+        list_row = ttk.Frame(self.tab_queue)
         list_row.pack(fill=tk.X)
 
         self.queue_listbox = tk.Listbox(list_row, height=6, font=("Consolas", 9), selectmode=tk.EXTENDED)
@@ -191,7 +590,7 @@ class TranslatorApp(tk.Tk):
         queue_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.queue_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        queue_btns = ttk.Frame(queue_frame)
+        queue_btns = ttk.Frame(self.tab_queue)
         queue_btns.pack(fill=tk.X, pady=(6, 0))
 
         ttk.Button(queue_btns, text="+ Adicionar Livros...", command=self.add_files).pack(side=tk.LEFT)
@@ -200,8 +599,33 @@ class TranslatorApp(tk.Tk):
         ttk.Button(queue_btns, text="\u25b2 Subir", command=self.move_up).pack(side=tk.LEFT, padx=(20, 0))
         ttk.Button(queue_btns, text="\u25bc Descer", command=self.move_down).pack(side=tk.LEFT, padx=(6, 0))
 
-        self.queue_summary_lbl = ttk.Label(queue_frame, text="Fila vazia.", foreground="gray")
+        self.queue_summary_lbl = ttk.Label(self.tab_queue, text="Fila vazia.", foreground="gray")
         self.queue_summary_lbl.pack(anchor=tk.W, pady=(6, 0))
+
+        # Aba 2: Livros Conclu\u00eddos
+        self.tab_completed = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(self.tab_completed, text=" \u2705 Livros Conclu\u00eddos ")
+
+        comp_row = ttk.Frame(self.tab_completed)
+        comp_row.pack(fill=tk.X)
+
+        self.completed_listbox = tk.Listbox(comp_row, height=6, font=("Consolas", 9), selectmode=tk.SINGLE)
+        comp_scroll = ttk.Scrollbar(comp_row, orient=tk.VERTICAL, command=self.completed_listbox.yview)
+        self.completed_listbox.configure(yscrollcommand=comp_scroll.set)
+        comp_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.completed_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        comp_btns = ttk.Frame(self.tab_completed)
+        comp_btns.pack(fill=tk.X, pady=(6, 0))
+
+        ttk.Button(comp_btns, text="\U0001f4c1 Abrir Pasta", command=self.open_completed_folder).pack(side=tk.LEFT)
+        ttk.Button(comp_btns, text="\U0001f4d6 Abrir Arquivo", command=self.open_completed_file).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(comp_btns, text="\u2601\ufe0f Enviar para Google Drive", command=self.upload_selected_completed_to_gdrive).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(comp_btns, text="Remover do Hist\u00f3rico", command=self.remove_completed_selected).pack(side=tk.LEFT, padx=(15, 0))
+        ttk.Button(comp_btns, text="Limpar Hist\u00f3rico", command=self.clear_completed).pack(side=tk.LEFT, padx=(6, 0))
+
+        self.completed_summary_lbl = ttk.Label(self.tab_completed, text="Nenhum livro conclu\u00eddo ainda.", foreground="gray")
+        self.completed_summary_lbl.pack(anchor=tk.W, pady=(6, 0))
 
         # Options Frame
         opts_frame = ttk.LabelFrame(main_frame, text="Configura\u00e7\u00f5es de Tradu\u00e7\u00e3o (aplicadas a toda a fila)", padding="10")
@@ -229,6 +653,34 @@ class TranslatorApp(tk.Tk):
         engine_combo.pack(side=tk.LEFT)
         engine_combo.bind("<<ComboboxSelected>>", self.on_engine_change)
 
+        # Model Selection
+        self.model_frame = ttk.Frame(opts_frame)
+        self.model_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(self.model_frame, text="Modelo de IA:", width=18).pack(side=tk.LEFT)
+        self.model_var = tk.StringVar(value="gpt-6-luna")
+        self.model_combo = ttk.Combobox(
+            self.model_frame,
+            textvariable=self.model_var,
+            values=ENGINE_MODELS["Codex CLI (ChatGPT Plus)"],
+            width=38,
+        )
+        self.model_combo.pack(side=tk.LEFT)
+
+        # Effort Selection (Reasoning Effort)
+        self.effort_frame = ttk.Frame(opts_frame)
+        self.effort_frame.pack(fill=tk.X, pady=4)
+        ttk.Label(self.effort_frame, text="Esforço (Reasoning):", width=18).pack(side=tk.LEFT)
+        self.effort_var = tk.StringVar(value="max")
+        self.effort_combo = ttk.Combobox(
+            self.effort_frame,
+            textvariable=self.effort_var,
+            values=["(Padrão)", "high", "medium", "low", "max"],
+            state="readonly",
+            width=15,
+        )
+        self.effort_combo.pack(side=tk.LEFT)
+        ttk.Label(self.effort_frame, text="  (low = rápido, high/max = reflexão profunda)", foreground="gray").pack(side=tk.LEFT)
+
         # API Key row
         self.key_frame = ttk.Frame(opts_frame)
         self.key_frame.pack(fill=tk.X, pady=4)
@@ -249,11 +701,7 @@ class TranslatorApp(tk.Tk):
         # Checkboxes
         row4 = ttk.Frame(opts_frame)
         row4.pack(fill=tk.X, pady=(6, 2))
-        self.test_var = tk.BooleanVar(value=True)
-        chk_test = ttk.Checkbutton(row4, text="Modo Teste (traduz apenas 10 par\u00e1grafos para validar)", variable=self.test_var)
-        chk_test.pack(side=tk.LEFT, padx=(0, 20))
-
-        self.single_var = tk.BooleanVar(value=False)
+        self.single_var = tk.BooleanVar(value=True)
         chk_single = ttk.Checkbutton(row4, text="Apenas tradu\u00e7\u00e3o (n\u00e3o bil\u00edngue)", variable=self.single_var)
         chk_single.pack(side=tk.LEFT)
 
@@ -273,6 +721,24 @@ class TranslatorApp(tk.Tk):
             row6,
             text="Continuar a fila mesmo se um livro falhar",
             variable=self.continue_on_error_var,
+        ).pack(side=tk.LEFT)
+
+        row7 = ttk.Frame(opts_frame)
+        row7.pack(fill=tk.X, pady=(4, 2))
+        self.cleanup_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            row7,
+            text="Apagar livro original e arquivos tempor\u00e1rios ao concluir (manter s\u00f3 o traduzido)",
+            variable=self.cleanup_var,
+        ).pack(side=tk.LEFT)
+
+        row8 = ttk.Frame(opts_frame)
+        row8.pack(fill=tk.X, pady=(4, 2))
+        self.gdrive_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            row8,
+            text="Salvar automaticamente no Google Drive (pasta 'Livros')",
+            variable=self.gdrive_var,
         ).pack(side=tk.LEFT)
 
         # Buttons Frame
@@ -340,10 +806,33 @@ class TranslatorApp(tk.Tk):
 
     def on_engine_change(self, event=None):
         engine = self.engine_var.get()
-        if "Gr\u00e1tis" in engine or "Codex" in engine or "Antigravity" in engine:
+        if "Grátis" in engine or "Gratis" in engine or "Codex" in engine or "Antigravity" in engine:
             self.key_entry.configure(state=tk.DISABLED)
         else:
             self.key_entry.configure(state=tk.NORMAL)
+
+        # Atualizar lista de modelos
+        models = ENGINE_MODELS.get(engine, [])
+        if models:
+            self.model_combo.configure(state="normal", values=models)
+            current_model = self.model_var.get()
+            if not current_model or current_model not in models:
+                self.model_var.set(models[0])
+        else:
+            self.model_combo.configure(state=tk.DISABLED, values=[])
+            self.model_var.set("")
+
+        # Atualizar selecao de esforco de raciocinio
+        if any(x in engine for x in ("Codex", "Antigravity", "OpenAI")):
+            self.effort_combo.configure(state="readonly")
+            if not self.effort_var.get() or self.effort_var.get() == "(Padrão)":
+                if "Codex" in engine:
+                    self.effort_var.set("max")
+                else:
+                    self.effort_var.set("high")
+        else:
+            self.effort_combo.configure(state=tk.DISABLED)
+            self.effort_var.set("(Padrão)")
 
     # ------------------------------------------------------------------
     # Gerenciamento da fila
@@ -360,16 +849,21 @@ class TranslatorApp(tk.Tk):
         chosen = filedialog.askopenfilenames(
             title="Escolha um ou mais livros para traduzir em sequ\u00eancia",
             filetypes=types,
-            initialdir=os.path.join(BASE_DIR, "test_books"),
+            initialdir=self.last_dir,
         )
         if not chosen:
             return
+        first_chosen_dir = os.path.dirname(chosen[0])
+        if os.path.isdir(first_chosen_dir):
+            self.last_dir = first_chosen_dir
+            save_last_dir(self.last_dir)
         existing = {item["path"] for item in self.book_queue}
         for path in chosen:
             if path in existing:
                 continue
             self.book_queue.append({"path": path, "status": STATUS_PENDENTE, "percent": None})
             existing.add(path)
+        save_queue_state(self.book_queue)
         self._refresh_queue_view()
 
     def remove_selected(self):
@@ -379,6 +873,7 @@ class TranslatorApp(tk.Tk):
         if not selected:
             return
         self.book_queue = [item for i, item in enumerate(self.book_queue) if i not in selected]
+        save_queue_state(self.book_queue)
         self._refresh_queue_view()
 
     def clear_queue(self):
@@ -386,6 +881,7 @@ class TranslatorApp(tk.Tk):
             return
         self.book_queue = []
         self.paused = False
+        save_queue_state(self.book_queue)
         self._refresh_queue_view()
         self._update_run_button_label()
 
@@ -397,6 +893,7 @@ class TranslatorApp(tk.Tk):
             return
         i = sel[0]
         self.book_queue[i - 1], self.book_queue[i] = self.book_queue[i], self.book_queue[i - 1]
+        save_queue_state(self.book_queue)
         self._refresh_queue_view()
         self.queue_listbox.selection_set(i - 1)
 
@@ -408,6 +905,7 @@ class TranslatorApp(tk.Tk):
             return
         i = sel[0]
         self.book_queue[i + 1], self.book_queue[i] = self.book_queue[i], self.book_queue[i + 1]
+        save_queue_state(self.book_queue)
         self._refresh_queue_view()
         self.queue_listbox.selection_set(i + 1)
 
@@ -417,7 +915,10 @@ class TranslatorApp(tk.Tk):
             icon = STATUS_ICON.get(item["status"], "?")
             name = os.path.basename(item["path"])
             percent = item.get("percent")
-            if percent is not None and item["status"] in (STATUS_TRADUZINDO, STATUS_PAUSADO):
+            if item.get("status") == STATUS_CONCLUIDO and item.get("translated_path"):
+                trans_name = os.path.basename(item["translated_path"])
+                self.queue_listbox.insert(tk.END, f"{icon}  {trans_name} (conclu\u00eddo)")
+            elif percent is not None and item["status"] in (STATUS_TRADUZINDO, STATUS_PAUSADO):
                 self.queue_listbox.insert(tk.END, f"{icon}  {name} \u2014 {percent}%")
             else:
                 self.queue_listbox.insert(tk.END, f"{icon}  {name}")
@@ -426,22 +927,139 @@ class TranslatorApp(tk.Tk):
             self.queue_summary_lbl.configure(text="Fila vazia.")
         else:
             self.queue_summary_lbl.configure(text=f"{total} livro(s) na fila.")
+        try:
+            self.notebook.tab(self.tab_queue, text=f" \U0001f4d6 Fila de Tradu\u00e7\u00e3o ({total}) ")
+        except Exception:
+            pass
 
     def _update_run_button_label(self):
-        if self.paused:
+        has_paused = any(item.get("status") == STATUS_PAUSADO for item in self.book_queue)
+        if self.paused or has_paused:
             self.btn_run.configure(text="\u23f5 CONTINUAR FILA")
         else:
             self.btn_run.configure(text="\u25b6 INICIAR FILA DE TRADU\u00c7\u00c3O")
+
+    def _refresh_completed_view(self):
+        self.completed_listbox.delete(0, tk.END)
+        for item in self.completed_books:
+            name = item.get("name") or os.path.basename(item.get("path", ""))
+            date = item.get("completed_at", "")
+            suffix = f"  [{date}]" if date else ""
+            self.completed_listbox.insert(tk.END, f"\u2714  {name}{suffix}")
+        total = len(self.completed_books)
+        if total == 0:
+            self.completed_summary_lbl.configure(text="Nenhum livro conclu\u00eddo ainda.")
+        else:
+            self.completed_summary_lbl.configure(text=f"{total} livro(s) traduzido(s) com sucesso.")
+        try:
+            self.notebook.tab(self.tab_completed, text=f" \u2705 Livros Conclu\u00eddos ({total}) ")
+        except Exception:
+            pass
+
+    def open_completed_folder(self):
+        sel = self.completed_listbox.curselection()
+        if not sel:
+            messagebox.showinfo("Aviso", "Selecione um livro na lista de conclu\u00eddos.")
+            return
+        item = self.completed_books[sel[0]]
+        path = item.get("path")
+        if path and os.path.exists(path):
+            norm = os.path.normpath(path)
+            subprocess.run(["explorer", f"/select,{norm}"])
+        elif path and os.path.isdir(os.path.dirname(path)):
+            subprocess.run(["explorer", os.path.normpath(os.path.dirname(path))])
+        else:
+            messagebox.showerror("Erro", f"Arquivo n\u00e3o encontrado no disco:\n{path}")
+
+    def upload_selected_completed_to_gdrive(self):
+        sel = self.completed_tree.selection()
+        if not sel:
+            messagebox.showinfo("Aviso", "Selecione um livro na lista de concluídos para enviar ao Google Drive.")
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(self.completed_books):
+            item = self.completed_books[idx]
+            path = item.get("translated_path")
+            if path and os.path.isfile(path):
+                ok = upload_to_gdrive(path, log_callback=self.log)
+                if ok:
+                    messagebox.showinfo("Sucesso", f"Livro enviado com sucesso para o Google Drive!\n{os.path.basename(path)}")
+                else:
+                    messagebox.showwarning("Aviso", "O upload não pôde ser concluído. Verifique o console de progresso.")
+            else:
+                messagebox.showerror("Erro", "Arquivo traduzido não encontrado no disco.")
+
+    def open_completed_file(self):
+        sel = self.completed_listbox.curselection()
+        if not sel:
+            messagebox.showinfo("Aviso", "Selecione um livro na lista de conclu\u00eddos.")
+            return
+        item = self.completed_books[sel[0]]
+        path = item.get("path")
+        if path and os.path.exists(path):
+            try:
+                os.startfile(os.path.normpath(path))
+            except Exception as err:
+                messagebox.showerror("Erro", f"N\u00e3o foi poss\u00edvel abrir o arquivo:\n{err}")
+        else:
+            messagebox.showerror("Erro", f"Arquivo n\u00e3o encontrado no disco:\n{path}")
+
+    def remove_completed_selected(self):
+        sel = self.completed_listbox.curselection()
+        if not sel:
+            return
+        i = sel[0]
+        if 0 <= i < len(self.completed_books):
+            self.completed_books.pop(i)
+            save_completed_state(self.completed_books)
+            self._refresh_completed_view()
+
+    def clear_completed(self):
+        if not self.completed_books:
+            return
+        if messagebox.askyesno(
+            "Confirmar",
+            "Deseja limpar o hist\u00f3rico de livros conclu\u00eddos?\n(Os arquivos traduzidos no disco N\u00c3O ser\u00e3o apagados)",
+        ):
+            self.completed_books = []
+            save_completed_state(self.completed_books)
+            self._refresh_completed_view()
+
+    def on_close(self):
+        if self.queue_running:
+            if not messagebox.askyesno(
+                "Fechar aplicativo",
+                "A fila de tradu\u00e7\u00e3o ainda est\u00e1 em andamento.\n\n"
+                "Deseja pausar o progresso atual e fechar o aplicativo?\n"
+                "(Seus livros pendentes e pausados continuar\u00e3o salvos ao reabrir)",
+            ):
+                return
+            self.pause_requested = True
+            proc = self.running_proc
+            if proc and proc.poll() is None:
+                try:
+                    if hasattr(signal, "CTRL_BREAK_EVENT"):
+                        proc.send_signal(signal.CTRL_BREAK_EVENT)
+                    else:
+                        proc.terminate()
+                except Exception:
+                    pass
+        save_queue_state(self.book_queue)
+        save_completed_state(self.completed_books)
+        self.destroy()
 
     def log(self, text):
         # Thread-safe: widgets Tk so podem ser alterados na thread principal
         self.log_queue.put(("log", text))
 
-    def _set_item_status(self, index, status, percent=None):
-        self.log_queue.put(("status", index, status, percent))
+    def _set_item_status(self, target, status, percent=None):
+        self.log_queue.put(("status", target, status, percent))
 
-    def _set_item_percent(self, index, percent):
-        self.log_queue.put(("percent", index, percent))
+    def _set_item_percent(self, target, percent):
+        self.log_queue.put(("percent", target, percent))
+
+    def _set_item_translated_path(self, target, trans_path):
+        self.log_queue.put(("translated_path", target, trans_path))
 
     def _drain_log_queue(self):
         try:
@@ -453,18 +1071,68 @@ class TranslatorApp(tk.Tk):
                 if kind == "log":
                     self.log_text.insert(tk.END, item[1])
                     self.log_text.see(tk.END)
+                elif kind == "book_completed":
+                    _, book_path, trans_path = item
+                    now_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
+                    entry = {
+                        "name": os.path.basename(trans_path or book_path),
+                        "path": trans_path or book_path,
+                        "original_name": os.path.basename(book_path),
+                        "completed_at": now_str,
+                    }
+                    self.completed_books.append(entry)
+                    self.book_queue = [b for b in self.book_queue if b["path"] != book_path]
+                    save_completed_state(self.completed_books)
+                    save_queue_state(self.book_queue)
+                    self._refresh_queue_view()
+                    self._refresh_completed_view()
                 elif kind == "status":
-                    _, index, status, percent = item
-                    if 0 <= index < len(self.book_queue):
-                        self.book_queue[index]["status"] = status
-                        if percent is not None:
-                            self.book_queue[index]["percent"] = percent
+                    _, target, status, percent = item
+                    updated = False
+                    if isinstance(target, int):
+                        if 0 <= target < len(self.book_queue):
+                            self.book_queue[target]["status"] = status
+                            if percent is not None:
+                                self.book_queue[target]["percent"] = percent
+                            updated = True
+                    elif isinstance(target, str):
+                        for b in self.book_queue:
+                            if b["path"] == target:
+                                b["status"] = status
+                                if percent is not None:
+                                    b["percent"] = percent
+                                updated = True
+                                break
+                    if updated:
+                        save_queue_state(self.book_queue)
                         self._refresh_queue_view()
+                        self._update_run_button_label()
                 elif kind == "percent":
-                    _, index, percent = item
-                    if 0 <= index < len(self.book_queue):
-                        self.book_queue[index]["percent"] = percent
+                    _, target, percent = item
+                    updated = False
+                    if isinstance(target, int):
+                        if 0 <= target < len(self.book_queue):
+                            self.book_queue[target]["percent"] = percent
+                            updated = True
+                    elif isinstance(target, str):
+                        for b in self.book_queue:
+                            if b["path"] == target:
+                                b["percent"] = percent
+                                updated = True
+                                break
+                    if updated:
                         self._refresh_queue_view()
+                elif kind == "translated_path":
+                    _, target, trans_path = item
+                    if isinstance(target, int) and 0 <= target < len(self.book_queue):
+                        self.book_queue[target]["translated_path"] = trans_path
+                        self._refresh_queue_view()
+                    elif isinstance(target, str):
+                        for b in self.book_queue:
+                            if b["path"] == target:
+                                b["translated_path"] = trans_path
+                                self._refresh_queue_view()
+                                break
                 elif kind == "progress_label":
                     _, text = item
                     self.progress_lbl.configure(text=text)
@@ -477,6 +1145,7 @@ class TranslatorApp(tk.Tk):
     def _on_queue_finished(self, paused):
         self.queue_running = False
         self.paused = paused
+        save_queue_state(self.book_queue)
         self.btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
         self.btn_pause.configure(state=tk.DISABLED)
         self.btn_stop.configure(state=tk.DISABLED)
@@ -493,6 +1162,7 @@ class TranslatorApp(tk.Tk):
         if not self.book_queue:
             messagebox.showerror("Aviso", "Adicione pelo menos um livro \u00e0 fila antes de continuar.")
             return
+
         for item in self.book_queue:
             if not os.path.exists(item["path"]):
                 messagebox.showerror("Aviso", f"Arquivo n\u00e3o encontrado: {item['path']}")
@@ -504,21 +1174,15 @@ class TranslatorApp(tk.Tk):
                 messagebox.showerror("Aviso", "Por favor, insira a API Key exigida por esta ferramenta.")
                 return
 
-        resuming = self.paused
-        start_index = 0
-        if resuming:
-            start_index = len(self.book_queue)
-            for i, item in enumerate(self.book_queue):
-                if item["status"] != STATUS_CONCLUIDO:
-                    start_index = i
-                    break
-        else:
+        if not self.paused:
             for item in self.book_queue:
-                item["status"] = STATUS_PENDENTE
-                item["percent"] = None
+                if item["status"] in (STATUS_CANCELADO, STATUS_ERRO):
+                    item["status"] = STATUS_PENDENTE
+                    item["percent"] = None
             self.log_text.delete("1.0", tk.END)
 
         self._refresh_queue_view()
+        save_queue_state(self.book_queue)
 
         self.stop_requested = False
         self.pause_requested = False
@@ -528,50 +1192,66 @@ class TranslatorApp(tk.Tk):
         self.btn_pause.configure(state=tk.NORMAL)
         self.btn_stop.configure(state=tk.NORMAL)
 
-        thread = threading.Thread(target=self._run_queue, args=(start_index,), daemon=True)
+        thread = threading.Thread(target=self._run_queue, daemon=True)
         thread.start()
 
     def _run_queue(self, start_index=0):
-        total = len(self.book_queue)
         engine = self.engine_var.get()
         lang = self.lang_var.get().strip() or "pt-br"
         api_key = self.key_var.get().strip()
         ended_in_pause = False
 
-        for index, item in enumerate(self.book_queue):
-            if index < start_index:
-                continue
-
-            if self.stop_requested:
-                self._set_item_status(index, STATUS_CANCELADO)
-                continue
-
-            if self.pause_requested:
-                # Pausa solicitada antes deste livro comecar: nao inicia mais nada.
-                ended_in_pause = True
+        while True:
+            if self.stop_requested or self.pause_requested:
+                ended_in_pause = self.pause_requested
                 break
 
-            book_path = item["path"]
-            self.log_queue.put(("progress_label", f"Livro {index + 1}/{total}: {os.path.basename(book_path)}"))
-            self._set_item_status(index, STATUS_TRADUZINDO, percent=0)
-            self.log(f"\n======================== Livro {index + 1}/{total}: {os.path.basename(book_path)} ========================\n")
+            target_item = None
+            for item in self.book_queue:
+                if item.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO):
+                    target_item = item
+                    break
+
+            if not target_item:
+                break
+
+            book_path = target_item["path"]
+            total_remaining = len(self.book_queue)
+            self.log_queue.put(("progress_label", f"Processando: {os.path.basename(book_path)} ({total_remaining} na fila)"))
+            self._set_item_status(book_path, STATUS_TRADUZINDO, percent=0)
+            self.log(f"\n======================== {os.path.basename(book_path)} ({total_remaining} na fila) ========================\n")
 
             if "Antigravity" in engine:
                 ok = self._run_antigravity_book(book_path, lang)
+                saved_book = None
             else:
-                ok = self._run_cli_book(book_path, engine, lang, api_key, index)
+                ok, saved_book = self._run_cli_book(book_path, engine, lang, api_key, book_path)
 
             if self.pause_requested:
-                self._set_item_status(index, STATUS_PAUSADO)
+                self._set_item_status(book_path, STATUS_PAUSADO)
                 self.log("\n[PAUSADO] Progresso salvo. Use 'Continuar Fila' para retomar deste ponto.\n")
                 ended_in_pause = True
                 break
             elif self.stop_requested:
-                self._set_item_status(index, STATUS_CANCELADO)
+                self._set_item_status(book_path, STATUS_CANCELADO)
+                break
             elif ok:
-                self._set_item_status(index, STATUS_CONCLUIDO, percent=100)
+                target_item["status"] = STATUS_CONCLUIDO
+                trans_book = None
+                if self.cleanup_var.get():
+                    trans_book = find_translated_book(book_path, saved_book)
+                    if trans_book:
+                        self.log("\n[LIMPEZA] Removendo livro original e arquivos tempor\u00e1rios...\n")
+                        cleanup_translation_artifacts(book_path, trans_book, log_callback=self.log)
+                    else:
+                        self.log("\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n")
+                if not trans_book:
+                    trans_book = find_translated_book(book_path, saved_book)
+                if getattr(self, "gdrive_var", None) and self.gdrive_var.get() and trans_book:
+                    upload_to_gdrive(trans_book, log_callback=self.log)
+                self.log_queue.put(("book_completed", book_path, trans_book))
             else:
-                self._set_item_status(index, STATUS_ERRO)
+                self._set_item_status(book_path, STATUS_ERRO)
                 if not self.continue_on_error_var.get():
                     self.log("\n[FILA INTERROMPIDA] Um livro falhou e 'Continuar mesmo se falhar' est\u00e1 desmarcado.\n")
                     break
@@ -585,7 +1265,15 @@ class TranslatorApp(tk.Tk):
         self.log("Iniciando sessao do Antigravity CLI com a skill bbm-plan...\n")
         self.log("[INFO] Pausar nao esta disponivel para o motor Antigravity (sessao interativa do agente).\n")
         try:
-            proc = subprocess.Popen(["agy", "--prompt-interactive", prompt], cwd=BASE_DIR)
+            cmd = ["agy"]
+            model = self.model_var.get().strip()
+            effort = self.effort_var.get().strip()
+            if model:
+                cmd.extend(["--model", model])
+            if effort and effort != "(Padrão)":
+                cmd.extend(["--effort", effort])
+            cmd.extend(["--prompt-interactive", prompt])
+            proc = subprocess.Popen(cmd, cwd=BASE_DIR)
             self.running_proc = proc
             proc.wait()
             self.running_proc = None
@@ -595,7 +1283,7 @@ class TranslatorApp(tk.Tk):
             self.running_proc = None
             return False
 
-    def _run_cli_book(self, book_path, engine, lang, api_key, index):
+    def _run_cli_book(self, book_path, engine, lang, api_key, index_or_path):
         chk_file = checkpoint_path_for(book_path)
         has_checkpoint = os.path.exists(chk_file)
 
@@ -614,16 +1302,18 @@ class TranslatorApp(tk.Tk):
             engine,
             lang,
             api_key=api_key,
-            test_mode=self.test_var.get(),
+            test_mode=False,
             single_mode=self.single_var.get(),
             has_checkpoint=has_checkpoint,
             resume_wanted=self.resume_var.get(),
+            model=self.model_var.get().strip() or None,
+            effort=self.effort_var.get().strip() or None,
         )
 
         self.log(f"Iniciando comando:\n{' '.join(cmd)}\n\n")
-        return self._run_process(cmd, index)
+        return self._run_process(cmd, index_or_path)
 
-    def _run_process(self, cmd, index):
+    def _run_process(self, cmd, index_or_path):
         env = os.environ.copy()
         # Evita UnicodeEncodeError (cp1252) no Windows quando a saida e redirecionada
         env["PYTHONUTF8"] = "1"
@@ -632,6 +1322,7 @@ class TranslatorApp(tk.Tk):
         # CREATE_NEW_PROCESS_GROUP e necessario para poder enviar
         # CTRL_BREAK_EVENT (pausa graciosa) sem afetar este processo pai.
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        captured_saved_book = None
         try:
             self.running_proc = subprocess.Popen(
                 cmd,
@@ -650,7 +1341,12 @@ class TranslatorApp(tk.Tk):
                 self.log(line)
                 percent = parse_progress_percent(line)
                 if percent is not None:
-                    self._set_item_percent(index, percent)
+                    self._set_item_percent(index_or_path, percent)
+                if "Bilingual book saved:" in line:
+                    try:
+                        captured_saved_book = line.split("Bilingual book saved:", 1)[1].strip()
+                    except Exception:
+                        pass
             self.running_proc.wait()
             ret = self.running_proc.returncode
             if self.pause_requested:
@@ -659,10 +1355,10 @@ class TranslatorApp(tk.Tk):
                 self.log("\n[SUCESSO] Tradu\u00e7\u00e3o conclu\u00edda com \u00eaxito!\n")
             else:
                 self.log(f"\n[FINALIZADO] Processo terminou com c\u00f3digo: {ret}\n")
-            return ret == 0
+            return (ret == 0), captured_saved_book
         except Exception as e:
             self.log(f"\n[ERRO]: {e}\n")
-            return False
+            return False, None
         finally:
             self.running_proc = None
 
