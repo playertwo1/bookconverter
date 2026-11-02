@@ -422,3 +422,98 @@ def test_save_queue_converts_traduzindo_to_pausado_on_disk(tmp_path):
     data = json.loads(q_file.read_text(encoding="utf-8"))
     assert data[0]["status"] == gui.STATUS_PAUSADO
     assert data[0]["percent"] == 75
+
+
+def test_cleanup_batch_artifacts_requires_exact_book_ownership(tmp_path, monkeypatch):
+    monkeypatch.setattr(gui, "BASE_DIR", str(tmp_path))
+    batch_dir = tmp_path / "batch_files"
+    batch_dir.mkdir()
+    own = batch_dir / "a_info.json"
+    own.write_text("{}", encoding="utf-8")
+    other = batch_dir / "another_book_info.json"
+    other.write_text("{}", encoding="utf-8")
+    spaced = batch_dir / "book_with_spaces_info.json"
+    spaced.write_text("{}", encoding="utf-8")
+    orig = tmp_path / "a.epub"
+    orig.write_text("orig", encoding="utf-8")
+    trans = tmp_path / "a_bilingual.epub"
+    trans.write_text("translated", encoding="utf-8")
+    spaced_orig = tmp_path / "book with spaces.epub"
+    spaced_orig.write_text("orig", encoding="utf-8")
+    spaced_trans = tmp_path / "book with spaces_bilingual.epub"
+    spaced_trans.write_text("translated", encoding="utf-8")
+
+    artifacts = gui.get_artifacts_to_cleanup(str(orig), str(trans))
+
+    assert str(own.resolve()) in artifacts
+    assert str(other.resolve()) not in artifacts
+    assert str(spaced.resolve()) in gui.get_artifacts_to_cleanup(
+        str(spaced_orig), str(spaced_trans)
+    )
+
+
+def test_old_bilingual_output_does_not_authorize_cleanup_during_current_run(tmp_path, monkeypatch):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(gui, "BASE_DIR", str(tmp_path))
+
+    orig = tmp_path / "old.epub"
+    orig.write_text("original", encoding="utf-8")
+    stale = tmp_path / "old_bilingual.epub"
+    stale.write_text("previous run", encoding="utf-8")
+
+    app = SimpleNamespace(
+        book_queue=[{"path": str(orig), "status": gui.STATUS_PENDENTE, "percent": None}],
+        stop_requested=False,
+        pause_requested=False,
+        engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: ""),
+        cleanup_var=SimpleNamespace(get=lambda: True),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
+        ("status", target, status, percent)
+    )
+    app._run_cli_book = lambda *args: (True, None)
+
+    gui.TranslatorApp._run_queue(app)
+
+    assert orig.exists()
+    assert stale.read_text(encoding="utf-8") == "previous run"
+
+
+def test_failed_queue_item_is_not_retried_before_ui_consumes_status():
+    from queue import Queue
+    from types import SimpleNamespace
+
+    app = SimpleNamespace(
+        book_queue=[{"path": "missing-is-not-read.epub", "status": gui.STATUS_PENDENTE, "percent": None}],
+        stop_requested=False,
+        pause_requested=False,
+        engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: ""),
+        cleanup_var=SimpleNamespace(get=lambda: False),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        log_queue=Queue(),
+    )
+    calls = []
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
+        ("status", target, status, percent)
+    )
+
+    def fail_once(*args):
+        calls.append(args[0])
+        return (len(calls) > 1), None
+
+    app._run_cli_book = fail_once
+
+    gui.TranslatorApp._run_queue(app)
+
+    assert calls == ["missing-is-not-read.epub"]
+    assert app.book_queue[0]["status"] == gui.STATUS_ERRO

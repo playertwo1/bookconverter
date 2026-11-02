@@ -169,5 +169,6 @@ bbm_providers.json
 .gui_queue.json
 .gui_completed.json
 .gui_last_dir.txt
+*.tmp
 
 gui_error.log

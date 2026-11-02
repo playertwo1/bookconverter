@@ -408,15 +408,14 @@ def get_artifacts_to_cleanup(book_path, translated_path):
         except Exception:
             pass
 
-    # 5. Arquivos de lote (batch_files)
+    # 5. Metadados de lote com nome exato deste livro
     batch_dir = os.path.join(BASE_DIR, "batch_files")
     if os.path.isdir(batch_dir):
         try:
-            for fname in os.listdir(batch_dir):
-                if fname.startswith(stem):
-                    full = os.path.join(batch_dir, fname)
-                    if os.path.isfile(full):
-                        to_delete.add(os.path.abspath(full))
+            batch_stem = re.sub(r"[^\w\-\.]", "_", stem).strip("._")
+            batch_info = os.path.join(batch_dir, f"{batch_stem}_info.json")
+            if os.path.isfile(batch_info):
+                to_delete.add(os.path.abspath(batch_info))
         except Exception:
             pass
 
@@ -1216,6 +1215,7 @@ class TranslatorApp(tk.Tk):
                 break
 
             book_path = target_item["path"]
+            target_item["status"] = STATUS_TRADUZINDO
             total_remaining = len(self.book_queue)
             self.log_queue.put(("progress_label", f"Processando: {os.path.basename(book_path)} ({total_remaining} na fila)"))
             self._set_item_status(book_path, STATUS_TRADUZINDO, percent=0)
@@ -1228,21 +1228,23 @@ class TranslatorApp(tk.Tk):
                 ok, saved_book = self._run_cli_book(book_path, engine, lang, api_key, book_path)
 
             if self.pause_requested:
+                target_item["status"] = STATUS_PAUSADO
                 self._set_item_status(book_path, STATUS_PAUSADO)
                 self.log("\n[PAUSADO] Progresso salvo. Use 'Continuar Fila' para retomar deste ponto.\n")
                 ended_in_pause = True
                 break
             elif self.stop_requested:
+                target_item["status"] = STATUS_CANCELADO
                 self._set_item_status(book_path, STATUS_CANCELADO)
                 break
             elif ok:
                 target_item["status"] = STATUS_CONCLUIDO
                 trans_book = None
-                if self.cleanup_var.get():
-                    trans_book = find_translated_book(book_path, saved_book)
-                    if trans_book:
+                if self.cleanup_var.get() and saved_book:
+                    cleanup_book = find_translated_book(book_path, saved_book)
+                    if cleanup_book:
                         self.log("\n[LIMPEZA] Removendo livro original e arquivos tempor\u00e1rios...\n")
-                        cleanup_translation_artifacts(book_path, trans_book, log_callback=self.log)
+                        cleanup_translation_artifacts(book_path, cleanup_book, log_callback=self.log)
                     else:
                         self.log("\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n")
                 if not trans_book:
@@ -1251,6 +1253,7 @@ class TranslatorApp(tk.Tk):
                     upload_to_gdrive(trans_book, log_callback=self.log)
                 self.log_queue.put(("book_completed", book_path, trans_book))
             else:
+                target_item["status"] = STATUS_ERRO
                 self._set_item_status(book_path, STATUS_ERRO)
                 if not self.continue_on_error_var.get():
                     self.log("\n[FILA INTERROMPIDA] Um livro falhou e 'Continuar mesmo se falhar' est\u00e1 desmarcado.\n")
