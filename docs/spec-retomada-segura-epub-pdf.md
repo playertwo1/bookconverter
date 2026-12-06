@@ -1,0 +1,21 @@
+# BookConvert PC: retomada segura de traduções longas
+
+## Objetivo e base
+Preservar o que já foi traduzido e faturado quando o PC fecha, a rede oscila ou é necessário trocar o provedor. Base atual: [integração v1.3.2](https://github.com/playertwo1/bookconverter/commit/555753c8c0ef8590f22de5cbb0cb46a54458b598). Portar seletivamente de [v1.3.4](https://github.com/yihong0618/bilingual_book_maker/releases/tag/v1.3.4), em especial [#590](https://github.com/yihong0618/bilingual_book_maker/pull/590) e [#593](https://github.com/yihong0618/bilingual_book_maker/pull/593). Revisar patches e licença; não mesclar o upstream inteiro.
+
+## Escopo
+1. **Checkpoint atômico.** Na rota EPUB, gravar resultado válido de forma atômica e publicar saída completa uma única vez; se uma gravação falhar, manter o último checkpoint válido. Validar identidade/conteúdo do livro, idioma, segmentação, plano, prompt e glossário quando afetarem o texto. Preservar formato legado ou mostrar instrução clara de recuperação, sem apagar a cópia nem reiniciar o trabalho arbitrariamente. Não trocar o prompt padrão junto com a correção.
+2. **Lote truncado.** Classificar fim por limite de saída como lote incompleto, contabilizar uso informado e dividir o lote em partes menores, sem repetir a mesma solicitação completa. Preservar IDs e ordem, sem duplicar traduções. Se um bloco isolado continuar incompleto, deixar pendente para revisão; nunca gravar resposta parcial, recusa ou erro como tradução. Tratar bloqueio de conteúdo explicitamente, sem tentar contornar políticas do provedor. Falha de credencial, modelo indisponível ou permissão interrompe o trabalho uma vez; falhas transitórias seguem a política de espera com cancelamento disponível.
+3. **Retomada de PDF → EPUB.** Para um bundle incompleto, permitir troca deliberada de provedor/modelo entre execuções quando fonte, idioma e parâmetros que determinam o conteúdo forem compatíveis. Reusar apenas blocos confirmados, registrar provedor/modelo por trecho sem chaves, não editar `source.md` e não reaproveitar credencial em outro host. Bundle concluído compatível deve reexportar sem nova chamada de tradução. Não prometer troca de provedor para o formato de checkpoint EPUB se ainda houver incompatibilidades: manter validação e pausar com diagnóstico.
+4. **Fila da GUI.** Mostrar “Pausado: reconecte ou ajuste o provedor” ou “Trecho incompleto”, em vez de sucesso; preservar `save_queue_state`, isolamento por livro, backups, retentativa e limpeza atual, sem apagar checkpoint automaticamente. A tela de conversão PDF → EPUB é uma entrega separada; estas garantias valem na CLI já existente e na integração da fila onde aplicável.
+
+## Pontos de entrada
+`book_maker/loader/epub_loader.py` (identidade/retomada, alinhamento), `book_maker/translator/chatgptapi_translator.py` (truncamento), `book_maker/pipeline/translate.py`, `book_maker/pipeline/to_epub.py` (bundle), `tradutor_gui.py` (fila). Reusar os testes de lote e retomada, `tests/test_pdf_to_epub_cli.py`, `tests/test_translation_identity_provider.py` e `tests/test_gui_queue.py`.
+
+## Aceite
+- EPUB: simular interrupção após 2 de 5 blocos, mantendo checkpoint. Retomar e confirmar que o provedor falso recebe apenas os três que faltam. Simular falha de escrita sem perda do checkpoint anterior e rejeitar retomada incompatível sem chamar o provedor.
+- Lote de quatro retorna corte: uma chamada de quatro e duas de dois no cenário em que as metades completam. Cobrir gasto reportado no corte, bloco individual incompleto, recusa sem tentativa de contorno, HTTP 401 e 429; nenhum erro vai para o livro.
+- PDF sintético: iniciar com A e retomar com B, comparar conteúdo e IDs finalizados, comprovar que A não foi chamado novamente e que a chave de A não saiu para B. Exportar novamente o bundle completo na ausência de credenciais de tradução, com zero novas chamadas. Testar `source.md` editado e alteração de idioma/fonte que invalide retomada.
+- Rodar suíte Python com provedores falsos, sem chaves nem cobrança. Depois validar em Windows com um EPUB e um PDF sintéticos iniciados pelo fluxo real; manter o teste físico como não executado até haver evidência.
+
+Somente especificação. Não inclui novo prompt, sincronização geral do upstream, redesenho da GUI, instalação ou release.
