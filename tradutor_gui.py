@@ -52,7 +52,20 @@ STATUS_ERRO = "erro"
 STATUS_CANCELADO = "cancelado"
 
 ENGINE_MODELS = {
-    "Codex CLI (ChatGPT Plus)": ["gpt-6-luna", "gpt-5-mini", "o3-mini", "gpt-5", "o1"],
+    "Codex CLI (ChatGPT Plus)": [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-astra",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-5-mini",
+        "o3-mini",
+    ],
     "Antigravity CLI (Agent / bbm-plan)": [
         "gemini-3.8-flash-high",
         "gemini-4-argon-high",
@@ -125,6 +138,33 @@ def save_last_dir(directory):
         pass
 
 
+# A run que parou por causa do provedor (chave, modelo, permissao, conexao)
+# ou por um trecho que nao voltou inteiro imprime uma linha estavel
+# (book_maker/run_status.py). Aqui ela vira o rotulo da fila: nunca "sucesso".
+STOP_PREFIX = "BBM_STATUS:"
+STOP_NOTES = {
+    "paused": "Pausado: reconecte ou ajuste o provedor",
+    "incomplete": "Trecho incompleto",
+}
+
+
+def parse_stop_status(line):
+    """'paused' ou 'incomplete' se a linha for o aviso de parada, senao None."""
+    text = (line or "").strip()
+    if not text.startswith(STOP_PREFIX):
+        return None
+    word = text[len(STOP_PREFIX):].strip().split(" ", 1)[0]
+    return word if word in STOP_NOTES else None
+
+
+def queue_item_label(item):
+    """Texto de um item pausado por parada do provedor ou trecho incompleto."""
+    note = item.get("note")
+    if note and item.get("status") == STATUS_PAUSADO:
+        return note
+    return None
+
+
 def load_saved_queue(filepath=None):
     """Recupera a fila de livros salva anteriormente.
 
@@ -150,11 +190,14 @@ def load_saved_queue(filepath=None):
             if status == STATUS_TRADUZINDO:
                 status = STATUS_PAUSADO
             percent = item.get("percent")
-            loaded.append({
+            entry = {
                 "path": book_path,
                 "status": status,
                 "percent": percent,
-            })
+            }
+            if isinstance(item.get("note"), str) and item["note"]:
+                entry["note"] = item["note"]
+            loaded.append(entry)
         return loaded
     except Exception:
         return []
@@ -169,11 +212,14 @@ def save_queue_state(items, filepath=None):
             st = item.get("status", STATUS_PENDENTE)
             if st == STATUS_TRADUZINDO:
                 st = STATUS_PAUSADO
-            serialized.append({
+            entry = {
                 "path": item.get("path"),
                 "status": st,
                 "percent": item.get("percent"),
-            })
+            }
+            if item.get("note"):
+                entry["note"] = item["note"]
+            serialized.append(entry)
         tmp_path = f"{path}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(serialized, f, ensure_ascii=False, indent=2)
@@ -250,6 +296,8 @@ def build_translate_command(
     resume_wanted=True,
     model=None,
     effort=None,
+    optimize_batches=True,
+    parallel_workers=None,
 ):
     """Monta a linha de comando do make_book.py para um unico livro.
 
@@ -284,7 +332,12 @@ def build_translate_command(
     if model and not ("Grátis" in engine or "Gratis" in engine):
         cmd.extend(["--model", model])
 
-    if effort and effort != "(Padrão)" and any(x in engine for x in ("Codex", "OpenAI")):
+    if effort and ("none" in effort.lower() or "no-thinking" in effort.lower()):
+        if any(x in engine for x in ("OpenAI", "Claude")):
+            cmd.append("--no-thinking")
+        elif "Codex" in engine:
+            cmd.extend(["--effort", "low"])
+    elif effort and effort != "(Padrão)" and any(x in engine for x in ("Codex", "OpenAI")):
         cmd.extend(["--effort", effort])
 
     if use_resume:
@@ -294,6 +347,24 @@ def build_translate_command(
 
     if single_mode:
         cmd.append("--single_translate")
+
+    if optimize_batches and not test_mode:
+        ext = os.path.splitext(book_path)[1].lower()
+        is_llm = any(x in engine for x in ("Codex", "OpenAI", "Gemini", "Claude"))
+        is_parallel_api = any(x in engine for x in ("OpenAI", "Gemini", "Claude"))
+        if is_llm:
+            if ext == ".epub":
+                cmd.extend(["--max-batch-units", "32"])
+                if "Codex" in engine:
+                    cmd.extend(["--accumulated_num", "2400"])
+                elif is_parallel_api:
+                    cmd.extend(["--parallel-workers", str(parallel_workers or 4)])
+            elif ext == ".md":
+                cmd.extend(["--batch_size", "20"])
+                if is_parallel_api:
+                    cmd.extend(["--parallel-workers", str(parallel_workers or 4)])
+            elif ext in (".txt", ".pdf"):
+                cmd.extend(["--batch_size", "20"])
 
     return cmd
 
@@ -656,7 +727,7 @@ class TranslatorApp(tk.Tk):
         self.model_frame = ttk.Frame(opts_frame)
         self.model_frame.pack(fill=tk.X, pady=4)
         ttk.Label(self.model_frame, text="Modelo de IA:", width=18).pack(side=tk.LEFT)
-        self.model_var = tk.StringVar(value="gpt-6-luna")
+        self.model_var = tk.StringVar(value=ENGINE_MODELS["Codex CLI (ChatGPT Plus)"][0])
         self.model_combo = ttk.Combobox(
             self.model_frame,
             textvariable=self.model_var,
@@ -669,16 +740,20 @@ class TranslatorApp(tk.Tk):
         self.effort_frame = ttk.Frame(opts_frame)
         self.effort_frame.pack(fill=tk.X, pady=4)
         ttk.Label(self.effort_frame, text="Esforço (Reasoning):", width=18).pack(side=tk.LEFT)
-        self.effort_var = tk.StringVar(value="max")
+        self.effort_var = tk.StringVar(value="medium")
         self.effort_combo = ttk.Combobox(
             self.effort_frame,
             textvariable=self.effort_var,
-            values=["(Padrão)", "high", "medium", "low", "max"],
+            values=["medium", "low", "high", "max", "none (--no-thinking)", "(Padrão)"],
             state="readonly",
-            width=15,
+            width=22,
         )
         self.effort_combo.pack(side=tk.LEFT)
-        ttk.Label(self.effort_frame, text="  (low = rápido, high/max = reflexão profunda)", foreground="gray").pack(side=tk.LEFT)
+        ttk.Label(
+            self.effort_frame,
+            text="  (medium = equilibrado, low/none = rápido, high/max = profundo)",
+            foreground="gray",
+        ).pack(side=tk.LEFT)
 
         # API Key row
         self.key_frame = ttk.Frame(opts_frame)
@@ -822,13 +897,11 @@ class TranslatorApp(tk.Tk):
             self.model_var.set("")
 
         # Atualizar selecao de esforco de raciocinio
-        if any(x in engine for x in ("Codex", "Antigravity", "OpenAI")):
+        if any(x in engine for x in ("Codex", "Antigravity", "OpenAI", "Claude")):
             self.effort_combo.configure(state="readonly")
             if not self.effort_var.get() or self.effort_var.get() == "(Padrão)":
-                if "Codex" in engine:
-                    self.effort_var.set("max")
-                else:
-                    self.effort_var.set("high")
+                if any(x in engine for x in ("Codex", "Antigravity", "OpenAI")):
+                    self.effort_var.set("medium")
         else:
             self.effort_combo.configure(state=tk.DISABLED)
             self.effort_var.set("(Padrão)")
@@ -917,6 +990,9 @@ class TranslatorApp(tk.Tk):
             if item.get("status") == STATUS_CONCLUIDO and item.get("translated_path"):
                 trans_name = os.path.basename(item["translated_path"])
                 self.queue_listbox.insert(tk.END, f"{icon}  {trans_name} (conclu\u00eddo)")
+            elif queue_item_label(item):
+                suffix = f" — {percent}%" if percent is not None else ""
+                self.queue_listbox.insert(tk.END, f"{icon}  {name}{suffix} — {queue_item_label(item)}")
             elif percent is not None and item["status"] in (STATUS_TRADUZINDO, STATUS_PAUSADO):
                 self.queue_listbox.insert(tk.END, f"{icon}  {name} \u2014 {percent}%")
             else:
@@ -971,14 +1047,14 @@ class TranslatorApp(tk.Tk):
             messagebox.showerror("Erro", f"Arquivo n\u00e3o encontrado no disco:\n{path}")
 
     def upload_selected_completed_to_gdrive(self):
-        sel = self.completed_tree.selection()
+        sel = self.completed_listbox.curselection()
         if not sel:
             messagebox.showinfo("Aviso", "Selecione um livro na lista de concluídos para enviar ao Google Drive.")
             return
         idx = int(sel[0])
         if 0 <= idx < len(self.completed_books):
             item = self.completed_books[idx]
-            path = item.get("translated_path")
+            path = item.get("path") or item.get("translated_path")
             if path and os.path.isfile(path):
                 ok = upload_to_gdrive(path, log_callback=self.log)
                 if ok:
@@ -1061,6 +1137,7 @@ class TranslatorApp(tk.Tk):
         self.log_queue.put(("translated_path", target, trans_path))
 
     def _drain_log_queue(self):
+        log_chunks = []
         try:
             while True:
                 item = self.log_queue.get_nowait()
@@ -1068,8 +1145,7 @@ class TranslatorApp(tk.Tk):
                     continue
                 kind = item[0]
                 if kind == "log":
-                    self.log_text.insert(tk.END, item[1])
-                    self.log_text.see(tk.END)
+                    log_chunks.append(item[1])
                 elif kind == "book_completed":
                     _, book_path, trans_path = item
                     now_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
@@ -1139,6 +1215,13 @@ class TranslatorApp(tk.Tk):
                     self._on_queue_finished(item[1])
         except queue.Empty:
             pass
+        finally:
+            if log_chunks:
+                self.log_text.insert(tk.END, "".join(log_chunks))
+                total_lines = int(self.log_text.index("end-1c").split(".")[0])
+                if total_lines > 1500:
+                    self.log_text.delete("1.0", f"{total_lines - 1200}.0")
+                self.log_text.see(tk.END)
         self.after(150, self._drain_log_queue)
 
     def _on_queue_finished(self, paused):
@@ -1215,6 +1298,8 @@ class TranslatorApp(tk.Tk):
                 break
 
             book_path = target_item["path"]
+            target_item.pop("note", None)
+            self.last_stop_status = None
             target_item["status"] = STATUS_TRADUZINDO
             total_remaining = len(self.book_queue)
             self.log_queue.put(("progress_label", f"Processando: {os.path.basename(book_path)} ({total_remaining} na fila)"))
@@ -1236,6 +1321,18 @@ class TranslatorApp(tk.Tk):
             elif self.stop_requested:
                 target_item["status"] = STATUS_CANCELADO
                 self._set_item_status(book_path, STATUS_CANCELADO)
+                break
+            elif getattr(self, "last_stop_status", None):
+                # O motor parou por causa do provedor ou de um trecho que nao
+                # voltou inteiro. Nao e sucesso nem erro final: o checkpoint
+                # fica (nada e apagado) e o item aguarda "Continuar fila"
+                # depois que o usuario reconectar ou ajustar o provedor.
+                note = STOP_NOTES[self.last_stop_status]
+                target_item["status"] = STATUS_PAUSADO
+                target_item["note"] = note
+                self._set_item_status(book_path, STATUS_PAUSADO)
+                self.log(f"\n[{note.upper()}] Progresso e checkpoint preservados; nenhum arquivo foi apagado.\n")
+                ended_in_pause = True
                 break
             elif ok:
                 target_item["status"] = STATUS_CONCLUIDO
@@ -1345,6 +1442,9 @@ class TranslatorApp(tk.Tk):
                 percent = parse_progress_percent(line)
                 if percent is not None:
                     self._set_item_percent(index_or_path, percent)
+                stop = parse_stop_status(line)
+                if stop:
+                    self.last_stop_status = stop
                 if "Bilingual book saved:" in line:
                     try:
                         captured_saved_book = line.split("Bilingual book saved:", 1)[1].strip()
@@ -1354,11 +1454,13 @@ class TranslatorApp(tk.Tk):
             ret = self.running_proc.returncode
             if self.pause_requested:
                 self.log("\n[PAUSA] Processo interrompido graciosamente para salvar o checkpoint.\n")
+            elif getattr(self, "last_stop_status", None):
+                self.log(f"\n[{STOP_NOTES[self.last_stop_status].upper()}] O processo parou antes de terminar o livro.\n")
             elif ret == 0:
                 self.log("\n[SUCESSO] Tradu\u00e7\u00e3o conclu\u00edda com \u00eaxito!\n")
             else:
                 self.log(f"\n[FINALIZADO] Processo terminou com c\u00f3digo: {ret}\n")
-            return (ret == 0), captured_saved_book
+            return (ret == 0 and not getattr(self, "last_stop_status", None)), captured_saved_book
         except Exception as e:
             self.log(f"\n[ERRO]: {e}\n")
             return False, None

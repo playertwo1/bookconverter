@@ -33,10 +33,12 @@ from ..codex_client import (
 )
 from ..glossary import Glossary
 from ..session_context import (
+    HandoffReport,
     WindowText,
     compact_budget_for,
     estimate_tokens,
     handoff_prompt,
+    parse_snapshot,
     seed_cap,
 )
 from .base_translator import Base
@@ -246,6 +248,7 @@ class Codex(Base):
         self.prompt_template = prompt_template
         self.style_note = style_note
         self._thread_id = None
+        self._initial_seed = ""
         # The question thread, kept apart from the translation thread and
         # reused across questions. Keyed by model because --plan-classify-model
         # can name a different one than the book is translated with.
@@ -460,11 +463,45 @@ class Codex(Base):
 
     def _ensure_thread(self, seed=""):
         if self._thread_id is None:
+            effective_seed = seed or self._initial_seed
+            self._initial_seed = ""
             self._thread_id = self._ensure_server().start_thread(
                 model=self.model,
-                base_instructions=self._instructions(seed),
+                base_instructions=self._instructions(effective_seed),
             )
         return self._thread_id
+
+    def restore_session_handoff(self, path=None):
+        """Seed a resumed Codex run's first thread from the saved handoff snapshot."""
+        path = path or self.handoff_path
+        if not path:
+            return False
+        snapshot = parse_snapshot(path)
+        if snapshot is None:
+            return False
+        report = HandoffReport(
+            window=snapshot.window,
+            summary=snapshot.summary,
+            style_note=snapshot.style_note,
+        )
+        self._initial_seed = report.seed_text(seed_cap(self._budget()))
+        self._window = snapshot.window + 1
+        if not self.style_note and snapshot.style_note:
+            self.handoff_style = snapshot.style_note
+        print(
+            f"[bold cyan]resume: context window {self._window}, seeded "
+            f"from {Path(path).name}[/bold cyan]"
+        )
+        if self.glossary_auto_on and snapshot.glossary:
+            self.learned, _ = snapshot.glossary.merge(self.learned or Glossary())
+            self.glossary, conflicts = (self.pinned or Glossary()).merge(self.learned)
+            for conflict in conflicts:
+                print(f"[yellow]ℹ glossary conflict — {conflict.describe()}[/yellow]")
+            print(
+                f"[bold cyan]resume: {len(snapshot.glossary)} learned "
+                f"renderings restored from {Path(path).name}[/bold cyan]"
+            )
+        return True
 
     @property
     def glossary_auto_on(self):

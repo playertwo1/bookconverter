@@ -33,6 +33,7 @@ from .messages import (
     BILINGUAL_EDITED,
     BILINGUAL_EDITED_EXPORT,
     BILINGUAL_MARKDOWN_SAVED,
+    ENDPOINT_SWITCHED,
     SETTINGS_CHANGED,
     STAGE_COMPLETE,
     TRANSLATION_REUSED,
@@ -107,6 +108,25 @@ ROUTE_FIELDS = ("figure_policy", "pdf_image_dpi")
 # each from a Message Batch with the reply the same request gets live, so a
 # bundle translated one way resumes the other (261026).
 EXECUTION_FIELDS = ("batch_api",)
+# Who answers, not what is asked. They stay in the full fingerprint (a
+# finished bundle is not repaid on another model by accident), but not in the
+# content fingerprint, so an interrupted bundle can be taken up by another
+# provider or model on purpose, and a finished one exports again with no
+# translation key at all. What the model is asked -- language, prompt,
+# glossary, batching, context mode, sampling -- still has to match. Ported in
+# spirit from upstream bilingual_book_maker #593 (`ENDPOINT_FIELDS`), applied
+# to this fork's identity.
+ENDPOINT_FIELDS = (
+    "api_format",
+    "model",
+    "model_list",
+    "api_base",
+    "key",
+    "proxy",
+    "extra_headers",
+    "provider",
+    "provider_config",
+)
 IGNORED_FIELDS = (
     ("book_name", "resume", "glossary_flag")
     + SIDECAR_FIELDS
@@ -321,17 +341,87 @@ def provider_endpoint_digest(options):
 def translation_fingerprint(bundle, bbm_options, options=None):
     """One hash over everything that decides what the translations are."""
     options = options if options is not None else parse_bbm_options(bbm_options)
+    return _fingerprint(bundle, option_identity(options))
+
+
+def _fingerprint(bundle, identity, assets=None):
+    """The fingerprint of an identity already built (or recorded)."""
     payload = {
         "formatter": FORMATTER_VERSION,
         "source": sha256_text(bundle.source.read_text(encoding="utf-8")),
-        "assets": _translated_assets(bundle),
-        "options": option_identity(options),
+        "assets": _translated_assets(bundle) if assets is None else assets,
+        "options": identity,
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode(
             "utf-8"
         )
     ).hexdigest()
+
+
+def content_identity(identity):
+    """The identity without who answers: what the model is asked, only."""
+    return [pair for pair in identity if pair[0] not in ENDPOINT_FIELDS]
+
+
+def content_fingerprint(bundle, identity, assets=None):
+    """A hash of source, assets and every setting that shapes the text.
+
+    The provider, the model, the address and the key are left out on purpose:
+    a block confirmed by A is the same block when B finishes the book, and a
+    finished bundle exports again without a key. Language, prompt, glossary,
+    batching, context mode and the source itself stay in, so a change to any
+    of them still refuses the saved blocks.
+    """
+    return _fingerprint(bundle, content_identity(identity), assets)
+
+
+def _recorded_content_fingerprint(bundle, recorded):
+    """The content fingerprint a bundle was translated under, or None.
+
+    Bundles written before it was recorded carry the full identity: it is
+    re-derived from that, but only while the source still hashes to what was
+    recorded (an edited source.md must never be taken for the old one).
+    """
+    if recorded.get("content_fingerprint"):
+        return recorded["content_fingerprint"]
+    stored = recorded.get("options")
+    if not isinstance(stored, list) or not recorded.get("fingerprint"):
+        return None
+    pairs = [list(pair) for pair in stored]
+    if _fingerprint(bundle, pairs) != recorded["fingerprint"]:
+        return None
+    return content_fingerprint(bundle, pairs)
+
+
+def _endpoint_label(options):
+    """Provider and model of a run, as names. Never an address or a key."""
+    models = getattr(options, "model_list", None) or getattr(options, "model", None)
+    return {
+        "api_format": getattr(options, "api_format", None),
+        "provider": getattr(options, "provider", None),
+        "model": str(models) if models else None,
+    }
+
+
+def _saved_batches(bundle):
+    """How many confirmed batches the resume file holds."""
+    state = bundle.work_file(TRANSLATE_STATE)
+    try:
+        saved = json.loads(state.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    return len(saved) if isinstance(saved, list) else 0
+
+
+def _record_segment(bundle, label, first, last):
+    """Which endpoint confirmed batches `first`..`last`, without any secret."""
+    if last <= first:
+        return
+    manifest = bundle.read_manifest()
+    segments = list((manifest.get("translation") or {}).get("segments") or [])
+    segments.append({**label, "from_batch": first, "to_batch": last})
+    bundle.update_manifest(translation={"segments": segments})
 
 
 def _translated_assets(bundle):
@@ -395,20 +485,32 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
         print(line)
     bundle.add_limitations(report.preserved_lines())
 
-    fingerprint = translation_fingerprint(bundle, bbm_options, options)
-    if _already_translated(bundle, manifest, stages, fingerprint):
-        # Same source, same settings, the recorded output still in place:
-        # running the translation again would buy the same book twice. A
-        # rerun after a failed export, or to rebuild the EPUB, lands here.
+    identity = option_identity(options)
+    fingerprint = _fingerprint(bundle, identity)
+    content = content_fingerprint(bundle, identity)
+    recorded_translation = manifest.get("translation") or {}
+    same_content = (
+        _recorded_content_fingerprint(bundle, recorded_translation) == content
+    )
+    if _already_translated(bundle, manifest, stages, fingerprint, same_content):
+        # Same source, same content settings, the recorded output still in
+        # place: running the translation again would buy the same book twice
+        # (and a provider that is gone, or a key that was removed, is no
+        # reason to). A rerun after a failed export, or to rebuild the EPUB,
+        # lands here.
         print(TRANSLATION_REUSED.format(path=bundle.bilingual_markdown))
         return bundle.bilingual_markdown
-    resume = _resume_decision(bundle, manifest, fingerprint)
+    resume = _resume_decision(bundle, manifest, fingerprint, same_content)
+    if resume and recorded_translation.get("fingerprint") != fingerprint:
+        print(ENDPOINT_SWITCHED)
 
     tag = language_tag(options)
     sample = bool(options.test)
+    saved_before = _saved_batches(bundle) if resume else 0
     bundle.update_manifest(
         translation={
             "fingerprint": fingerprint,
+            "content_fingerprint": content,
             "language_tag": tag,
             "formatter": FORMATTER_VERSION,
             "options": option_identity(options),
@@ -439,8 +541,14 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
     if runner is None:
         from book_maker.cli import main as runner
 
+    label = _endpoint_label(options)
     try:
-        runner(argv, markdown_loader_class=loader)
+        try:
+            runner(argv, markdown_loader_class=loader)
+        finally:
+            # Whatever the run confirmed, even one that stopped half way, is
+            # attributed to the endpoint that answered it.
+            _record_segment(bundle, label, saved_before, _saved_batches(bundle))
     except SystemExit as err:
         # Zero included: the loader's interrupt path exits zero after
         # saving progress, and that is not a finished book.
@@ -519,18 +627,22 @@ def _refuse_to_clobber_edits(bundle, manifest):
     raise BilingualEdited(bundle)
 
 
-def _already_translated(bundle, manifest, stages, fingerprint):
+def _already_translated(bundle, manifest, stages, fingerprint, same_content=False):
     """Whether the bundle already holds this exact translation, finished.
 
     Three things must agree: the stage completed, the recorded fingerprint
-    is this run's (source, options, formatter), and the bilingual file is
-    the one that run wrote (`_refuse_to_clobber_edits` has already refused
-    an edited one, so a hash match here means untouched). Deleting the
-    bilingual file is how a translation is redone on purpose.
+    is this run's (source, options, formatter) or at least its content part
+    is (`same_content`: only who answers differs, so nothing new is bought),
+    and the bilingual file is the one that run wrote
+    (`_refuse_to_clobber_edits` has already refused an edited one, so a hash
+    match here means untouched). Deleting the bilingual file is how a
+    translation is redone on purpose.
     """
     if (stages.get(STAGE) or {}).get("status") != "completed":
         return False
-    if (manifest.get("translation") or {}).get("fingerprint") != fingerprint:
+    if (
+        manifest.get("translation") or {}
+    ).get("fingerprint") != fingerprint and not same_content:
         return False
     if not bundle.bilingual_markdown.is_file():
         return False
@@ -540,13 +652,20 @@ def _already_translated(bundle, manifest, stages, fingerprint):
     return bool(recorded) and recorded == sha256_file(bundle.bilingual_markdown)
 
 
-def _resume_decision(bundle, manifest, fingerprint):
-    """Whether the saved batches still belong to this source and settings."""
+def _resume_decision(bundle, manifest, fingerprint, same_content=False):
+    """Whether the saved batches still belong to this source and settings.
+
+    Only the endpoint may differ (`same_content`): taking an interrupted
+    bundle up with another provider or model is a deliberate choice, and the
+    batches already confirmed are cut from the source alone. Anything that
+    shapes the text (source, assets, language, prompt, glossary, batching)
+    still refuses the saved blocks.
+    """
     state = bundle.work_file(TRANSLATE_STATE)
     if not state.is_file():
         return False
     recorded = (manifest.get("translation") or {}).get("fingerprint")
-    if recorded != fingerprint:
+    if recorded != fingerprint and not same_content:
         raise PipelineError(SETTINGS_CHANGED, stage=STAGE)
     return True
 

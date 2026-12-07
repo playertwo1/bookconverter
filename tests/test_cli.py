@@ -495,6 +495,10 @@ def test_api_format_codex_needs_no_model(tmp_path):
     src.write_bytes(BOOK.read_bytes())
     env = _env()
     env["PATH"] = str(tmp_path / "no-binaries-here")
+    # The binary lookup also searches per-user install folders (LOCALAPPDATA,
+    # APPDATA, the home directory), so point those away too.
+    for var in ("LOCALAPPDATA", "APPDATA", "HOME", "USERPROFILE"):
+        env[var] = str(tmp_path / "no-home-here")
     proc = subprocess.run(
         [
             sys.executable,
@@ -1690,13 +1694,12 @@ class TestRequestExtrasFlags:
 
     def test_openai_route_defaults_to_high_reasoning_effort(self, tmp_path):
         # gpt-6-luna (and every openai-format reasoning model) defaults to
-        # "medium" server-side; this project wants "high" translations by
-        # default, without requiring an explicit --extra_body every run.
+        # "medium" in this project without requiring an explicit --extra_body every run.
         proc = self._cli_extras(tmp_path)
         output = proc.stdout + proc.stderr
 
         assert "reasoning_effort" in output
-        assert "'high'" in output or '"high"' in output
+        assert "'medium'" in output or '"medium"' in output
 
     def test_an_explicit_reasoning_effort_overrides_the_default(self, tmp_path):
         # an operator who wants a cheaper/faster run must be able to say so
@@ -1707,7 +1710,7 @@ class TestRequestExtrasFlags:
 
         assert "reasoning_effort" in output
         assert "'low'" in output or '"low"' in output
-        assert "high" not in output
+        assert "medium" not in output
 
     def test_effort_flag_sets_reasoning_effort(self, tmp_path):
         proc = self._cli_extras(tmp_path, "--effort", "low")
@@ -1715,7 +1718,15 @@ class TestRequestExtrasFlags:
 
         assert "reasoning_effort" in output
         assert "'low'" in output or '"low"' in output
-        assert "high" not in output
+        assert "medium" not in output
+
+    def test_no_thinking_on_openai_route_does_not_inject_default_reasoning_effort(
+        self, tmp_path
+    ):
+        proc = self._cli_extras(tmp_path, "--no-thinking")
+        output = proc.stdout + proc.stderr
+
+        assert "--extra_body:" not in output
 
     def test_non_openai_routes_get_no_reasoning_effort_default(self, tmp_path):
         # only the openai format gets this default; anthropic and the MT

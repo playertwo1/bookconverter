@@ -173,6 +173,35 @@ class TestStartup:
             server.start()
         assert "codex" in str(e.value).lower()
 
+    def test_resolve_binary_falls_back_to_common_install_dirs(self, monkeypatch, tmp_path):
+        import os
+        import shutil
+
+        if os.name == "nt":
+            bin_dir = tmp_path / "Programs" / "OpenAI" / "Codex" / "bin"
+            bin_dir.mkdir(parents=True)
+            exe = bin_dir / "codex.exe"
+            exe.write_text("", encoding="utf-8")
+            monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        else:
+            bin_dir = tmp_path / ".local" / "bin"
+            bin_dir.mkdir(parents=True)
+            exe = bin_dir / "codex"
+            exe.write_text("#!/bin/sh\n", encoding="utf-8")
+            exe.chmod(0o755)
+            monkeypatch.setenv("HOME", str(tmp_path))
+
+        real_which = shutil.which
+
+        def fake_which(cmd, path=None):
+            if path is None:
+                return None
+            return real_which(cmd, path=path)
+
+        monkeypatch.setattr(shutil, "which", fake_which)
+        server = CodexAppServer()
+        assert os.path.normcase(server.binary) == os.path.normcase(str(exe))
+
     def test_initialize_sends_client_info(self):
         server = _server()
         server.start()

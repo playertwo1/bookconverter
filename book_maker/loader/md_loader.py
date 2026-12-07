@@ -1,3 +1,4 @@
+import builtins
 import re
 import sys
 import threading
@@ -10,6 +11,7 @@ from rich import print
 from rich.markup import escape
 from tqdm import tqdm
 
+from book_maker.run_status import classify_exception, status_line
 from book_maker.session_context import handoff_path
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
 from book_maker.utils import prompt_config_to_kwargs
@@ -286,6 +288,9 @@ class MarkdownBookLoader(BaseBookLoader):
             sys.exit(0)
         except Exception as e:
             print(f"Error: {e}")
+            stop = classify_exception(e)
+            if stop:
+                builtins.print(status_line(stop), flush=True)
             print("Saving progress so you can resume later.")
             self._save_progress()
             self._save_temp_book()

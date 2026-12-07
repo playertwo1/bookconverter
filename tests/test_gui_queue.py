@@ -517,3 +517,72 @@ def test_failed_queue_item_is_not_retried_before_ui_consumes_status():
 
     assert calls == ["missing-is-not-read.epub"]
     assert app.book_queue[0]["status"] == gui.STATUS_ERRO
+
+
+def test_build_translate_command_batching_parallelism_and_no_thinking():
+    codex_cmd = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "Codex CLI (ChatGPT Plus)",
+        "pt-br",
+        effort="medium",
+    )
+    assert "--max-batch-units" in codex_cmd and "32" in codex_cmd
+    assert "--accumulated_num" in codex_cmd and "2400" in codex_cmd
+    assert "--parallel-workers" not in codex_cmd
+
+    openai_cmd = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "OpenAI (API Key)",
+        "pt-br",
+        api_key="sk-x",
+        has_checkpoint=True,
+        resume_wanted=True,
+        effort="none (--no-thinking)",
+    )
+    assert "--max-batch-units" in openai_cmd and "32" in openai_cmd
+    assert "--parallel-workers" in openai_cmd and "4" in openai_cmd
+    assert "--accumulated_num" not in openai_cmd
+    assert "--resume" in openai_cmd
+    assert "--no-thinking" in openai_cmd
+    assert "--effort" not in openai_cmd
+
+    codex_none_cmd = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "Codex CLI (ChatGPT Plus)",
+        "pt-br",
+        effort="none (--no-thinking)",
+    )
+    assert "--no-thinking" not in codex_none_cmd
+    assert "--effort" in codex_none_cmd and "low" in codex_none_cmd
+
+
+def test_upload_selected_completed_to_gdrive_uses_completed_listbox_and_path(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    translated = tmp_path / "livro_bilingual.epub"
+    translated.write_text("ok", encoding="utf-8")
+
+    uploaded = []
+    infos = []
+    monkeypatch.setattr(
+        gui,
+        "upload_to_gdrive",
+        lambda path, log_callback=None: uploaded.append(path) or True,
+    )
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *args: infos.append(args))
+
+    app = SimpleNamespace(
+        completed_listbox=SimpleNamespace(curselection=lambda: (0,)),
+        completed_books=[{"name": translated.name, "path": str(translated)}],
+        log=lambda *args: None,
+    )
+
+    gui.TranslatorApp.upload_selected_completed_to_gdrive(app)
+
+    assert uploaded == [str(translated)]
+    assert len(infos) == 1
