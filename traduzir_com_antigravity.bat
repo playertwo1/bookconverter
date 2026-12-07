@@ -46,21 +46,21 @@ if "!MODEL_NAME!"=="" set "MODEL_NAME=gemini-3.8-flash-high"
 
 echo.
 echo Escolha o esforco de raciocinio (reasoning effort):
-echo   [1] high (Padrao)
-echo   [2] medium
-echo   [3] low
+echo   [1] medium (Padrao)
+echo   [2] low
+echo   [3] high
 echo   [4] max
 set /p EFFORT_OPT="Opcao de esforco [1-4] (Padrao: 1): "
 if "!EFFORT_OPT!"=="2" (
-    set "REASONING_EFFORT=medium"
-) else if "!EFFORT_OPT!"=="3" (
     set "REASONING_EFFORT=low"
+) else if "!EFFORT_OPT!"=="3" (
+    set "REASONING_EFFORT=high"
 ) else if "!EFFORT_OPT!"=="4" (
     set "REASONING_EFFORT=max"
 ) else (
-    set "REASONING_EFFORT=high"
+    set "REASONING_EFFORT=medium"
 )
-if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=high"
+if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=medium"
 echo.
 
 for %%F in ("%BOOK_FILE%") do (

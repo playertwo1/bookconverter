@@ -6,7 +6,6 @@ cd /d "%~dp0"
 set "PY="
 if "%PY%"=="" if exist "%~dp0.venv\Scripts\python.exe" set "PY=%~dp0.venv\Scripts\python.exe"
 if "%PY%"=="" if exist "%USERPROFILE%\projetos\bookconverter\.venv\Scripts\python.exe" set "PY=%USERPROFILE%\projetos\bookconverter\.venv\Scripts\python.exe"
-if "%PY%"=="" if exist "%USERPROFILE%\Downloads\bilingual_book_maker\.venv\Scripts\python.exe" set "PY=%USERPROFILE%\Downloads\bilingual_book_maker\.venv\Scripts\python.exe"
 if "%PY%"=="" set "PY=python"
 
 echo ========================================================
@@ -34,44 +33,51 @@ echo Arquivo selecionado: "%BOOK_FILE%"
 echo Motor selecionado: Codex CLI (ChatGPT Plus)
 echo.
 echo Escolha o modelo para o Codex:
-echo   [1] gpt-6-luna (Padrao - Qualidade maxima)
-echo   [2] gpt-5-mini (Rapido e economico)
-echo   [3] o3-mini (Raciocinio rapido)
-echo   [4] Digitar outro modelo
-set /p MODEL_OPT="Opcao de modelo [1-4] (Padrao: 1): "
+echo   [1] gpt-6.2-sol (Padrao - Mais recente)
+echo   [2] gpt-6.2-astra
+echo   [3] gpt-6.1-sol
+echo   [4] gpt-6.1-terra
+echo   [5] gpt-6-luna
+echo   [6] Digitar outro modelo
+set /p MODEL_OPT="Opcao de modelo [1-6] (Padrao: 1): "
 if "!MODEL_OPT!"=="2" (
-    set "MODEL_NAME=gpt-5-mini"
+    set "MODEL_NAME=gpt-6.2-astra"
 ) else if "!MODEL_OPT!"=="3" (
-    set "MODEL_NAME=o3-mini"
+    set "MODEL_NAME=gpt-6.1-sol"
 ) else if "!MODEL_OPT!"=="4" (
+    set "MODEL_NAME=gpt-6.1-terra"
+) else if "!MODEL_OPT!"=="5" (
+    set "MODEL_NAME=gpt-6-luna"
+) else if "!MODEL_OPT!"=="6" (
     set /p MODEL_NAME="Digite o identificador do modelo: "
 ) else (
-    set "MODEL_NAME=gpt-6-luna"
+    set "MODEL_NAME=gpt-6.2-sol"
 )
-if "!MODEL_NAME!"=="" set "MODEL_NAME=gpt-6-luna"
+if "!MODEL_NAME!"=="" set "MODEL_NAME=gpt-6.2-sol"
 
 echo.
 echo Escolha o esforco de raciocinio (reasoning effort):
-echo   [1] max (Padrao)
-echo   [2] high
-echo   [3] medium
-echo   [4] low
+echo   [1] medium (Padrao)
+echo   [2] low
+echo   [3] high
+echo   [4] max
 set /p EFFORT_OPT="Opcao de esforco [1-4] (Padrao: 1): "
 if "!EFFORT_OPT!"=="2" (
-    set "REASONING_EFFORT=high"
-) else if "!EFFORT_OPT!"=="3" (
-    set "REASONING_EFFORT=medium"
-) else if "!EFFORT_OPT!"=="4" (
     set "REASONING_EFFORT=low"
-) else (
+) else if "!EFFORT_OPT!"=="3" (
+    set "REASONING_EFFORT=high"
+) else if "!EFFORT_OPT!"=="4" (
     set "REASONING_EFFORT=max"
+) else (
+    set "REASONING_EFFORT=medium"
 )
-if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=max"
+if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=medium"
 echo.
 
 for %%F in ("%BOOK_FILE%") do (
     set "BOOK_DIR=%%~dpF"
     set "BOOK_NAME=%%~nF"
+    set "BOOK_EXT=%%~xF"
 )
 set "CHECKPOINT_FILE=%BOOK_DIR%.%BOOK_NAME%.temp.bin"
 set "RESUME_FLAG="
@@ -119,13 +125,18 @@ if /i "%SINGLE_CHOICE%"=="S" (
     set "SINGLE_FLAG="
 )
 
+set "BATCH_FLAGS="
+if "!TEST_FLAG!"=="" if /i "!BOOK_EXT!"==".epub" (
+    set "BATCH_FLAGS=--accumulated_num 2400 --max-batch-units 32"
+)
+
 echo.
 echo ========================================================
 echo Iniciando traducao com Codex CLI...
 echo ========================================================
 echo.
 
-"%PY%" "%~dp0make_book.py" --book_name "%BOOK_FILE%" --api_format codex --model !MODEL_NAME! --effort !REASONING_EFFORT! --language pt-br %RESUME_FLAG% %TEST_FLAG% %SINGLE_FLAG%
+"%PY%" "%~dp0make_book.py" --book_name "%BOOK_FILE%" --api_format codex --model !MODEL_NAME! --effort !REASONING_EFFORT! --language pt-br %RESUME_FLAG% %TEST_FLAG% %SINGLE_FLAG% !BATCH_FLAGS!
 set "TRANSLATE_EXIT=!ERRORLEVEL!"
 if not "!TRANSLATE_EXIT!"=="0" echo [ERRO] Traducao/Codex terminou com codigo !TRANSLATE_EXIT!.
 

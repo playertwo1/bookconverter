@@ -1166,14 +1166,13 @@ class EPUBBookLoader(BaseBookLoader):
         """Seed a resumed session from the handoff the interrupted run left.
 
         Once per run, and only when every gate is open: `--resume` was asked
-        for, this run is a session (`--use_context session` — the codex route
-        is excluded because its thread does not survive the process, which
-        the CLI already says), and the translator finds a readable snapshot.
-        A `<book>_handoff.md` sitting beside a book is otherwise inert: a
-        fresh run, or a windowed one, must translate exactly as it would have
-        if the file were not there.
+        for, this run is a session (`--use_context session` or a route with
+        `SESSION_CONTEXT_ALWAYS_ON` like codex), and the translator finds a
+        readable snapshot. A `<book>_handoff.md` sitting beside a book is
+        otherwise inert: a fresh run, or a windowed one, must translate
+        exactly as it would have if the file were not there.
         """
-        if not self.resume or self.context_mode != "session":
+        if not self.resume or not self._session_run:
             return
         restore = getattr(self.translate_model, "restore_session_handoff", None)
         if restore is not None:
@@ -4121,10 +4120,6 @@ class EPUBBookLoader(BaseBookLoader):
                 # Close progress bar
                 pbar.close()
                 self._print_usage()
-
-                if self.accumulated_num > 1:
-                    name, _ = os.path.splitext(self.epub_name)
-                    self._write_book(f"{name}_bilingual.epub", new_book)
             name, _ = os.path.splitext(self.epub_name)
             if self.batch_flag:
                 self.translate_model.batch()

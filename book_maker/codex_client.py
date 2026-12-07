@@ -224,6 +224,37 @@ class RateLimits:
         return max(resets)
 
 
+def _resolve_binary(binary: str) -> str:
+    """Resolve `binary` on PATH or common Codex CLI install directories."""
+    resolved = shutil.which(binary)
+    if resolved or os.path.basename(binary) != binary:
+        return resolved or binary
+    extra_dirs: list[str] = []
+    home = os.path.expanduser("~")
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        app_data = os.environ.get("APPDATA")
+        if local_app_data:
+            extra_dirs.append(
+                os.path.join(local_app_data, "Programs", "OpenAI", "Codex", "bin")
+            )
+        if home:
+            extra_dirs.append(os.path.join(home, ".local", "bin"))
+        if app_data:
+            extra_dirs.append(os.path.join(app_data, "npm"))
+    else:
+        if home:
+            extra_dirs.extend(
+                [
+                    os.path.join(home, ".local", "bin"),
+                    os.path.join(home, ".npm-global", "bin"),
+                ]
+            )
+        extra_dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"])
+    search_path = os.pathsep.join(d for d in extra_dirs if d)
+    return (shutil.which(binary, path=search_path) if search_path else None) or binary
+
+
 class CodexAppServer:
     """One sidecar process, driven request/response with a reader thread.
 
@@ -240,7 +271,7 @@ class CodexAppServer:
     def __init__(self, binary="codex", spawn=None, reasoning_effort=None):
         # `spawn` takes the extra CLI args for one sidecar spawn.
         self._spawn = spawn or self._spawn_codex
-        self.binary = shutil.which(binary) or binary
+        self.binary = _resolve_binary(binary)
         self.reasoning_effort = reasoning_effort
         # Serializes start(): during the two-phase boot `process` is set
         # before verification has run, and a concurrent start() must wait for
