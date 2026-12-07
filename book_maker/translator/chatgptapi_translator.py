@@ -14,10 +14,14 @@ from openai import (
     APIConnectionError,
     APITimeoutError,
     AsyncOpenAI,
+    AuthenticationError,
     BadRequestError,
+    ContentFilterFinishReasonError,
     InternalServerError,
     LengthFinishReasonError,
+    NotFoundError,
     OpenAI,
+    PermissionDeniedError,
     RateLimitError,
     UnprocessableEntityError,
 )
@@ -38,6 +42,7 @@ from .base_translator import (
     AsyncTranslationUnsupported,
     Base,
     BatchMismatch,
+    IncompleteTranslation,
     TranslationContext,
     TranslationResult,
 )
@@ -337,6 +342,19 @@ def _echoed_id(value):
 # a gateway that accepts a request and never answers hold a run for half an
 # hour with nothing printed.
 REQUEST_LIMITS = {"timeout": 300.0, "max_retries": 1}
+
+# Answers that sending the same request again cannot change: a rejected key,
+# a missing permission or model, a reply that came back cut off or refused.
+# They stop the run once (progress saved) instead of paying three attempts,
+# and then one more per paragraph. Rate limits, timeouts and 5xx are not in
+# this list: they follow the wait-and-retry policy (`wait_exponential`), which
+# Ctrl+C or the GUI's cancel interrupts between attempts.
+NON_RETRYABLE_ERRORS = (
+    AuthenticationError,
+    PermissionDeniedError,
+    NotFoundError,
+    IncompleteTranslation,
+)
 
 
 class ClassifierSession:
@@ -1363,7 +1381,21 @@ class ChatGPTAPI(Base):
     def _plain_translation(self, text):
         completion = self.create_chat_completion(text)
         self._note_usage(completion)
-        content = completion.choices[0].message.content
+        choice = completion.choices[0]
+        # A reply that is not the whole translation is never returned as one:
+        # the caller writes what this returns into the book and the resume
+        # file. The billed request is already metered above.
+        finish = getattr(choice, "finish_reason", None)
+        refusal = getattr(choice.message, "refusal", None)
+        if finish == "length":
+            raise IncompleteTranslation(
+                "the reply hit the output token limit", truncated=True
+            )
+        if finish == "content_filter":
+            raise IncompleteTranslation("the provider's content filter held the reply")
+        if refusal:
+            raise IncompleteTranslation(f"the model refused: {escape(str(refusal))}")
+        content = choice.message.content
         return content.encode("utf8").decode() if content else ""
 
     # ---- session mode -----------------------------------------------------
@@ -1510,7 +1542,7 @@ class ChatGPTAPI(Base):
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=2, max=60),
-        retry=retry_if_exception_type((RateLimitError, Exception)),
+        retry=retry_if_not_exception_type(NON_RETRYABLE_ERRORS),
         reraise=True,
     )
     def get_translation(self, text):
@@ -1744,6 +1776,11 @@ class ChatGPTAPI(Base):
             # inside the request only at the json degree, where the parse is
             # ours rather than the SDK's.
             raise
+        except NON_RETRYABLE_ERRORS:
+            # A rejected key or a missing permission is the same answer for
+            # every paragraph: the run stops once, with its progress saved,
+            # instead of being asked once more for each of them.
+            raise
         except Exception as e:
             # A refusal, or a transport failure that outlived its retries.
             # Neither says the batch came back misaligned, so this is not the
@@ -1806,6 +1843,7 @@ class ChatGPTAPI(Base):
         wait=wait_exponential(multiplier=1, min=2, max=60),
         retry=retry_if_not_exception_type(
             (StructuredOutputUnsupported, StructuredRefusal, BatchMismatch)
+            + NON_RETRYABLE_ERRORS
         ),
         reraise=True,
     )
@@ -1872,6 +1910,20 @@ class ChatGPTAPI(Base):
             raise StructuredOutputUnsupported(str(e)) from e
         except (ValidationError, json.JSONDecodeError) as e:
             raise StructuredOutputUnsupported(str(e)) from e
+        except (LengthFinishReasonError, ContentFilterFinishReasonError) as e:
+            # The reply arrived and was cut off, by the token limit or the
+            # content filter (upstream bilingual_book_maker #590). Re-sending
+            # the same group buys the same cut at the full output price; a
+            # smaller group is what can fit, so this is the ladder's
+            # business, not tenacity's. The truncated request was billed, so
+            # it still counts.
+            self._note_usage(getattr(e, "completion", None))
+            cut_by = (
+                "the output token limit"
+                if isinstance(e, LengthFinishReasonError)
+                else "the content filter"
+            )
+            raise BatchMismatch(f"the reply was cut off by {cut_by}") from e
 
         self._note_usage(completion)
 
@@ -1924,6 +1976,13 @@ class ChatGPTAPI(Base):
         message = completion.choices[0].message
         if getattr(message, "refusal", None):
             raise StructuredRefusal(message.refusal)
+        if getattr(completion.choices[0], "finish_reason", None) in (
+            "length",
+            "content_filter",
+        ):
+            # cut off: whatever JSON is there is a fragment, and the same
+            # request would be cut off again, so the group is divided
+            raise BatchMismatch("the reply was cut off before it finished")
         raw_reply = getattr(message, "content", None) or ""
         return (
             self._parse_json_object_batch(raw_reply),

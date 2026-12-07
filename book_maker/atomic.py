@@ -1,0 +1,44 @@
+"""Write a file so a reader never sees half of it, and a failure keeps the old one.
+
+The resume file and the finished book are the two things a long, paid run
+cannot afford to lose. Both are written beside their destination under a
+temporary name, flushed to disk, and only then renamed over it: a crash or a
+failing disk leaves the previous good file exactly as it was.
+"""
+
+import os
+from pathlib import Path
+
+
+def _sibling(path):
+    path = Path(path)
+    return path.with_name(f".{path.name}.{os.getpid()}.part")
+
+
+def atomic_write_bytes(path, data):
+    """Replace `path` with `data`, or leave `path` as it was."""
+    temporary = _sibling(path)
+    try:
+        with open(temporary, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_with(path, write):
+    """Let `write(temporary_path)` produce the file, then publish it once.
+
+    For writers that want a path (a zip, an EPUB) rather than a buffer. When
+    `write` raises, the temporary file is removed and `path` is untouched.
+    """
+    temporary = _sibling(path)
+    try:
+        write(temporary)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise

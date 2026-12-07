@@ -2,6 +2,8 @@ import json
 import os
 from abc import ABC, abstractmethod
 
+from book_maker.atomic import atomic_write_bytes
+
 
 class BaseBookLoader(ABC):
     # Raised to True on the instance by `announce_saved_book`. A class
@@ -77,7 +79,9 @@ class BaseBookLoader(ABC):
     def _save_progress(self):
         """Write the resume file `load_state` reads back."""
         try:
-            with open(self.bin_path, "w", encoding="utf-8") as f:
-                json.dump(self.p_to_save, f, ensure_ascii=False)
+            atomic_write_bytes(
+                self.bin_path,
+                json.dumps(self.p_to_save, ensure_ascii=False).encode("utf-8"),
+            )
         except Exception as e:
             raise Exception("can not save resume file") from e
