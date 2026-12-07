@@ -1757,3 +1757,207 @@ def test_a_refusal_never_repeats_a_header_value_back(capsys):
     assert "sk-SECRET" not in out
     assert "<redacted>" in out
     assert "Authorization" in out  # the endpoint's own words otherwise intact
+
+
+def _plain_translator(create):
+    translator = _translator(create=create)
+    # verdict settled: no capability probe spends calls these tests count
+    translator.capabilities.verdicts["test-model"] = False
+    return translator
+
+
+# --------------------------------------------------------------------------
+# Safe resume: a cut-off reply is divided, never stored as a translation
+# (upstream bilingual_book_maker #590, plus the fork's own spec)
+# --------------------------------------------------------------------------
+
+
+def _truncated_batch():
+    """What `parse` raises when a grouped reply runs into the output limit.
+
+    The SDK attaches the billed completion; its usage is what the truncated
+    request cost.
+    """
+    return LengthFinishReasonError(
+        completion=SimpleNamespace(
+            usage=SimpleNamespace(
+                prompt_tokens=900, completion_tokens=4096, prompt_tokens_details=None
+            ),
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content='{"items":[{"id":0,"tr'),
+                    finish_reason="length",
+                )
+            ],
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_truncated_batch, __import__("openai").ContentFilterFinishReasonError],
+    ids=["length", "filter"],
+)
+def test_cut_off_batch_raises_for_the_loader_to_divide_without_retrying(error):
+    from book_maker.translator.base_translator import UsageMeter
+
+    parse = Mock(side_effect=error())
+    translator = _translator(parse=parse)
+    translator.usage = UsageMeter()
+    translator.capabilities.verdicts["test-model"] = "strict"
+    translator.translate = Mock(side_effect=lambda text, _=True: f"t:{text}")
+
+    with pytest.raises(BatchMismatch):
+        translator._do_structured_batch_translate(["a", "b"])
+
+    assert parse.call_count == 1
+    assert translator.translate.call_count == 0
+    # A cut-off answer says nothing about schema support.
+    assert translator.capabilities.verdicts["test-model"] == "strict"
+    if error is _truncated_batch:
+        # the truncated request was billed, so the spend is reported
+        assert translator.usage.completion == 4096
+
+
+def test_batch_of_four_cut_off_is_one_call_of_four_then_two_of_two():
+    from book_maker.loader.epub_loader import EPUBBookLoader
+
+    def parse(**request):
+        if request["response_format"] is batch_translation_model(LANGUAGE, 4):
+            raise _truncated_batch()
+        return _parsed_completion(parsed=_batch(["一", "二"]))
+
+    parse = Mock(side_effect=parse)
+    translator = _translator(parse=parse)
+    translator._fatal_error_detected = False
+    translator.capabilities.verdicts["test-model"] = "strict"
+    loader = EPUBBookLoader.__new__(EPUBBookLoader)
+    loader.translate_model = translator
+
+    assert loader._translate_texts_aligned(["a", "b", "c", "d"]) == [
+        "一",
+        "二",
+        "一",
+        "二",
+    ]
+    assert [c.kwargs["response_format"] for c in parse.call_args_list] == [
+        batch_translation_model(LANGUAGE, 4),
+        batch_translation_model(LANGUAGE, 2),
+        batch_translation_model(LANGUAGE, 2),
+    ]
+
+
+def test_an_isolated_block_cut_off_is_pending_never_written_as_translation():
+    from book_maker.translator.base_translator import IncompleteTranslation
+
+    create = Mock(return_value=_completion("半句", finish_reason="length"))
+    translator = _plain_translator(create)
+
+    with pytest.raises(IncompleteTranslation) as stopped:
+        translator.translate("A long paragraph that ran out")
+
+    assert stopped.value.truncated is True
+    assert create.call_count == 1, "the same cut-off request must not be re-sent"
+
+
+def test_a_refusal_is_not_written_and_not_worked_around():
+    from book_maker.translator.base_translator import IncompleteTranslation
+
+    refused = _completion("I can't help with that.")
+    refused.choices[0].message.refusal = "I can't help with that."
+    create = Mock(return_value=refused)
+    translator = _plain_translator(create)
+
+    with pytest.raises(IncompleteTranslation):
+        translator.translate("text")
+
+    assert create.call_count == 1  # no second try, no rephrasing, no other route
+
+
+def test_content_filter_hold_is_explicit_and_not_retried():
+    from book_maker.translator.base_translator import IncompleteTranslation
+
+    create = Mock(return_value=_completion("", finish_reason="content_filter"))
+    translator = _plain_translator(create)
+
+    with pytest.raises(IncompleteTranslation, match="content filter"):
+        translator.translate("text")
+    assert create.call_count == 1
+
+
+def test_a_cut_off_delimiter_batch_is_divided_not_stored():
+    create = Mock(return_value=_completion("@@0@@ half", finish_reason="length"))
+    translator = _plain_translator(create)
+
+    with pytest.raises(BatchMismatch):
+        translator._do_batch_translate(
+            ["a", "b"],
+            translator.prompt_template,
+            "",
+            ChatGPTAPI.DEFAULT_PROMPT,
+            lambda text: translator.translate(text, False),
+        )
+    assert create.call_count == 1
+
+
+def test_unauthorized_stops_once_and_is_not_asked_again_per_paragraph():
+    from book_maker.run_status import STATUS_PAUSED, classify_exception
+
+    error = _api_error(AuthenticationError, 401, "bad key")
+    parse = Mock(side_effect=error)
+    create = Mock(side_effect=error)
+    translator = _translator(create=create, parse=parse)
+    translator.capabilities.verdicts["test-model"] = "strict"
+
+    with pytest.raises(AuthenticationError) as stopped:
+        translator.translate_list(["a", "b", "c"])
+
+    # one batch request, then the run stops: no 3 attempts, no per-paragraph sweep
+    assert parse.call_count == 1
+    assert create.call_count == 0
+    assert classify_exception(stopped.value) == STATUS_PAUSED
+
+
+def test_unauthorized_single_paragraph_is_not_retried():
+    error = _api_error(AuthenticationError, 401, "bad key")
+    create = Mock(side_effect=error)
+    translator = _plain_translator(create)
+
+    with pytest.raises(AuthenticationError):
+        translator.translate("hello")
+    assert create.call_count == 1
+
+
+def test_rate_limit_follows_the_wait_policy_and_then_succeeds():
+    error = _api_error(RateLimitError, 429, "slow down")
+    create = Mock(side_effect=[error, error, _completion("好")])
+    translator = _plain_translator(create)
+
+    assert translator.translate("hello") == "好"
+    assert create.call_count == 3  # the retry policy's three attempts
+
+
+def test_rate_limit_that_outlasts_the_policy_pauses_the_run():
+    from book_maker.run_status import STATUS_PAUSED, classify_exception
+
+    error = _api_error(RateLimitError, 429, "slow down")
+    create = Mock(side_effect=error)
+    translator = _plain_translator(create)
+
+    with pytest.raises(RateLimitError) as stopped:
+        translator.translate("hello")
+    assert classify_exception(stopped.value) == STATUS_PAUSED
+    assert create.call_count == 3
+
+
+def test_no_error_text_ever_becomes_a_translation():
+    """Whatever a failing endpoint says, `translate` raises: it never returns
+    the error as the paragraph's translation."""
+    for error in (
+        _api_error(AuthenticationError, 401),
+        _api_error(RateLimitError, 429),
+        _api_error(NotFoundError, 404, "model not found"),
+    ):
+        translator = _plain_translator(Mock(side_effect=error))
+        with pytest.raises(type(error)):
+            translator.translate("hello")

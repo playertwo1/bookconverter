@@ -66,6 +66,28 @@ class BatchMismatch(Exception):
     """
 
 
+class IncompleteTranslation(Exception):
+    """One block did not come back whole, and nothing partial may be kept.
+
+    Raised for a reply cut off by the output limit, withheld by the content
+    filter, or refused by the model. The run stops with its progress saved and
+    the block left pending for review: a half sentence, a refusal or an error
+    text is never written into the book as if it were the translation. It is
+    not retried (the same request buys the same cut at the same price) and the
+    refusal is not rephrased or routed around.
+
+    `truncated` is True when the output limit cut the reply: in a batch that
+    is answered by dividing the group, in a single block by stopping.
+    """
+
+    user_facing = True
+
+    def __init__(self, reason, *, truncated=False):
+        super().__init__(reason)
+        self.reason = reason
+        self.truncated = truncated
+
+
 def short_count(n):
     """12345 -> '12.3k', 1234567 -> '1.23M': a progress bar has no room for digits."""
     if n < 1000:
@@ -1439,7 +1461,12 @@ class Base(ABC):
             if per_line or session_batch:
                 self.context_flag = False
 
-            translated_text = translate_func(batch_text)
+            try:
+                translated_text = translate_func(batch_text)
+            except IncompleteTranslation as e:
+                if e.truncated:
+                    raise BatchMismatch(f"the reply was cut off ({e.reason})") from e
+                raise
             if translated_text:
                 translated_paragraphs = self._extract_paragraphs(
                     translated_text, plist_len

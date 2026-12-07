@@ -26,6 +26,7 @@ from rich.markup import escape
 from tqdm import tqdm
 
 from book_maker import translation_metadata as tmeta
+from book_maker.atomic import atomic_write_bytes, atomic_write_with
 from book_maker.redaction import redact
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
 from book_maker.session_context import handoff_path
@@ -97,6 +98,12 @@ from .markers import (
     split_on_markers,
 )
 from ..translator.base_translator import BatchMismatch
+from ..run_status import (
+    STATUS_INCOMPLETE,
+    STATUS_PAUSED,
+    classify_exception,
+    status_line,
+)
 from .classify import (
     PlanClassifyError,
     PlanUnresolvedError,
@@ -927,8 +934,14 @@ class EPUBBookLoader(BaseBookLoader):
         if self._dry_run:
             return
         self._stamp_disclosure(book)
-        epub.write_epub(path, book, {})
-        self._reobfuscate_written(path)
+
+        def write(temporary):
+            epub.write_epub(str(temporary), book, {})
+            self._reobfuscate_written(str(temporary))
+
+        # Published once, complete: a failure part-way keeps the previous
+        # book (or none) instead of a truncated zip under the final name.
+        atomic_write_with(path, write)
 
     def announce_saved_book(self, path):
         if not self._dry_run:
@@ -3623,6 +3636,7 @@ class EPUBBookLoader(BaseBookLoader):
 
         except Exception as e:
             chapter_result["error"] = str(e)
+            chapter_result["status"] = classify_exception(e)
             print(f"Error processing chapter {item.file_name}: {e}")
 
         return chapter_result
@@ -4030,6 +4044,7 @@ class EPUBBookLoader(BaseBookLoader):
                 chapter_data_list = [(plan, p_to_save_len) for plan in output_plans]
 
                 failed_chapters = []
+                stop_statuses = []
                 with ThreadPoolExecutor(max_workers=effective_workers) as executor:
                     future_to_item = {
                         executor.submit(
@@ -4056,6 +4071,7 @@ class EPUBBookLoader(BaseBookLoader):
                                 failed_chapters.append(
                                     (item.file_name, result["error"])
                                 )
+                                stop_statuses.append(result.get("status"))
                             new_book.add_item(item)
                             chapter_pbar.update(1)
                             chapter_pbar.set_postfix_str(
@@ -4082,6 +4098,15 @@ class EPUBBookLoader(BaseBookLoader):
                         f"chapters failed — saving progress, not writing the "
                         f"bilingual book. Re-run with --resume.[/bold red]"
                     )
+                    # the first status wins: a stop for the provider outranks
+                    # an incomplete block, since it is what the operator must fix
+                    stop = (
+                        STATUS_PAUSED
+                        if STATUS_PAUSED in stop_statuses
+                        else STATUS_INCOMPLETE if STATUS_INCOMPLETE in stop_statuses else None
+                    )
+                    if stop:
+                        builtins.print(status_line(stop), flush=True)
                     self._save_progress()
                     raise SystemExit(1)
                 print(f"✅ Completed all {len(output_plans)} chapters")
@@ -4143,6 +4168,11 @@ class EPUBBookLoader(BaseBookLoader):
         except Exception as e:
             # Handle connection errors gracefully
             error_msg = str(e)
+            stop = classify_exception(e)
+            if stop:
+                # one stable line for the GUI queue: paused or incomplete is
+                # a state the run can leave and be taken up again, not a crash
+                builtins.print(status_line(stop), flush=True)
             if getattr(e, "user_facing", False):
                 # The message is the whole explanation — a traceback on top
                 # of it only buries what the reader needs.
@@ -4305,8 +4335,9 @@ class EPUBBookLoader(BaseBookLoader):
                 # fingerprint binds them to the decisions that produced the
                 # unit list, which the same text can change between runs
                 payload["plan_fingerprint"] = self._plan_fingerprint
-            with open(self.bin_path, "wb") as f:
-                pickle.dump(payload, f)
+            # Atomic: a failed write keeps the last valid checkpoint instead
+            # of leaving a truncated pickle that no resume can read.
+            atomic_write_bytes(self.bin_path, pickle.dumps(payload))
             self._last_saved_progress = len(self.p_to_save)
-        except Exception:
-            raise Exception("can not save resume file")
+        except Exception as e:
+            raise Exception("can not save resume file") from e

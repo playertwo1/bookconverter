@@ -425,6 +425,11 @@ PANDOC_ON_PATH = (
 )
 TO_EPUB_BUNDLE = "Working bundle: {path}"
 TO_EPUB_COPY = "Bilingual EPUB saved beside the source file: {path}"
+ENDPOINT_SWITCHED = (
+    "The provider or model differs from the run that started this bundle: "
+    "only the blocks it already confirmed are kept, and the rest is "
+    "translated with the settings given now."
+)
 TRANSLATION_REUSED = (
     "Translation reused: {path} (same source and settings; delete it to "
     "translate again)."

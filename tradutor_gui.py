@@ -138,6 +138,33 @@ def save_last_dir(directory):
         pass
 
 
+# A run que parou por causa do provedor (chave, modelo, permissao, conexao)
+# ou por um trecho que nao voltou inteiro imprime uma linha estavel
+# (book_maker/run_status.py). Aqui ela vira o rotulo da fila: nunca "sucesso".
+STOP_PREFIX = "BBM_STATUS:"
+STOP_NOTES = {
+    "paused": "Pausado: reconecte ou ajuste o provedor",
+    "incomplete": "Trecho incompleto",
+}
+
+
+def parse_stop_status(line):
+    """'paused' ou 'incomplete' se a linha for o aviso de parada, senao None."""
+    text = (line or "").strip()
+    if not text.startswith(STOP_PREFIX):
+        return None
+    word = text[len(STOP_PREFIX):].strip().split(" ", 1)[0]
+    return word if word in STOP_NOTES else None
+
+
+def queue_item_label(item):
+    """Texto de um item pausado por parada do provedor ou trecho incompleto."""
+    note = item.get("note")
+    if note and item.get("status") == STATUS_PAUSADO:
+        return note
+    return None
+
+
 def load_saved_queue(filepath=None):
     """Recupera a fila de livros salva anteriormente.
 
@@ -163,11 +190,14 @@ def load_saved_queue(filepath=None):
             if status == STATUS_TRADUZINDO:
                 status = STATUS_PAUSADO
             percent = item.get("percent")
-            loaded.append({
+            entry = {
                 "path": book_path,
                 "status": status,
                 "percent": percent,
-            })
+            }
+            if isinstance(item.get("note"), str) and item["note"]:
+                entry["note"] = item["note"]
+            loaded.append(entry)
         return loaded
     except Exception:
         return []
@@ -182,11 +212,14 @@ def save_queue_state(items, filepath=None):
             st = item.get("status", STATUS_PENDENTE)
             if st == STATUS_TRADUZINDO:
                 st = STATUS_PAUSADO
-            serialized.append({
+            entry = {
                 "path": item.get("path"),
                 "status": st,
                 "percent": item.get("percent"),
-            })
+            }
+            if item.get("note"):
+                entry["note"] = item["note"]
+            serialized.append(entry)
         tmp_path = f"{path}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(serialized, f, ensure_ascii=False, indent=2)
@@ -957,6 +990,9 @@ class TranslatorApp(tk.Tk):
             if item.get("status") == STATUS_CONCLUIDO and item.get("translated_path"):
                 trans_name = os.path.basename(item["translated_path"])
                 self.queue_listbox.insert(tk.END, f"{icon}  {trans_name} (conclu\u00eddo)")
+            elif queue_item_label(item):
+                suffix = f" — {percent}%" if percent is not None else ""
+                self.queue_listbox.insert(tk.END, f"{icon}  {name}{suffix} — {queue_item_label(item)}")
             elif percent is not None and item["status"] in (STATUS_TRADUZINDO, STATUS_PAUSADO):
                 self.queue_listbox.insert(tk.END, f"{icon}  {name} \u2014 {percent}%")
             else:
@@ -1262,6 +1298,8 @@ class TranslatorApp(tk.Tk):
                 break
 
             book_path = target_item["path"]
+            target_item.pop("note", None)
+            self.last_stop_status = None
             target_item["status"] = STATUS_TRADUZINDO
             total_remaining = len(self.book_queue)
             self.log_queue.put(("progress_label", f"Processando: {os.path.basename(book_path)} ({total_remaining} na fila)"))
@@ -1283,6 +1321,18 @@ class TranslatorApp(tk.Tk):
             elif self.stop_requested:
                 target_item["status"] = STATUS_CANCELADO
                 self._set_item_status(book_path, STATUS_CANCELADO)
+                break
+            elif getattr(self, "last_stop_status", None):
+                # O motor parou por causa do provedor ou de um trecho que nao
+                # voltou inteiro. Nao e sucesso nem erro final: o checkpoint
+                # fica (nada e apagado) e o item aguarda "Continuar fila"
+                # depois que o usuario reconectar ou ajustar o provedor.
+                note = STOP_NOTES[self.last_stop_status]
+                target_item["status"] = STATUS_PAUSADO
+                target_item["note"] = note
+                self._set_item_status(book_path, STATUS_PAUSADO)
+                self.log(f"\n[{note.upper()}] Progresso e checkpoint preservados; nenhum arquivo foi apagado.\n")
+                ended_in_pause = True
                 break
             elif ok:
                 target_item["status"] = STATUS_CONCLUIDO
@@ -1392,6 +1442,9 @@ class TranslatorApp(tk.Tk):
                 percent = parse_progress_percent(line)
                 if percent is not None:
                     self._set_item_percent(index_or_path, percent)
+                stop = parse_stop_status(line)
+                if stop:
+                    self.last_stop_status = stop
                 if "Bilingual book saved:" in line:
                     try:
                         captured_saved_book = line.split("Bilingual book saved:", 1)[1].strip()
@@ -1401,11 +1454,13 @@ class TranslatorApp(tk.Tk):
             ret = self.running_proc.returncode
             if self.pause_requested:
                 self.log("\n[PAUSA] Processo interrompido graciosamente para salvar o checkpoint.\n")
+            elif getattr(self, "last_stop_status", None):
+                self.log(f"\n[{STOP_NOTES[self.last_stop_status].upper()}] O processo parou antes de terminar o livro.\n")
             elif ret == 0:
                 self.log("\n[SUCESSO] Tradu\u00e7\u00e3o conclu\u00edda com \u00eaxito!\n")
             else:
                 self.log(f"\n[FINALIZADO] Processo terminou com c\u00f3digo: {ret}\n")
-            return (ret == 0), captured_saved_book
+            return (ret == 0 and not getattr(self, "last_stop_status", None)), captured_saved_book
         except Exception as e:
             self.log(f"\n[ERRO]: {e}\n")
             return False, None
