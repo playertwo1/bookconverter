@@ -988,3 +988,33 @@ class TestCompactionDisabled:
         assert any(
             turn["text"].startswith(handoff_prompt()[:40]) for turn in t.server.turns
         ), "a budget must still buy the handoff report"
+
+
+class TestResumeHandoffRestore:
+    def test_restore_session_handoff_seeds_first_thread_and_glossary(self, tmp_path):
+        from book_maker.session_context import HandoffReport
+
+        path = tmp_path / "book_handoff.md"
+        HandoffReport(
+            window=3,
+            summary="Napoleon took the farm.",
+            style_note="Clipped.",
+            glossary_lines="Boxer → 拳击手\n",
+        ).write_snapshot(path)
+
+        t = _codex(["译文"], handoff_path=path, glossary_auto=True)
+        restored = t.restore_session_handoff()
+
+        assert restored is True
+        assert t._window == 4
+        assert t.handoff_style == "Clipped."
+        assert t.learned.lookup("Boxer").translation == "拳击手"
+        assert t.glossary.lookup("Boxer").translation == "拳击手"
+
+        t.translate("Boxer walked.")
+        assert len(t.server.threads) == 1
+        instructions = t.server.threads[0]["base_instructions"]
+        assert "Napoleon took the farm." in instructions
+        assert "Clipped." in instructions
+        assert "Boxer" in t.server.turns[0]["text"]
+        assert "拳击手" in t.server.turns[0]["text"]

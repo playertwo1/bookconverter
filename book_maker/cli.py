@@ -3610,9 +3610,13 @@ def main(argv=None, *, markdown_loader_class=None):
             f"{api_format} route, which builds no request they could "
             f"join; the run continues without them."
         )
-    if api_format == "openai" and getattr(e.translate_model, "SUPPORTS_REQUEST_EXTRAS", False):
+    if (
+        api_format == "openai"
+        and getattr(e.translate_model, "SUPPORTS_REQUEST_EXTRAS", False)
+        and (options.reasoning_effort or not options.no_thinking)
+    ):
         extras.setdefault("extra_body", {})
-        effort = options.reasoning_effort or "high"
+        effort = options.reasoning_effort or "medium"
         extras["extra_body"].setdefault("reasoning_effort", effort)
         e.translate_model.set_request_extras(**extras)
     if hasattr(e.translate_model, "set_reasoning_effort") and getattr(options, "reasoning_effort", None):

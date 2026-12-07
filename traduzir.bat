@@ -6,8 +6,6 @@ cd /d "%~dp0"
 set "PY="
 if "%PY%"=="" if exist "%~dp0.venv\Scripts\python.exe" set "PY=%~dp0.venv\Scripts\python.exe"
 if "%PY%"=="" if exist "%USERPROFILE%\projetos\bookconverter\.venv\Scripts\python.exe" set "PY=%USERPROFILE%\projetos\bookconverter\.venv\Scripts\python.exe"
-if "%PY%"=="" if exist "%USERPROFILE%\Downloads\bilingual_book_maker\.venv\Scripts\python.exe" set "PY=%USERPROFILE%\Downloads\bilingual_book_maker\.venv\Scripts\python.exe"
-if "%PY%"=="" if exist "C:\Users\fael\Downloads\bilingual_book_maker\.venv\Scripts\python.exe" set "PY=C:\Users\fael\Downloads\bilingual_book_maker\.venv\Scripts\python.exe"
 if "%PY%"=="" set "PY=python"
 
 echo ========================================================
@@ -50,39 +48,51 @@ if "%ENGINE_CHOICE%"=="1" (
     set "API_FORMAT=codex"
     echo.
     echo Escolha o modelo para o Codex:
-    echo   [1] gpt-6-luna (Padrao - Qualidade maxima)
-    echo   [2] gpt-5-mini (Rapido e economico)
-    echo   [3] o3-mini (Raciocinio rapido)
-    echo   [4] Digitar outro modelo
-    set /p MODEL_OPT="Opcao de modelo [1-4] (Padrao: 1): "
+    echo   [1] gpt-6.2-sol (Padrao - Mais recente)
+    echo   [2] gpt-6.2-astra
+    echo   [3] gpt-6.1-sol
+    echo   [4] gpt-6.1-terra
+    echo   [5] gpt-6-luna
+    echo   [6] gpt-5-mini (Rapido e economico)
+    echo   [7] o3-mini (Raciocinio rapido)
+    echo   [8] Digitar outro modelo
+    set /p MODEL_OPT="Opcao de modelo [1-8] (Padrao: 1): "
     if "!MODEL_OPT!"=="2" (
-        set "MODEL_NAME=gpt-5-mini"
+        set "MODEL_NAME=gpt-6.2-astra"
     ) else if "!MODEL_OPT!"=="3" (
-        set "MODEL_NAME=o3-mini"
+        set "MODEL_NAME=gpt-6.1-sol"
     ) else if "!MODEL_OPT!"=="4" (
+        set "MODEL_NAME=gpt-6.1-terra"
+    ) else if "!MODEL_OPT!"=="5" (
+        set "MODEL_NAME=gpt-6-luna"
+    ) else if "!MODEL_OPT!"=="6" (
+        set "MODEL_NAME=gpt-5-mini"
+    ) else if "!MODEL_OPT!"=="7" (
+        set "MODEL_NAME=o3-mini"
+    ) else if "!MODEL_OPT!"=="8" (
         set /p MODEL_NAME="Digite o identificador do modelo: "
     ) else (
-        set "MODEL_NAME=gpt-6-luna"
+        set "MODEL_NAME=gpt-6.2-sol"
     )
-    if "!MODEL_NAME!"=="" set "MODEL_NAME=gpt-6-luna"
+    if "!MODEL_NAME!"=="" set "MODEL_NAME=gpt-6.2-sol"
 
     echo.
     echo Escolha o esforco de raciocinio (reasoning effort):
-    echo   [1] max (Padrao)
-    echo   [2] high
-    echo   [3] medium
-    echo   [4] low
+    echo   [1] medium (Padrao)
+    echo   [2] low
+    echo   [3] high
+    echo   [4] max
     set /p EFFORT_OPT="Opcao de esforco [1-4] (Padrao: 1): "
     if "!EFFORT_OPT!"=="2" (
-        set "REASONING_EFFORT=high"
-    ) else if "!EFFORT_OPT!"=="3" (
-        set "REASONING_EFFORT=medium"
-    ) else if "!EFFORT_OPT!"=="4" (
         set "REASONING_EFFORT=low"
-    ) else (
+    ) else if "!EFFORT_OPT!"=="3" (
+        set "REASONING_EFFORT=high"
+    ) else if "!EFFORT_OPT!"=="4" (
         set "REASONING_EFFORT=max"
+    ) else (
+        set "REASONING_EFFORT=medium"
     )
-    if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=max"
+    if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=medium"
 
     set "EXTRA_ARGS=--model !MODEL_NAME! --effort !REASONING_EFFORT!"
 )
@@ -117,21 +127,21 @@ if "%ENGINE_CHOICE%"=="2" (
 
     echo.
     echo Escolha o esforco de raciocinio (reasoning effort):
-    echo   [1] high (Padrao)
-    echo   [2] medium
-    echo   [3] low
+    echo   [1] medium (Padrao)
+    echo   [2] low
+    echo   [3] high
     echo   [4] max
     set /p EFFORT_OPT="Opcao de esforco [1-4] (Padrao: 1): "
     if "!EFFORT_OPT!"=="2" (
-        set "REASONING_EFFORT=medium"
-    ) else if "!EFFORT_OPT!"=="3" (
         set "REASONING_EFFORT=low"
+    ) else if "!EFFORT_OPT!"=="3" (
+        set "REASONING_EFFORT=high"
     ) else if "!EFFORT_OPT!"=="4" (
         set "REASONING_EFFORT=max"
     ) else (
-        set "REASONING_EFFORT=high"
+        set "REASONING_EFFORT=medium"
     )
-    if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=high"
+    if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=medium"
 
     echo.
     echo Iniciando o Antigravity com modelo !MODEL_NAME! e esforco !REASONING_EFFORT!...
@@ -196,21 +206,21 @@ if "%ENGINE_CHOICE%"=="5" (
 
     echo.
     echo Escolha o esforco de raciocinio (reasoning effort):
-    echo   [1] high (Padrao)
-    echo   [2] medium
-    echo   [3] low
+    echo   [1] medium (Padrao)
+    echo   [2] low
+    echo   [3] high
     echo   [4] max
     set /p EFFORT_OPT="Opcao de esforco [1-4] (Padrao: 1): "
     if "!EFFORT_OPT!"=="2" (
-        set "REASONING_EFFORT=medium"
-    ) else if "!EFFORT_OPT!"=="3" (
         set "REASONING_EFFORT=low"
+    ) else if "!EFFORT_OPT!"=="3" (
+        set "REASONING_EFFORT=high"
     ) else if "!EFFORT_OPT!"=="4" (
         set "REASONING_EFFORT=max"
     ) else (
-        set "REASONING_EFFORT=high"
+        set "REASONING_EFFORT=medium"
     )
-    if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=high"
+    if "!REASONING_EFFORT!"=="" set "REASONING_EFFORT=medium"
 
     set "EXTRA_ARGS=--key !OPENAI_KEY! --model !MODEL_NAME! --effort !REASONING_EFFORT!"
 )
@@ -218,6 +228,7 @@ if "%ENGINE_CHOICE%"=="5" (
 for %%F in ("%BOOK_FILE%") do (
     set "BOOK_DIR=%%~dpF"
     set "BOOK_NAME=%%~nF"
+    set "BOOK_EXT=%%~xF"
 )
 set "CHECKPOINT_FILE=%BOOK_DIR%.%BOOK_NAME%.temp.bin"
 set "RESUME_FLAG="
@@ -265,13 +276,24 @@ if /i "%SINGLE_CHOICE%"=="S" (
     set "SINGLE_FLAG="
 )
 
+set "BATCH_FLAGS="
+if "!TEST_FLAG!"=="" if /i "!BOOK_EXT!"==".epub" (
+    if "%API_FORMAT%"=="codex" (
+        set "BATCH_FLAGS=--accumulated_num 2400 --max-batch-units 32"
+    ) else if "%API_FORMAT%"=="openai" (
+        set "BATCH_FLAGS=--max-batch-units 32 --parallel-workers 4"
+    ) else if "%API_FORMAT%"=="gemini" (
+        set "BATCH_FLAGS=--max-batch-units 32 --parallel-workers 4"
+    )
+)
+
 echo.
 echo ========================================================
 echo Iniciando traducao...
 echo ========================================================
 echo.
 
-"%PY%" "%~dp0make_book.py" --book_name "%BOOK_FILE%" --api_format %API_FORMAT% --language pt-br %EXTRA_ARGS% %RESUME_FLAG% %TEST_FLAG% %SINGLE_FLAG%
+"%PY%" "%~dp0make_book.py" --book_name "%BOOK_FILE%" --api_format %API_FORMAT% --language pt-br %EXTRA_ARGS% %RESUME_FLAG% %TEST_FLAG% %SINGLE_FLAG% !BATCH_FLAGS!
 set "TRANSLATE_EXIT=!ERRORLEVEL!"
 if not "!TRANSLATE_EXIT!"=="0" echo [ERRO] Traducao terminou com codigo !TRANSLATE_EXIT!.
 

@@ -52,7 +52,20 @@ STATUS_ERRO = "erro"
 STATUS_CANCELADO = "cancelado"
 
 ENGINE_MODELS = {
-    "Codex CLI (ChatGPT Plus)": ["gpt-6-luna", "gpt-5-mini", "o3-mini", "gpt-5", "o1"],
+    "Codex CLI (ChatGPT Plus)": [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-sol",
+        "gpt-6-astra",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-5-mini",
+        "o3-mini",
+    ],
     "Antigravity CLI (Agent / bbm-plan)": [
         "gemini-3.8-flash-high",
         "gemini-4-argon-high",
@@ -250,6 +263,8 @@ def build_translate_command(
     resume_wanted=True,
     model=None,
     effort=None,
+    optimize_batches=True,
+    parallel_workers=None,
 ):
     """Monta a linha de comando do make_book.py para um unico livro.
 
@@ -284,7 +299,12 @@ def build_translate_command(
     if model and not ("Grátis" in engine or "Gratis" in engine):
         cmd.extend(["--model", model])
 
-    if effort and effort != "(Padrão)" and any(x in engine for x in ("Codex", "OpenAI")):
+    if effort and ("none" in effort.lower() or "no-thinking" in effort.lower()):
+        if any(x in engine for x in ("OpenAI", "Claude")):
+            cmd.append("--no-thinking")
+        elif "Codex" in engine:
+            cmd.extend(["--effort", "low"])
+    elif effort and effort != "(Padrão)" and any(x in engine for x in ("Codex", "OpenAI")):
         cmd.extend(["--effort", effort])
 
     if use_resume:
@@ -294,6 +314,24 @@ def build_translate_command(
 
     if single_mode:
         cmd.append("--single_translate")
+
+    if optimize_batches and not test_mode:
+        ext = os.path.splitext(book_path)[1].lower()
+        is_llm = any(x in engine for x in ("Codex", "OpenAI", "Gemini", "Claude"))
+        is_parallel_api = any(x in engine for x in ("OpenAI", "Gemini", "Claude"))
+        if is_llm:
+            if ext == ".epub":
+                cmd.extend(["--max-batch-units", "32"])
+                if "Codex" in engine:
+                    cmd.extend(["--accumulated_num", "2400"])
+                elif is_parallel_api:
+                    cmd.extend(["--parallel-workers", str(parallel_workers or 4)])
+            elif ext == ".md":
+                cmd.extend(["--batch_size", "20"])
+                if is_parallel_api:
+                    cmd.extend(["--parallel-workers", str(parallel_workers or 4)])
+            elif ext in (".txt", ".pdf"):
+                cmd.extend(["--batch_size", "20"])
 
     return cmd
 
@@ -656,7 +694,7 @@ class TranslatorApp(tk.Tk):
         self.model_frame = ttk.Frame(opts_frame)
         self.model_frame.pack(fill=tk.X, pady=4)
         ttk.Label(self.model_frame, text="Modelo de IA:", width=18).pack(side=tk.LEFT)
-        self.model_var = tk.StringVar(value="gpt-6-luna")
+        self.model_var = tk.StringVar(value=ENGINE_MODELS["Codex CLI (ChatGPT Plus)"][0])
         self.model_combo = ttk.Combobox(
             self.model_frame,
             textvariable=self.model_var,
@@ -669,16 +707,20 @@ class TranslatorApp(tk.Tk):
         self.effort_frame = ttk.Frame(opts_frame)
         self.effort_frame.pack(fill=tk.X, pady=4)
         ttk.Label(self.effort_frame, text="Esforço (Reasoning):", width=18).pack(side=tk.LEFT)
-        self.effort_var = tk.StringVar(value="max")
+        self.effort_var = tk.StringVar(value="medium")
         self.effort_combo = ttk.Combobox(
             self.effort_frame,
             textvariable=self.effort_var,
-            values=["(Padrão)", "high", "medium", "low", "max"],
+            values=["medium", "low", "high", "max", "none (--no-thinking)", "(Padrão)"],
             state="readonly",
-            width=15,
+            width=22,
         )
         self.effort_combo.pack(side=tk.LEFT)
-        ttk.Label(self.effort_frame, text="  (low = rápido, high/max = reflexão profunda)", foreground="gray").pack(side=tk.LEFT)
+        ttk.Label(
+            self.effort_frame,
+            text="  (medium = equilibrado, low/none = rápido, high/max = profundo)",
+            foreground="gray",
+        ).pack(side=tk.LEFT)
 
         # API Key row
         self.key_frame = ttk.Frame(opts_frame)
@@ -822,13 +864,11 @@ class TranslatorApp(tk.Tk):
             self.model_var.set("")
 
         # Atualizar selecao de esforco de raciocinio
-        if any(x in engine for x in ("Codex", "Antigravity", "OpenAI")):
+        if any(x in engine for x in ("Codex", "Antigravity", "OpenAI", "Claude")):
             self.effort_combo.configure(state="readonly")
             if not self.effort_var.get() or self.effort_var.get() == "(Padrão)":
-                if "Codex" in engine:
-                    self.effort_var.set("max")
-                else:
-                    self.effort_var.set("high")
+                if any(x in engine for x in ("Codex", "Antigravity", "OpenAI")):
+                    self.effort_var.set("medium")
         else:
             self.effort_combo.configure(state=tk.DISABLED)
             self.effort_var.set("(Padrão)")
@@ -971,14 +1011,14 @@ class TranslatorApp(tk.Tk):
             messagebox.showerror("Erro", f"Arquivo n\u00e3o encontrado no disco:\n{path}")
 
     def upload_selected_completed_to_gdrive(self):
-        sel = self.completed_tree.selection()
+        sel = self.completed_listbox.curselection()
         if not sel:
             messagebox.showinfo("Aviso", "Selecione um livro na lista de concluídos para enviar ao Google Drive.")
             return
         idx = int(sel[0])
         if 0 <= idx < len(self.completed_books):
             item = self.completed_books[idx]
-            path = item.get("translated_path")
+            path = item.get("path") or item.get("translated_path")
             if path and os.path.isfile(path):
                 ok = upload_to_gdrive(path, log_callback=self.log)
                 if ok:
@@ -1061,6 +1101,7 @@ class TranslatorApp(tk.Tk):
         self.log_queue.put(("translated_path", target, trans_path))
 
     def _drain_log_queue(self):
+        log_chunks = []
         try:
             while True:
                 item = self.log_queue.get_nowait()
@@ -1068,8 +1109,7 @@ class TranslatorApp(tk.Tk):
                     continue
                 kind = item[0]
                 if kind == "log":
-                    self.log_text.insert(tk.END, item[1])
-                    self.log_text.see(tk.END)
+                    log_chunks.append(item[1])
                 elif kind == "book_completed":
                     _, book_path, trans_path = item
                     now_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
@@ -1139,6 +1179,13 @@ class TranslatorApp(tk.Tk):
                     self._on_queue_finished(item[1])
         except queue.Empty:
             pass
+        finally:
+            if log_chunks:
+                self.log_text.insert(tk.END, "".join(log_chunks))
+                total_lines = int(self.log_text.index("end-1c").split(".")[0])
+                if total_lines > 1500:
+                    self.log_text.delete("1.0", f"{total_lines - 1200}.0")
+                self.log_text.see(tk.END)
         self.after(150, self._drain_log_queue)
 
     def _on_queue_finished(self, paused):
