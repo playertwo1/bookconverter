@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ElementTree
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from .bundle import sha256_file
+from .bundle import CONVERTED_EPUB_NAME, sha256_file
 from .epub_bilingual_nav import relabel_navigation
 from .epub_nav import validate_navigation
 from .errors import PipelineError
@@ -28,6 +28,10 @@ from .preflight import (
 )
 
 STAGE = "export"
+CONVERT_STAGE = "convert"
+# BCP 47 for "language undetermined": the book is not told it speaks a
+# language nobody asked it to claim.
+UNKNOWN_LANGUAGE = "und"
 
 CSS_SOURCE = Path(__file__).with_name("epub.css")
 # Marks an image standing alone in its paragraph as a figure, for the CSS
@@ -94,35 +98,17 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
     target = bundle.work_file("book_bilingual.epub.part")
     if target.exists():
         target.unlink()
-    argv = [
+    argv = _pandoc_argv(
         executable,
-        str(pandoc_input),
-        "-f",
-        MARKDOWN_FORMAT,
-        "-t",
-        "epub3",
-        "--standalone",
-        "--toc",
-        # Every level Markdown has. The default of 3 drops an H4 and
-        # everything under it from the contents without saying so, and a
-        # heading a reader cannot navigate to is a heading the book lost.
-        f"--toc-depth={MAX_HEADING_LEVEL}",
-        f"--split-level={split_level}",
-        "--css",
-        str(css),
-        "--lua-filter",
-        str(FIGURE_FILTER),
-        "--resource-path",
-        str(bundle.root),
-        "--metadata",
-        f"title={title}",
-        "--metadata",
-        f"lang={language}",
-        "-o",
-        str(target),
-    ]
-    if author:
-        argv += ["--metadata", f"author={author}"]
+        pandoc_input,
+        bundle,
+        css=css,
+        split_level=split_level,
+        title=title,
+        language=language,
+        author=author,
+        target=target,
+    )
 
     result = run_tool(argv)
     warnings = [
@@ -177,6 +163,134 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
     bundle.set_stage(STAGE, "completed", output=bundle.epub.name)
     print(BILINGUAL_EPUB_SAVED.format(path=bundle.epub))
     return bundle.epub
+
+
+def _pandoc_argv(
+    executable, pandoc_input, bundle, *, css, split_level, title, language, author, target
+):
+    """The Pandoc command line, one spelling for the bilingual and plain books."""
+    argv = [
+        executable,
+        str(pandoc_input),
+        "-f",
+        MARKDOWN_FORMAT,
+        "-t",
+        "epub3",
+        "--standalone",
+        "--toc",
+        # Every level Markdown has. The default of 3 drops an H4 and
+        # everything under it from the contents without saying so, and a
+        # heading a reader cannot navigate to is a heading the book lost.
+        f"--toc-depth={MAX_HEADING_LEVEL}",
+        f"--split-level={split_level}",
+        "--css",
+        str(css),
+        "--lua-filter",
+        str(FIGURE_FILTER),
+        "--resource-path",
+        str(bundle.root),
+        "--metadata",
+        f"title={title}",
+        "--metadata",
+        f"lang={language}",
+        "-o",
+        str(target),
+    ]
+    if author:
+        argv += ["--metadata", f"author={author}"]
+    return argv
+
+
+def export_converted_epub(
+    bundle, *, pandoc=None, title=None, language=None, author=None
+):
+    """Build `book_converted.epub` from `source.md`, with no translation.
+
+    The same Pandoc call, navigation check and publish-after-validation as
+    `export_epub`, over the extracted Markdown itself: nothing is copied
+    into a translation block, no model is asked, and the `translate` stage
+    is neither read nor marked. The book carries its own manifest record
+    (`outputs.converted_epub`, stage `convert`) and its own file name, so it
+    can never be mistaken for the bilingual edition. `source.md` is only
+    read: an edited one is exactly what is packaged, and is never written.
+    A failure removes the candidate and leaves any earlier book in place.
+    """
+    executable = find_pandoc(pandoc)
+    source = bundle.source
+    if not source.is_file():
+        raise PipelineError(
+            f"no source Markdown at {source}; extract the PDF first", stage=CONVERT_STAGE
+        )
+    text = source.read_text(encoding="utf-8")
+    if not text.strip():
+        raise PipelineError(f"{source} is empty", stage=CONVERT_STAGE)
+
+    report = inspect(text, root=bundle.root, pandoc=executable)
+    report.raise_if_problems(CONVERT_STAGE)
+
+    manifest = bundle.read_manifest()
+    title = title or _title_from(manifest, bundle)
+    language = language or UNKNOWN_LANGUAGE
+    author = author or (manifest.get("source") or {}).get("author")
+
+    css = bundle.work_file("epub.css")
+    css.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(CSS_SOURCE, css)
+    split_level = (
+        2 if report.top_level_headings == 1 and report.second_level_headings else 1
+    )
+    pandoc_input = _pandoc_input(
+        bundle, text, source=bundle.source, staged_name="export_converted.md"
+    )
+    target = bundle.work_file(CONVERTED_EPUB_NAME + ".part")
+    target.unlink(missing_ok=True)
+    argv = _pandoc_argv(
+        executable,
+        pandoc_input,
+        bundle,
+        css=css,
+        split_level=split_level,
+        title=title,
+        language=language,
+        author=author,
+        target=target,
+    )
+    try:
+        result = run_tool(argv)
+        warnings = [
+            line
+            for line in (result.stderr or "").splitlines()
+            if any(phrase in line for phrase in FETCH_FAILURES)
+        ]
+        if warnings:
+            raise PipelineError(
+                "pandoc could not read a resource:\n" + "\n".join(warnings),
+                stage=CONVERT_STAGE,
+            )
+        validate_epub(
+            target, expected_images=report.images, expected_outline=report.outline
+        )
+        os.replace(target, bundle.converted_epub)
+    finally:
+        target.unlink(missing_ok=True)
+
+    bundle.add_limitations(report.preserved_lines())
+    bundle.update_manifest(
+        outputs={
+            "converted_epub": {
+                "path": bundle.converted_epub.name,
+                "sha256": sha256_file(bundle.converted_epub),
+                "split_level": split_level,
+                "title": title,
+                "language": language,
+                "author": author,
+                "translated": False,
+                "pandoc": pandoc_version(executable),
+            }
+        }
+    )
+    bundle.set_stage(CONVERT_STAGE, "completed", output=bundle.converted_epub.name)
+    return bundle.converted_epub
 
 
 def validate_epub(path, *, expected_images=(), expected_outline=None, bilingual=False):
@@ -331,7 +445,7 @@ def _all_front_matter(lines):
     return True
 
 
-def _pandoc_input(bundle, text):
+def _pandoc_input(bundle, text, *, source=None, staged_name="export.md"):
     """The file handed to Pandoc, and why it is sometimes not the deliverable.
 
     Both extractors put a page marker at the top of the document, before the
@@ -355,16 +469,16 @@ def _pandoc_input(bundle, text):
         (i for i, line in enumerate(lines) if FIRST_HEADING.match(line.strip())), None
     )
     if not heading:
-        return bundle.bilingual_markdown
+        return source or bundle.bilingual_markdown
     prefix = [line.strip() for line in lines[:heading] if line.strip()]
     if not prefix or not _all_front_matter(prefix):
-        return bundle.bilingual_markdown
+        return source or bundle.bilingual_markdown
     moved = (
         [lines[heading], ""]
         + [item for line in prefix for item in (line, "")]
         + lines[heading + 1 :]
     )
-    staged = bundle.work_file("export.md")
+    staged = bundle.work_file(staged_name)
     staged.parent.mkdir(parents=True, exist_ok=True)
     staged.write_text("\n".join(moved) + "\n", encoding="utf-8")
     return staged

@@ -31,6 +31,7 @@ SOURCE_NAME = "source.md"
 ASSETS_DIR = "assets"
 BILINGUAL_NAME = "book_bilingual.md"
 EPUB_NAME = "book_bilingual.epub"
+CONVERTED_EPUB_NAME = "book_converted.epub"
 MANIFEST_NAME = "manifest.json"
 WORK_DIR = ".work"
 
@@ -171,6 +172,10 @@ class Bundle:
     @property
     def epub(self):
         return self.root / EPUB_NAME
+
+    @property
+    def converted_epub(self):
+        return self.root / CONVERTED_EPUB_NAME
 
     @property
     def manifest_path(self):

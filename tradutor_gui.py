@@ -13,6 +13,12 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+# Logica pura (sem Tk, sem docling) do fluxo PDF -> EPUB; ver book_maker/pdf_epub_job.py
+from book_maker import pdf_epub_job as pej  # noqa: E402
+
 ERROR_LOG = os.path.join(BASE_DIR, "gui_error.log")
 
 # Casa com a barra de progresso padrao do tqdm, com ou sem "desc:" na
@@ -145,7 +151,10 @@ STOP_PREFIX = "BBM_STATUS:"
 STOP_NOTES = {
     "paused": "Pausado: reconecte ou ajuste o provedor",
     "incomplete": "Trecho incompleto",
+    # Nao vem do motor: e o aviso local de PDF -> EPUB quando o source.md foi editado.
+    "edited": "Pausado: source.md editado - escolha continuar com ele ou gerar bundle novo",
 }
+ENGINE_STOP_WORDS = ("paused", "incomplete")
 
 
 def parse_stop_status(line):
@@ -154,7 +163,7 @@ def parse_stop_status(line):
     if not text.startswith(STOP_PREFIX):
         return None
     word = text[len(STOP_PREFIX):].strip().split(" ", 1)[0]
-    return word if word in STOP_NOTES else None
+    return word if word in ENGINE_STOP_WORDS else None
 
 
 def queue_item_label(item):
@@ -197,6 +206,10 @@ def load_saved_queue(filepath=None):
             }
             if isinstance(item.get("note"), str) and item["note"]:
                 entry["note"] = item["note"]
+            # Parametros PDF -> EPUB do item; jobs antigos nao tem a chave.
+            settings = pej.PdfEpubSettings.from_dict(item.get("pdf_epub"))
+            if settings is not None:
+                entry["pdf_epub"] = settings.to_dict()
             loaded.append(entry)
         return loaded
     except Exception:
@@ -219,6 +232,11 @@ def save_queue_state(items, filepath=None):
             }
             if item.get("note"):
                 entry["note"] = item["note"]
+            # So os campos tipados vao para o disco: nunca chave, consentimento
+            # ou marcadores de execucao (os que comecam com "_").
+            settings = pej.PdfEpubSettings.from_dict(item.get("pdf_epub"))
+            if settings is not None:
+                entry["pdf_epub"] = settings.to_dict()
             serialized.append(entry)
         tmp_path = f"{path}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
@@ -367,6 +385,80 @@ def build_translate_command(
                 cmd.extend(["--batch_size", "20"])
 
     return cmd
+
+
+def build_pdf_epub_translate_command(
+    python_exe,
+    book_path,
+    engine,
+    lang,
+    settings,
+    api_key=None,
+    model=None,
+    effort=None,
+):
+    """Comando da rota --to-epub (EPUB bilingue) para um PDF da fila.
+
+    Reaproveita build_translate_command e acrescenta so as flags da rota de
+    PDF. Nunca "apenas traducao" e sem checkpoint do carregador antigo: a
+    retomada e a do bundle, feita pela propria rota.
+    """
+    cmd = build_translate_command(
+        python_exe,
+        book_path,
+        engine,
+        lang,
+        api_key=api_key,
+        test_mode=False,
+        single_mode=False,
+        has_checkpoint=False,
+        resume_wanted=False,
+        model=model,
+        effort=effort,
+        optimize_batches=False,
+    )
+    return cmd + pej.pdf_route_args(settings)
+
+
+def pdf_epub_item_settings(item):
+    """Os parametros PDF -> EPUB do item da fila, ou None (job antigo / nao PDF)."""
+    if not isinstance(item, dict) or not pej.is_pdf(item.get("path", "")):
+        return None
+    return pej.PdfEpubSettings.from_dict(item.get("pdf_epub"))
+
+
+def pdf_epub_label(settings):
+    if settings is None:
+        return ""
+    if settings.mode == pej.MODE_TRANSLATE:
+        return " [EPUB bilingue]"
+    if settings.mode == pej.MODE_SAMPLE:
+        return " [amostra]"
+    return " [EPUB sem traduzir]"
+
+
+def run_pdf_preflight(python_exe, parser, runner=subprocess.run):
+    """Confere extra PDF, modelos e Pandoc no Python que fara a conversao.
+
+    Nao instala nada. Falha ao conferir vira um item "faltando" explicito.
+    """
+    try:
+        result = runner(
+            [python_exe, "-m", "book_maker.pipeline.pdf_convert", "--check", "--pdf-parser", parser],
+            cwd=BASE_DIR,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            env=pej.child_environment(os.environ, pej.PdfEpubSettings(parser=parser)),
+        )
+        lines = [ln for ln in (result.stdout or "").splitlines() if ln.strip().startswith("{")]
+        return pej.PreflightReport.from_dict(json.loads(lines[-1]))
+    except Exception as err:
+        return pej.PreflightReport(
+            missing=[pej.Missing("Verificacao dos requisitos", f"nao foi possivel executar: {err}")]
+        )
 
 
 def find_translated_book(book_path, captured_path=None):
@@ -605,6 +697,103 @@ def cleanup_translation_artifacts(book_path, translated_path, log_callback=None)
     return deleted, failed
 
 
+class PdfEpubDialog(tk.Toplevel):
+    """Ficha 'Transformar em EPUB' de um PDF da fila. So le/grava parametros tipados."""
+
+    def __init__(self, app, item):
+        super().__init__(app)
+        self.app = app
+        self.item = item
+        self.title("Transformar em EPUB")
+        self.resizable(False, False)
+        current = pej.PdfEpubSettings.from_dict(item.get("pdf_epub")) or pej.PdfEpubSettings()
+        self.mode_var = tk.StringVar(value=current.mode if current.mode != pej.MODE_SAMPLE else pej.MODE_CONVERT)
+        self.parser_var = tk.StringVar(value=current.parser)
+        self.pages_var = tk.StringVar(value=current.pages)
+        self.ocr_var = tk.BooleanVar(value=current.ocr)
+        self.ocr_lang_var = tk.StringVar(value=current.ocr_lang)
+        self.src_lang_var = tk.StringVar(value=current.source_language)
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text=os.path.basename(item["path"]), font=("Segoe UI", 9, "bold")).pack(anchor=tk.W)
+        ttk.Label(body, text="O texto e extraido localmente (Docling). OCR vem desligado.", foreground="gray").pack(anchor=tk.W, pady=(0, 6))
+
+        for mode in (pej.MODE_CONVERT, pej.MODE_TRANSLATE):
+            ttk.Radiobutton(body, text=pej.MODE_LABELS[mode], value=mode, variable=self.mode_var).pack(anchor=tk.W)
+        ttk.Label(body, text="Sem traduzir: EPUB no idioma original, sem chave e sem enviar nada a IA.", foreground="gray").pack(anchor=tk.W)
+
+        prow = ttk.Frame(body)
+        prow.pack(fill=tk.X, pady=(8, 2))
+        ttk.Label(prow, text="Motor:", width=10).pack(side=tk.LEFT)
+        ttk.Radiobutton(prow, text="Docling local (padrao)", value=pej.PARSER_DOCLING, variable=self.parser_var).pack(side=tk.LEFT)
+        ttk.Radiobutton(prow, text="Datalab (envia o PDF; pago)", value=pej.PARSER_DATALAB, variable=self.parser_var).pack(side=tk.LEFT, padx=(8, 0))
+
+        grow = ttk.Frame(body)
+        grow.pack(fill=tk.X, pady=2)
+        ttk.Label(grow, text="Paginas:", width=10).pack(side=tk.LEFT)
+        ttk.Entry(grow, textvariable=self.pages_var, width=14).pack(side=tk.LEFT)
+        ttk.Label(grow, text="  (vazio = livro todo; amostra: 1-2; numero real da pagina no arquivo)", foreground="gray").pack(side=tk.LEFT)
+
+        orow = ttk.Frame(body)
+        orow.pack(fill=tk.X, pady=2)
+        ttk.Checkbutton(orow, text="Ativar OCR (paginas escaneadas)", variable=self.ocr_var).pack(side=tk.LEFT)
+        ttk.Label(orow, text="  Idioma do OCR:").pack(side=tk.LEFT)
+        ttk.Entry(orow, textvariable=self.ocr_lang_var, width=12).pack(side=tk.LEFT)
+
+        lrow = ttk.Frame(body)
+        lrow.pack(fill=tk.X, pady=2)
+        ttk.Label(lrow, text="Idioma do livro:", width=14).pack(side=tk.LEFT)
+        ttk.Entry(lrow, textvariable=self.src_lang_var, width=12).pack(side=tk.LEFT)
+        ttk.Label(lrow, text="  (opcional, ex.: en; vai no metadado do EPUB)", foreground="gray").pack(side=tk.LEFT)
+
+        brow = ttk.Frame(body)
+        brow.pack(fill=tk.X, pady=(12, 0))
+        ttk.Button(brow, text="Testar ate 2 paginas", command=self._sample).pack(side=tk.LEFT)
+        ttk.Button(brow, text="Verificar requisitos", command=self._check).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(brow, text="Salvar na fila", command=self._save).pack(side=tk.RIGHT)
+        ttk.Button(brow, text="Remover ficha", command=self._clear).pack(side=tk.RIGHT, padx=(0, 6))
+
+    def _settings(self, mode=None):
+        return pej.PdfEpubSettings(
+            mode=mode or self.mode_var.get(),
+            parser=self.parser_var.get(),
+            pages=self.pages_var.get().strip(),
+            ocr=self.ocr_var.get(),
+            ocr_lang=self.ocr_lang_var.get().strip(),
+            source_language=self.src_lang_var.get().strip(),
+        )
+
+    def _save(self):
+        settings = self._settings()
+        problems = pej.validate_settings(
+            settings,
+            page_count=pej.pdf_page_count(self.item["path"]),
+            environ={pej.DATALAB_KEY_VARIABLE: "x"},
+            datalab_confirmed=True,
+        )
+        if problems:
+            messagebox.showerror("Parametros invalidos", "\n".join(problems), parent=self)
+            return
+        self.item["pdf_epub"] = settings.to_dict()
+        save_queue_state(self.app.book_queue)
+        self.app._refresh_queue_view()
+        self.destroy()
+
+    def _clear(self):
+        self.item.pop("pdf_epub", None)
+        save_queue_state(self.app.book_queue)
+        self.app._refresh_queue_view()
+        self.destroy()
+
+    def _check(self):
+        report = run_pdf_preflight(VENV_PYTHON, self.parser_var.get())
+        messagebox.showinfo("Requisitos do PDF", report.text() + "\n\n" + "\n".join(report.notes), parent=self)
+
+    def _sample(self):
+        self.app.run_sample(self.item["path"], self._settings(pej.MODE_SAMPLE))
+
+
 class TranslatorApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -666,7 +855,8 @@ class TranslatorApp(tk.Tk):
         ttk.Button(queue_btns, text="+ Adicionar Livros...", command=self.add_files).pack(side=tk.LEFT)
         ttk.Button(queue_btns, text="Remover Selecionado(s)", command=self.remove_selected).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(queue_btns, text="Limpar Fila", command=self.clear_queue).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(queue_btns, text="\u25b2 Subir", command=self.move_up).pack(side=tk.LEFT, padx=(20, 0))
+        ttk.Button(queue_btns, text="Transformar em EPUB...", command=self.open_pdf_epub_dialog).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(queue_btns, text="\u25b2 Subir", command=self.move_up).pack(side=tk.LEFT, padx=(14, 0))
         ttk.Button(queue_btns, text="\u25bc Descer", command=self.move_down).pack(side=tk.LEFT, padx=(6, 0))
 
         self.queue_summary_lbl = ttk.Label(self.tab_queue, text="Fila vazia.", foreground="gray")
@@ -691,6 +881,7 @@ class TranslatorApp(tk.Tk):
         ttk.Button(comp_btns, text="\U0001f4c1 Abrir Pasta", command=self.open_completed_folder).pack(side=tk.LEFT)
         ttk.Button(comp_btns, text="\U0001f4d6 Abrir Arquivo", command=self.open_completed_file).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(comp_btns, text="\u2601\ufe0f Enviar para Google Drive", command=self.upload_selected_completed_to_gdrive).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(comp_btns, text="Entregar em pasta...", command=self.deliver_selected_completed).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(comp_btns, text="Remover do Hist\u00f3rico", command=self.remove_completed_selected).pack(side=tk.LEFT, padx=(15, 0))
         ttk.Button(comp_btns, text="Limpar Hist\u00f3rico", command=self.clear_completed).pack(side=tk.LEFT, padx=(6, 0))
 
@@ -805,6 +996,14 @@ class TranslatorApp(tk.Tk):
             text="Apagar livro original e arquivos tempor\u00e1rios ao concluir (manter s\u00f3 o traduzido)",
             variable=self.cleanup_var,
         ).pack(side=tk.LEFT)
+
+        row9 = ttk.Frame(opts_frame)
+        row9.pack(fill=tk.X, pady=(4, 2))
+        ttk.Label(row9, text="Entregar EPUB de PDF em:").pack(side=tk.LEFT)
+        self.deliver_dir = tk.StringVar(value="")
+        ttk.Entry(row9, textvariable=self.deliver_dir, width=34).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(row9, text="Escolher...", command=self._choose_deliver_dir).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Label(row9, text="(opcional; copia segura, sem upload)", foreground="gray").pack(side=tk.LEFT, padx=(6, 0))
 
         row8 = ttk.Frame(opts_frame)
         row8.pack(fill=tk.X, pady=(4, 2))
@@ -996,7 +1195,7 @@ class TranslatorApp(tk.Tk):
             elif percent is not None and item["status"] in (STATUS_TRADUZINDO, STATUS_PAUSADO):
                 self.queue_listbox.insert(tk.END, f"{icon}  {name} \u2014 {percent}%")
             else:
-                self.queue_listbox.insert(tk.END, f"{icon}  {name}")
+                self.queue_listbox.insert(tk.END, f"{icon}  {name}{pdf_epub_label(pdf_epub_item_settings(item))}")
         total = len(self.book_queue)
         if total == 0:
             self.queue_summary_lbl.configure(text="Fila vazia.")
@@ -1208,6 +1407,10 @@ class TranslatorApp(tk.Tk):
                                 b["translated_path"] = trans_path
                                 self._refresh_queue_view()
                                 break
+                elif kind == "source_edited":
+                    self._ask_edited_source(item[1])
+                elif kind == "sample_done":
+                    self._show_sample_result(item[1], item[2])
                 elif kind == "progress_label":
                     _, text = item
                     self.progress_lbl.configure(text=text)
@@ -1251,10 +1454,19 @@ class TranslatorApp(tk.Tk):
                 return
 
         engine = self.engine_var.get()
-        if "Gemini" in engine or "OpenAI" in engine or "Claude" in engine:
+        # A chave de IA so e exigida se algum item vai para um provedor: converter
+        # PDF sem traduzir nao precisa de chave.
+        needs_translation = any(
+            pdf_epub_item_settings(i) is None or pdf_epub_item_settings(i).mode == pej.MODE_TRANSLATE
+            for i in self.book_queue
+            if i.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO)
+        )
+        if needs_translation and ("Gemini" in engine or "OpenAI" in engine or "Claude" in engine):
             if not self.key_var.get().strip():
                 messagebox.showerror("Aviso", "Por favor, insira a API Key exigida por esta ferramenta.")
                 return
+        if not self._confirm_pdf_epub_jobs():
+            return
 
         if not self.paused:
             for item in self.book_queue:
@@ -1306,7 +1518,10 @@ class TranslatorApp(tk.Tk):
             self._set_item_status(book_path, STATUS_TRADUZINDO, percent=0)
             self.log(f"\n======================== {os.path.basename(book_path)} ({total_remaining} na fila) ========================\n")
 
-            if "Antigravity" in engine:
+            pdf_settings = pdf_epub_item_settings(target_item)
+            if pdf_settings is not None:
+                ok, saved_book = self._run_pdf_epub_book(target_item, pdf_settings, engine, lang, api_key)
+            elif "Antigravity" in engine:
                 ok = self._run_antigravity_book(book_path, lang)
                 saved_book = None
             else:
@@ -1334,6 +1549,20 @@ class TranslatorApp(tk.Tk):
                 self.log(f"\n[{note.upper()}] Progresso e checkpoint preservados; nenhum arquivo foi apagado.\n")
                 ended_in_pause = True
                 break
+            elif ok and pdf_settings is not None:
+                # PDF -> EPUB: o PDF, o bundle e o source.md nunca sao apagados e
+                # nada sobe sozinho para a nuvem. A entrega em pasta e opcional.
+                target_item["status"] = STATUS_CONCLUIDO
+                trans_book = saved_book if saved_book and os.path.isfile(saved_book) else (
+                    find_translated_book(book_path, saved_book)
+                )
+                if trans_book:
+                    self._deliver_if_asked(trans_book)
+                    self.log_queue.put(("book_completed", book_path, trans_book))
+                else:
+                    target_item["status"] = STATUS_ERRO
+                    self._set_item_status(book_path, STATUS_ERRO)
+                    self.log("\n[ERRO] O processo terminou, mas nenhum EPUB foi encontrado; nada foi marcado como concluido.\n")
             elif ok:
                 target_item["status"] = STATUS_CONCLUIDO
                 trans_book = None
@@ -1359,6 +1588,233 @@ class TranslatorApp(tk.Tk):
         if not ended_in_pause:
             self.log("\n======================== Fila finalizada ========================\n")
         self.log_queue.put(("queue_done", ended_in_pause))
+
+    # ------------------------------------------------------------------
+    # PDF -> EPUB
+    # ------------------------------------------------------------------
+    def _deliver_if_asked(self, book):
+        folder = getattr(self, "deliver_dir", None)
+        folder = folder.get().strip() if folder is not None and hasattr(folder, "get") else ""
+        if not folder:
+            return
+        try:
+            dest = pej.deliver_copy(book, folder, overwrite=False)
+            self.log(f"[ENTREGA] Copia segura salva em: {dest}\n")
+        except FileExistsError as err:
+            self.log(
+                f"[ENTREGA] Ja existe um arquivo em {err}; nao foi sobrescrito. "
+                f"Use 'Entregar em pasta...' na aba de concluidos para decidir.\n"
+            )
+        except OSError as err:
+            self.log(f"[ENTREGA] Nao foi possivel copiar: {err}\n")
+
+    def _run_pdf_epub_book(self, item, settings, engine, lang, api_key):
+        """Executa um PDF da fila no modo escolhido. Retorna (ok, caminho do livro)."""
+        book_path = item["path"]
+        env = pej.child_environment(os.environ, settings)
+        hooks = {"edited": False}
+
+        def hook(line):
+            if pej.is_source_edited_line(line):
+                hooks["edited"] = True
+
+        if settings.mode == pej.MODE_TRANSLATE:
+            cmd = build_pdf_epub_translate_command(
+                VENV_PYTHON,
+                book_path,
+                engine,
+                lang,
+                settings,
+                api_key=api_key,
+                model=self.model_var.get().strip() or None,
+                effort=self.effort_var.get().strip() or None,
+            )
+        else:
+            cmd = pej.build_pdf_epub_command(
+                VENV_PYTHON,
+                book_path,
+                settings,
+                new_bundle=bool(item.get("_new_bundle")),
+                keep_edited_source=bool(item.get("_keep_edited")),
+                datalab_confirmed=book_path in getattr(self, "_datalab_ok", set()),
+            )
+        self.log(f"Iniciando comando:\n{' '.join(pej.redact_command(cmd))}\n\n")
+        ok, saved = self._run_process(cmd, book_path, env=env, line_hook=hook)
+        item.pop("_new_bundle", None)
+        item.pop("_keep_edited", None)
+        if hooks["edited"] and not ok:
+            self.log_queue.put(("source_edited", book_path))
+            self.last_stop_status = "edited"
+        return ok, saved
+
+    def run_sample(self, book_path, settings):
+        """Amostra local de ate 2 paginas, fora da fila e sem tocar no livro final."""
+        if getattr(self, "queue_running", False) or getattr(self, "sample_running", False):
+            messagebox.showinfo("Aviso", "Aguarde o processo atual terminar.")
+            return
+        sample = pej.PdfEpubSettings(
+            mode=pej.MODE_SAMPLE,
+            parser=pej.PARSER_DOCLING,
+            pages=settings.pages or pej.default_sample_pages(pej.pdf_page_count(book_path)),
+            ocr=settings.ocr,
+            ocr_lang=settings.ocr_lang,
+        )
+        problems = pej.validate_settings(sample, page_count=pej.pdf_page_count(book_path))
+        if problems:
+            messagebox.showerror("Amostra", "\n".join(problems))
+            return
+        report = run_pdf_preflight(VENV_PYTHON, pej.PARSER_DOCLING)
+        if not report.ok:
+            messagebox.showwarning("Requisitos do PDF", report.text())
+            return
+        self.sample_running = True
+
+        def work():
+            found = {}
+
+            def hook(line):
+                parsed = pej.parse_sample_line(line)
+                if parsed:
+                    found[parsed[0]] = parsed[1]
+
+            cmd = pej.build_pdf_epub_command(VENV_PYTHON, book_path, sample)
+            self.log(f"\n[AMOSTRA] {' '.join(pej.redact_command(cmd))}\n")
+            ok, _ = self._run_process(cmd, book_path, env=pej.child_environment(os.environ, sample), line_hook=hook)
+            self.sample_running = False
+            if ok and found.get("source"):
+                self.log_queue.put(("sample_done", found["source"], found.get("summary") or {}))
+            else:
+                self.log("\n[AMOSTRA] Nao foi possivel gerar a amostra; veja o log acima.\n")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def open_pdf_epub_dialog(self):
+        sel = self.queue_listbox.curselection()
+        if len(sel) != 1:
+            messagebox.showinfo("Aviso", "Selecione um unico PDF da fila.")
+            return
+        item = self.book_queue[sel[0]]
+        if not pej.is_pdf(item["path"]):
+            messagebox.showinfo("Aviso", "'Transformar em EPUB' vale so para arquivos PDF.")
+            return
+        if self.queue_running:
+            return
+        PdfEpubDialog(self, item)
+
+    def _choose_deliver_dir(self):
+        folder = filedialog.askdirectory(title="Pasta de entrega", initialdir=self.last_dir)
+        if folder:
+            self.deliver_dir.set(folder)
+
+    def _ask_edited_source(self, book_path):
+        """source.md editado: continuar com ele ou gerar um bundle novo, separado."""
+        item = next((b for b in self.book_queue if b["path"] == book_path), None)
+        if item is None:
+            return
+        answer = messagebox.askyesnocancel(
+            "source.md editado",
+            "O source.md deste livro foi editado e a nova extracao o sobrescreveria.\n\n"
+            "Sim = continuar com a versao editada\n"
+            "Nao = gerar um bundle novo, separado (o antigo fica intacto)\n"
+            "Cancelar = nao fazer nada agora",
+        )
+        if answer is True:
+            item["_keep_edited"] = True
+        elif answer is False:
+            item["_new_bundle"] = True
+        else:
+            return
+        self.log("[INFO] Escolha registrada; use 'Continuar fila' para seguir.\n")
+
+    def _show_sample_result(self, source_path, summary):
+        lines = [
+            f"Paginas: {summary.get('pages')}",
+            f"Titulos: {summary.get('headings', 0)}  Figuras: {summary.get('images', 0)}  "
+            f"Tabelas: {summary.get('tables', 0)}  Formulas: {summary.get('formulas', 0)}",
+            f"Caracteres de texto: {summary.get('characters', 0)}",
+        ]
+        for title in summary.get("heading_titles") or []:
+            lines.append(f"  {title}")
+        for alert in summary.get("alerts") or []:
+            lines.append(f"ALERTA: {alert}")
+        lines.append("\nA amostra e local e separada do livro final; nada foi traduzido ou enviado.")
+        self.log("\n[AMOSTRA] " + "\n".join(lines) + f"\nsource.md: {source_path}\n")
+        lines.append("Abrir o source.md da amostra?")
+        if messagebox.askyesno("Amostra pronta", "\n".join(lines)):
+            try:
+                os.startfile(os.path.normpath(source_path))
+            except Exception as err:
+                messagebox.showerror("Erro", f"Nao foi possivel abrir o arquivo:\n{err}")
+
+    def deliver_selected_completed(self):
+        sel = self.completed_listbox.curselection()
+        if not sel:
+            messagebox.showinfo("Aviso", "Selecione um livro na lista de concluidos.")
+            return
+        path = self.completed_books[sel[0]].get("path")
+        if not path or not os.path.isfile(path):
+            messagebox.showerror("Erro", f"Arquivo nao encontrado no disco:\n{path}")
+            return
+        folder = filedialog.askdirectory(title="Pasta de entrega", initialdir=self.last_dir)
+        if not folder:
+            return
+        _, conflict = pej.safe_copy_target(path, folder)
+        overwrite = False
+        if conflict:
+            if not messagebox.askyesno("Arquivo ja existe", "Ja existe um arquivo com esse nome na pasta. Substituir?"):
+                return
+            overwrite = True
+        try:
+            dest = pej.deliver_copy(path, folder, overwrite=overwrite)
+            messagebox.showinfo("Entrega", f"Copia salva em:\n{dest}")
+        except OSError as err:
+            messagebox.showerror("Erro", f"Nao foi possivel copiar: {err}")
+
+    def _confirm_pdf_epub_jobs(self):
+        """Pre-checagem e confirmacoes na thread principal, antes de iniciar a fila.
+
+        Retorna False se algo falta ou o usuario nao confirmou: nada roda.
+        """
+        self._datalab_ok = set()
+        engine = self.engine_var.get()
+        parsers = set()
+        for item in self.book_queue:
+            if item.get("status") not in (STATUS_PENDENTE, STATUS_PAUSADO):
+                continue
+            settings = pdf_epub_item_settings(item)
+            if settings is None:
+                continue
+            name = os.path.basename(item["path"])
+            if settings.mode == pej.MODE_SAMPLE:
+                messagebox.showerror("Aviso", f"'{name}' esta em modo de amostra: use o botao de teste ou escolha converter.")
+                return False
+            if settings.mode == pej.MODE_TRANSLATE and "Antigravity" in engine:
+                messagebox.showerror("Aviso", f"'{name}': a rota PDF -> EPUB bilingue nao funciona com o Antigravity.")
+                return False
+            confirmed = False
+            if settings.parser == pej.PARSER_DATALAB:
+                if not messagebox.askyesno("Enviar ao Datalab?", pej.datalab_confirmation_text(item["path"], settings)):
+                    return False
+                confirmed = True
+                self._datalab_ok.add(item["path"])
+            problems = pej.validate_settings(settings, datalab_confirmed=confirmed)
+            if problems:
+                messagebox.showerror("Aviso", f"{name}:\n" + "\n".join(problems))
+                return False
+            if settings.mode == pej.MODE_TRANSLATE:
+                remote = True  # todo provedor da lista recebe os trechos (ate o Google Tradutor)
+                if not messagebox.askyesno(
+                    "Confirmar traducao",
+                    pej.translate_confirmation_text(self.lang_var.get().strip(), engine, self.model_var.get().strip(), remote),
+                ):
+                    return False
+            parsers.add(settings.parser)
+        for parser in parsers:
+            report = run_pdf_preflight(VENV_PYTHON, parser)
+            if not report.ok:
+                messagebox.showwarning("Requisitos do PDF", report.text())
+                return False
+        return True
 
     def _run_antigravity_book(self, book_path, lang):
         prompt = f"Por favor, use a skill bbm-plan para traduzir o livro '{book_path}' para o idioma '{lang}'."
@@ -1410,11 +1866,11 @@ class TranslatorApp(tk.Tk):
             effort=self.effort_var.get().strip() or None,
         )
 
-        self.log(f"Iniciando comando:\n{' '.join(cmd)}\n\n")
+        self.log(f"Iniciando comando:\n{' '.join(pej.redact_command(cmd))}\n\n")
         return self._run_process(cmd, index_or_path)
 
-    def _run_process(self, cmd, index_or_path):
-        env = os.environ.copy()
+    def _run_process(self, cmd, index_or_path, env=None, line_hook=None):
+        env = (env if env is not None else os.environ).copy()
         # Evita UnicodeEncodeError (cp1252) no Windows quando a saida e redirecionada
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
@@ -1450,6 +1906,11 @@ class TranslatorApp(tk.Tk):
                         captured_saved_book = line.split("Bilingual book saved:", 1)[1].strip()
                     except Exception:
                         pass
+                converted = pej.parse_saved_line(line)
+                if converted:
+                    captured_saved_book = converted
+                if line_hook:
+                    line_hook(line)
             self.running_proc.wait()
             ret = self.running_proc.returncode
             if self.pause_requested:
