@@ -1,0 +1,479 @@
+"""GUI: PDF -> EPUB na fila (parametros por item, comandos, pre-checagens).
+
+Sem Tk, sem docling, sem Pandoc e sem provedor: so a logica pura e a fila,
+como em test_gui_queue.py.
+"""
+
+import json
+import sys
+from pathlib import Path
+from queue import Queue
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from pdf_synth import DIGITAL, make_pdf  # noqa: E402
+from test_gui_queue import gui  # noqa: E402
+
+from book_maker import pdf_epub_job as job  # noqa: E402
+
+CONVERT = job.PdfEpubSettings(mode=job.MODE_CONVERT)
+CODEX = "Codex CLI (ChatGPT Plus)"
+
+
+@pytest.fixture
+def pdfs(tmp_path):
+    folder = tmp_path / "Meus Livros é Ç"
+    folder.mkdir()
+    a = make_pdf(folder / "Livro A.pdf", (DIGITAL, DIGITAL, DIGITAL))
+    b = make_pdf(folder / "Física Básica.pdf", (DIGITAL,))
+    return a, b
+
+
+# ----------------------------------------------------- fila e persistencia
+def test_each_pdf_keeps_its_own_parameters_after_reopening_the_queue(tmp_path, pdfs):
+    a, b = pdfs
+    first = job.PdfEpubSettings(mode=job.MODE_CONVERT, pages="1-2", ocr=True, ocr_lang="por,en")
+    second = job.PdfEpubSettings(mode=job.MODE_TRANSLATE, parser=job.PARSER_DOCLING)
+    state = tmp_path / "queue.json"
+    gui.save_queue_state(
+        [
+            {"path": str(a), "status": gui.STATUS_PENDENTE, "percent": None, "pdf_epub": first.to_dict()},
+            {"path": str(b), "status": gui.STATUS_PENDENTE, "percent": None, "pdf_epub": second.to_dict()},
+        ],
+        str(state),
+    )
+    loaded = gui.load_saved_queue(str(state))
+    assert gui.pdf_epub_item_settings(loaded[0]) == first
+    assert gui.pdf_epub_item_settings(loaded[1]) == second
+    assert loaded[0]["pdf_epub"]["ocr_lang"] == "por,en"
+
+
+def test_old_jobs_without_parameters_still_load_and_keep_the_old_route(tmp_path, pdfs):
+    a, _ = pdfs
+    state = tmp_path / "queue.json"
+    state.write_text(
+        json.dumps([{"path": str(a), "status": "pausado", "percent": 40}]), encoding="utf-8"
+    )
+    loaded = gui.load_saved_queue(str(state))
+    assert loaded == [{"path": str(a), "status": "pausado", "percent": 40}]
+    assert gui.pdf_epub_item_settings(loaded[0]) is None
+    # the old route's command is exactly what it was: no --to-epub
+    cmd = gui.build_translate_command("py", str(a), CODEX, "pt-br")
+    assert "--to-epub" not in cmd and "--pdf-parser" not in cmd
+
+
+def test_hand_edited_garbage_is_dropped_not_trusted(tmp_path, pdfs):
+    a, _ = pdfs
+    state = tmp_path / "queue.json"
+    state.write_text(
+        json.dumps(
+            [{"path": str(a), "status": "pendente",
+              "pdf_epub": {"mode": "rm -rf", "parser": "evil", "pages": "1; calc", "ocr_lang": "x y;z"}}]
+        ),
+        encoding="utf-8",
+    )
+    settings = gui.pdf_epub_item_settings(gui.load_saved_queue(str(state))[0])
+    assert settings == job.PdfEpubSettings()  # the safe defaults
+
+
+def test_no_secret_or_run_marker_reaches_the_queue_file(tmp_path, pdfs):
+    a, _ = pdfs
+    item = {
+        "path": str(a), "status": gui.STATUS_PENDENTE, "percent": None,
+        "pdf_epub": dict(CONVERT.to_dict(), api_key="sk-secret", datalab_key="dl-secret"),
+        "_datalab_confirmed": True, "_new_bundle": True, "key": "sk-secret",
+    }
+    state = tmp_path / "queue.json"
+    gui.save_queue_state([item], str(state))
+    text = state.read_text(encoding="utf-8")
+    assert "sk-secret" not in text and "dl-secret" not in text
+    assert "_new_bundle" not in text and "_datalab_confirmed" not in text
+
+
+def test_a_pdf_in_the_queue_is_not_a_pdf_job_until_the_sheet_is_saved(pdfs):
+    a, _ = pdfs
+    assert gui.pdf_epub_item_settings({"path": str(a)}) is None
+    assert gui.pdf_epub_item_settings({"path": "livro.epub", "pdf_epub": CONVERT.to_dict()}) is None
+
+
+# ------------------------------------------------------------------ argv
+def test_convert_command_is_an_argv_list_with_spaces_and_accents(pdfs):
+    a, b = pdfs
+    settings = job.PdfEpubSettings(mode=job.MODE_CONVERT, pages="2-3", ocr=True, ocr_lang="por")
+    cmd = job.build_pdf_epub_command("C:/Py Thon/python.exe", b, settings)
+    assert isinstance(cmd, list) and all(isinstance(t, str) for t in cmd)
+    assert cmd[cmd.index("--book_name") + 1] == str(b)  # one element, no quoting
+    assert "Física Básica.pdf" in cmd[cmd.index("--book_name") + 1]
+    assert cmd[:3] == ["C:/Py Thon/python.exe", "-m", "book_maker.pipeline.pdf_convert"]
+    assert ["--mode", "convert", "--pdf-parser", "docling"] == cmd[5:9]
+    assert "--pdf-ocr" in cmd and cmd[cmd.index("--ocr-lang") + 1] == "por"
+    assert "--api_format" not in cmd and "--key" not in cmd  # no AI, no key
+    assert "--confirm-datalab" not in cmd
+
+
+def test_ocr_is_off_by_default_and_lang_needs_ocr():
+    cmd = job.build_pdf_epub_command("py", "a.pdf", job.PdfEpubSettings(ocr_lang="en"))
+    assert "--pdf-ocr" not in cmd and "--ocr-lang" not in cmd
+
+
+def test_datalab_flag_only_with_a_confirmation():
+    s = job.PdfEpubSettings(parser=job.PARSER_DATALAB)
+    assert "--confirm-datalab" not in job.build_pdf_epub_command("py", "a.pdf", s)
+    assert "--confirm-datalab" in job.build_pdf_epub_command("py", "a.pdf", s, datalab_confirmed=True)
+
+
+def test_translate_command_reuses_the_to_epub_route(pdfs):
+    a, _ = pdfs
+    s = job.PdfEpubSettings(mode=job.MODE_TRANSLATE, pages="1-5", ocr=True, ocr_lang="en")
+    cmd = gui.build_pdf_epub_translate_command(
+        "py", str(a), "OpenAI (API Key)", "pt-br", s, api_key="sk-x", model="gpt-6-luna"
+    )
+    assert cmd[cmd.index("--book_name") + 1] == str(a)
+    assert "--to-epub" in cmd and cmd[cmd.index("--pdf-parser") + 1] == "docling"
+    assert "--single_translate" not in cmd and "--resume" not in cmd
+    assert cmd[cmd.index("--pages") + 1] == "1-5" and "--pdf-ocr" in cmd
+    assert "python_exe" not in cmd
+
+
+def test_command_log_never_shows_a_key():
+    cmd = ["py", "make_book.py", "--key", "sk-secret", "--img-key=img-secret", "--language", "pt-br"]
+    shown = " ".join(job.redact_command(cmd))
+    assert "sk-secret" not in shown and "img-secret" not in shown
+    assert "--language pt-br" in shown
+
+
+def test_docling_runs_cannot_see_a_datalab_key():
+    env = {"DATALAB_API_KEY": "dl", "PATH": "p"}
+    assert "DATALAB_API_KEY" not in job.child_environment(env, CONVERT)
+    kept = job.child_environment(env, job.PdfEpubSettings(parser=job.PARSER_DATALAB))
+    assert kept["DATALAB_API_KEY"] == "dl"
+    assert job.child_environment(env, CONVERT)["PYTHONUTF8"] == "1"
+
+
+# --------------------------------------------------------------- validacao
+def test_datalab_is_blocked_without_key_and_without_consent():
+    s = job.PdfEpubSettings(parser=job.PARSER_DATALAB)
+    problems = job.validate_settings(s, environ={})
+    assert any("DATALAB_API_KEY" in p for p in problems)
+    assert any("Confirme" in p for p in problems)
+    assert job.validate_settings(s, environ={"DATALAB_API_KEY": "k"}, datalab_confirmed=True) == []
+    text = job.datalab_confirmation_text("C:/Livros/Física.pdf", s, page_count=10)
+    assert "Datalab" in text and "cobra por pagina" in text and "Física.pdf" in text
+
+
+def test_sample_rules():
+    assert job.validate_settings(job.PdfEpubSettings(mode=job.MODE_SAMPLE, pages="1-2")) == []
+    assert job.validate_settings(job.PdfEpubSettings(mode=job.MODE_SAMPLE, pages="1-3"))
+    assert job.validate_settings(job.PdfEpubSettings(mode=job.MODE_SAMPLE, pages="5"), page_count=3)
+    assert job.validate_settings(job.PdfEpubSettings(mode=job.MODE_SAMPLE, parser=job.PARSER_DATALAB))
+    assert job.validate_settings(job.PdfEpubSettings(pages="0-2"))
+
+
+def test_sample_default_pages_follow_the_page_count(pdfs):
+    a, b = pdfs
+    assert job.default_sample_pages(job.pdf_page_count(a)) == "1-2"
+    assert job.default_sample_pages(job.pdf_page_count(b)) == "1"
+    assert job.pdf_page_count(a) == 3
+
+
+def test_translate_confirmation_names_language_provider_model_and_the_cost_warning():
+    text = job.translate_confirmation_text("pt-br", CODEX, "gpt-6-luna")
+    for needle in ("pt-br", CODEX, "gpt-6-luna", "ENVIADOS", "custo"):
+        assert needle in text
+
+
+# ------------------------------------------------------------ pre-checagens
+def _spec(present):
+    return lambda name: object() if name in present else None
+
+
+def test_preflight_names_what_is_missing_and_installs_nothing():
+    ran = []
+    report = job.preflight_pdf_route(
+        find_spec=_spec(set()),
+        which=lambda n: None,
+        environ={},
+        home="C:/nobody",
+        pandoc_runner=lambda *a, **k: ran.append(a),
+    )
+    names = [m.name for m in report.missing]
+    assert names == ["Extra PDF (docling)", "Pandoc"]
+    assert ran == []  # nothing was executed to install or download
+    assert "Falta o seguinte (nada foi instalado" in report.text()
+    assert "nao e traducao local" in report.notes[0]
+
+
+def test_preflight_models_and_old_pandoc(tmp_path):
+    hub = tmp_path / "hub"
+    hub.mkdir()
+    runner = lambda argv, **k: SimpleNamespace(stdout="pandoc 3.1.9\n")  # noqa: E731
+    report = job.preflight_pdf_route(
+        find_spec=_spec({"docling", "pypdfium2"}),
+        which=lambda n: "pandoc",
+        environ={"HF_HUB_CACHE": str(hub)},
+        pandoc_runner=runner,
+    )
+    assert [m.name for m in report.missing] == ["Modelos do Docling", "Pandoc"]
+    assert "3.1.9" in report.missing[1].how
+    (hub / "models--docling-project--docling-layout-heron").mkdir()
+    ok = job.preflight_pdf_route(
+        find_spec=_spec({"docling", "pypdfium2"}),
+        which=lambda n: "pandoc",
+        environ={"HF_HUB_CACHE": str(hub)},
+        pandoc_runner=lambda argv, **k: SimpleNamespace(stdout="pandoc 3.2.1\n"),
+    )
+    assert ok.ok
+
+
+def test_gui_preflight_reads_the_child_report_and_reports_a_failed_check():
+    payload = job.PreflightReport(missing=[job.Missing("Pandoc", "instale", "30 MB")]).to_dict()
+    seen = {}
+
+    def runner(argv, **kw):
+        seen["argv"] = argv
+        return SimpleNamespace(stdout="noise\n" + json.dumps(payload) + "\n")
+
+    report = gui.run_pdf_preflight("py", "docling", runner=runner)
+    assert seen["argv"][1:3] == ["-m", "book_maker.pipeline.pdf_convert"] and "--check" in seen["argv"]
+    assert report.missing[0].line() == "- Pandoc: instale (tamanho aproximado: 30 MB)"
+
+    def boom(*a, **k):
+        raise OSError("sem python")
+
+    assert not gui.run_pdf_preflight("py", "docling", runner=boom).ok
+
+
+def test_scan_pages_message_offers_ocr():
+    assert "Ativar OCR" in job.pages_without_text_message([2, 5], False)
+    assert "lidas por OCR" in job.pages_without_text_message([2], True)
+    assert job.pages_without_text_message([], False) == ""
+
+
+def test_sample_summary_counts_structure():
+    text = (
+        "# Titulo\n\ntexto\n\n## Parte\n\n![fig](assets/a.png)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+        "$$ E = mc^2 $$\n\n```\n# nao e titulo\n```\n"
+    )
+    s = job.summarize_markdown(text)
+    assert (s["headings"], s["images"], s["tables"], s["formulas"]) == (2, 1, 1, 1)
+
+
+# ------------------------------------------------------------------ entrega
+def test_delivery_copy_is_safe_and_asks_before_replacing(tmp_path):
+    book = tmp_path / "Livro_converted.epub"
+    book.write_bytes(b"BOOK")
+    folder = tmp_path / "Entrega é"
+    dest = job.deliver_copy(str(book), str(folder))
+    assert Path(dest).read_bytes() == b"BOOK" and book.read_bytes() == b"BOOK"
+    book.write_bytes(b"NEW")
+    with pytest.raises(FileExistsError):
+        job.deliver_copy(str(book), str(folder))
+    assert Path(dest).read_bytes() == b"BOOK"  # nothing replaced without a yes
+    job.deliver_copy(str(book), str(folder), overwrite=True)
+    assert Path(dest).read_bytes() == b"NEW"
+    assert not list(folder.glob("*.part"))
+
+
+# -------------------------------------------------------- execucao da fila
+def _app(tmp_path, pdf, settings, run_result, stop=False):
+    app = SimpleNamespace(
+        book_queue=[
+            {"path": str(pdf), "status": gui.STATUS_PENDENTE, "percent": None, "pdf_epub": settings.to_dict()}
+        ],
+        stop_requested=stop,
+        pause_requested=False,
+        engine_var=SimpleNamespace(get=lambda: CODEX),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: ""),
+        cleanup_var=SimpleNamespace(get=lambda: True),
+        gdrive_var=SimpleNamespace(get=lambda: True),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(("status", target, status, percent))
+    app._deliver_if_asked = lambda book: None
+    app._run_pdf_epub_book = lambda *a: run_result
+    return app
+
+
+def test_convert_completes_without_deleting_the_pdf_or_uploading(tmp_path, pdfs, monkeypatch):
+    a, _ = pdfs
+    book = a.with_name("Livro A_converted.epub")
+    book.write_bytes(b"EPUB")
+    uploads = []
+    monkeypatch.setattr(gui, "upload_to_gdrive", lambda *x, **k: uploads.append(x))
+    app = _app(tmp_path, a, CONVERT, (True, str(book)))
+    gui.TranslatorApp._run_queue(app)
+    events = list(app.log_queue.queue)
+    assert ("book_completed", str(a), str(book)) in events
+    assert a.exists() and book.exists()  # the cleanup that deletes the original never ran
+    assert uploads == []  # no automatic upload
+
+
+def test_cancel_marks_nothing_as_a_finished_book(tmp_path, pdfs):
+    a, _ = pdfs
+    app = _app(tmp_path, a, CONVERT, (False, None))
+
+    def cancelled(*args):
+        app.stop_requested = True
+        return (False, None)
+
+    app._run_pdf_epub_book = cancelled
+    gui.TranslatorApp._run_queue(app)
+    assert app.book_queue[0]["status"] == gui.STATUS_CANCELADO
+    assert "book_completed" not in [e[0] for e in app.log_queue.queue]
+
+
+def test_a_success_without_any_epub_is_an_error_not_a_book(tmp_path, pdfs):
+    a, _ = pdfs
+    app = _app(tmp_path, a, CONVERT, (True, str(a.with_name("nao existe.epub"))))
+    gui.TranslatorApp._run_queue(app)
+    assert app.book_queue[0]["status"] == gui.STATUS_ERRO
+    assert "book_completed" not in [e[0] for e in app.log_queue.queue]
+
+
+def test_edited_source_pauses_the_item_with_its_own_label(tmp_path, pdfs):
+    a, _ = pdfs
+    app = _app(tmp_path, a, CONVERT, (False, None))
+
+    def edited(*args):
+        app.last_stop_status = "edited"
+        return (False, None)
+
+    app._run_pdf_epub_book = edited
+    gui.TranslatorApp._run_queue(app)
+    item = app.book_queue[0]
+    assert item["status"] == gui.STATUS_PAUSADO and "source.md editado" in item["note"]
+    assert "book_completed" not in [e[0] for e in app.log_queue.queue]
+    assert gui.parse_stop_status("BBM_STATUS: edited") is None  # not an engine word
+
+
+def _runner_app(item, calls):
+    app = SimpleNamespace(
+        model_var=SimpleNamespace(get=lambda: ""),
+        effort_var=SimpleNamespace(get=lambda: ""),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+
+    def run_process(cmd, key, env=None, line_hook=None):
+        calls.append((cmd, env))
+        return True, "x"
+
+    app._run_process = run_process
+    app.last_stop_status = None
+    return app
+
+
+def test_convert_process_gets_no_key_no_shell_and_no_datalab_variable(pdfs, monkeypatch):
+    a, _ = pdfs
+    monkeypatch.setenv("DATALAB_API_KEY", "dl-secret")
+    calls = []
+    app = _runner_app({"path": str(a)}, calls)
+    ok, _ = gui.TranslatorApp._run_pdf_epub_book(app, {"path": str(a)}, CONVERT, CODEX, "pt-br", "")
+    cmd, env = calls[0]
+    assert ok and isinstance(cmd, list) and str(a) in cmd
+    assert "DATALAB_API_KEY" not in env
+    logged = "".join(t[1] for t in app.log_queue.queue)
+    assert "dl-secret" not in logged
+
+
+def test_datalab_item_runs_only_with_its_own_confirmation(pdfs, monkeypatch):
+    a, _ = pdfs
+    monkeypatch.setenv("DATALAB_API_KEY", "dl-secret")
+    s = job.PdfEpubSettings(parser=job.PARSER_DATALAB)
+    calls = []
+    app = _runner_app({"path": str(a)}, calls)
+    gui.TranslatorApp._run_pdf_epub_book(app, {"path": str(a)}, s, CODEX, "pt-br", "")
+    assert "--confirm-datalab" not in calls[0][0]
+    app._datalab_ok = {str(a)}
+    gui.TranslatorApp._run_pdf_epub_book(app, {"path": str(a)}, s, CODEX, "pt-br", "")
+    assert "--confirm-datalab" in calls[1][0]
+    assert "dl-secret" not in " ".join(calls[1][0])  # the key stays in the environment
+
+
+def test_edit_choices_become_flags_once(pdfs):
+    a, _ = pdfs
+    calls = []
+    app = _runner_app({}, calls)
+    item = {"path": str(a), "_keep_edited": True}
+    gui.TranslatorApp._run_pdf_epub_book(app, item, CONVERT, CODEX, "pt-br", "")
+    assert "--keep-edited-source" in calls[0][0] and "_keep_edited" not in item
+
+
+# --------------------------------------------------- confirmacoes antes de rodar
+def _confirm_app(item):
+    return SimpleNamespace(
+        book_queue=[item],
+        engine_var=SimpleNamespace(get=lambda: "OpenAI (API Key)"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        model_var=SimpleNamespace(get=lambda: "gpt-6-luna"),
+    )
+
+
+def test_translate_needs_an_explicit_yes_and_a_no_runs_nothing(pdfs, monkeypatch):
+    a, _ = pdfs
+    asked = []
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda title, text: asked.append(text) or False)
+    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: pytest.fail("preflight after a no"))
+    item = {"path": str(a), "status": gui.STATUS_PENDENTE, "pdf_epub": job.PdfEpubSettings(mode=job.MODE_TRANSLATE).to_dict()}
+    app = _confirm_app(item)
+    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    assert "pt-br" in asked[0] and "gpt-6-luna" in asked[0] and "OpenAI" in asked[0]
+
+
+def test_convert_needs_no_confirmation_but_checks_requirements(pdfs, monkeypatch):
+    a, _ = pdfs
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *x: pytest.fail("no dialog expected"))
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "showwarning", lambda t, m: shown.append(m))
+    missing = job.PreflightReport(missing=[job.Missing("Pandoc", "instale")])
+    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: missing)
+    item = {"path": str(a), "status": gui.STATUS_PENDENTE, "pdf_epub": CONVERT.to_dict()}
+    app = _confirm_app(item)
+    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    assert "Pandoc" in shown[0] and "nada foi instalado" in shown[0]
+    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
+    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is True
+
+
+def test_datalab_item_is_blocked_by_a_refusal_and_by_a_missing_key(pdfs, monkeypatch):
+    a, _ = pdfs
+    s = job.PdfEpubSettings(parser=job.PARSER_DATALAB)
+    item = {"path": str(a), "status": gui.STATUS_PENDENTE, "pdf_epub": s.to_dict()}
+    monkeypatch.delenv("DATALAB_API_KEY", raising=False)
+    asked = []
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda t, m: asked.append(m) or False)
+    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
+    app = _confirm_app(item)
+    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    assert "ENVIADO" in asked[0] and "cobra por pagina" in asked[0]
+    # confirmed, but there is no key: still blocked, nothing sent
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda t, m: True)
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda t, m: errors.append(m))
+    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    assert "DATALAB_API_KEY" in errors[0]
+
+
+def test_a_sample_job_cannot_be_queued_as_a_book(pdfs, monkeypatch):
+    a, _ = pdfs
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda t, m: errors.append(m))
+    item = {"path": str(a), "status": gui.STATUS_PENDENTE, "pdf_epub": job.PdfEpubSettings(mode=job.MODE_SAMPLE).to_dict()}
+    assert gui.TranslatorApp._confirm_pdf_epub_jobs(_confirm_app(item)) is False
+    assert "amostra" in errors[0]
+
+
+def test_sample_runs_through_the_local_command_only(pdfs, monkeypatch):
+    sample = job.PdfEpubSettings(mode=job.MODE_SAMPLE, pages="1-2")
+    cmd = job.build_pdf_epub_command("py", pdfs[0], sample)
+    assert cmd[cmd.index("--mode") + 1] == "sample" and cmd[cmd.index("--pdf-parser") + 1] == "docling"
+    assert "--api_format" not in cmd and "--key" not in cmd
+    assert job.parse_sample_line(job.SAMPLE_SOURCE_PREFIX + " C:/x/source.md") == ("source", "C:/x/source.md")
+    assert job.parse_sample_line(job.SAMPLE_SUMMARY_PREFIX + ' {"pages": "1-2"}') == ("summary", {"pages": "1-2"})
+    assert job.parse_saved_line("Converted book saved: C:/a b/é.epub") == "C:/a b/é.epub"
