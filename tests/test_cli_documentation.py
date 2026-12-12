@@ -89,6 +89,7 @@ def test_help_renders():
         cwd=ROOT,
         capture_output=True,
         text=True,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     assert "--context-compact-at" in proc.stdout

@@ -1,3 +1,13 @@
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
 from book_maker.cli import get_book_type, main
 from book_maker.loader.classify import PLAN_HANDOFF_EXIT_CODE
 
@@ -5,18 +15,6 @@ from book_maker.loader.classify import PLAN_HANDOFF_EXIT_CODE
 def test_get_book_type_uses_final_suffix_and_lowercases():
     assert get_book_type("/tmp/books/source.v1.README.MD") == "md"
 
-
-import json
-import os
-import re
-
-import pytest
-import subprocess
-import sys
-from pathlib import Path
-from types import SimpleNamespace
-
-import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 BOOK = REPO / "test_books" / "animal_farm.epub"
@@ -59,6 +57,7 @@ def _cli(*args):
         capture_output=True,
         text=True,
         env=_env(),
+        check=False,
     )
 
 
@@ -512,6 +511,7 @@ def test_api_format_codex_needs_no_model(tmp_path):
         capture_output=True,
         text=True,
         env=env,
+        check=False,
     )
     out = proc.stdout + proc.stderr
     assert "--model is required" not in out
@@ -648,6 +648,7 @@ def _cli_in(cwd, *args, **extra_env):
         capture_output=True,
         text=True,
         env=env,
+        check=False,
     )
 
 
@@ -748,7 +749,6 @@ def test_orcarouter_needs_no_endpoint_and_reads_its_own_key(tmp_path):
 
 def _options(**kwargs):
     """The flags `resolve_endpoint` reads, defaulting to "not passed"."""
-    from types import SimpleNamespace
 
     return SimpleNamespace(
         model=kwargs.pop("model", ""),
@@ -1703,9 +1703,7 @@ class TestRequestExtrasFlags:
 
     def test_an_explicit_reasoning_effort_overrides_the_default(self, tmp_path):
         # an operator who wants a cheaper/faster run must be able to say so
-        proc = self._cli_extras(
-            tmp_path, "--extra_body", '{"reasoning_effort": "low"}'
-        )
+        proc = self._cli_extras(tmp_path, "--extra_body", '{"reasoning_effort": "low"}')
         output = proc.stdout + proc.stderr
 
         assert "reasoning_effort" in output

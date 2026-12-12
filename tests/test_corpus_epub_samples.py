@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 from bs4 import BeautifulSoup as bs
-from ebooklib import ITEM_DOCUMENT, epub
+from ebooklib import epub
 
 from book_maker.loader.classify import PLAN_HANDOFF_EXIT_CODE
 from book_maker.loader.ledger import Ledger
@@ -422,7 +422,6 @@ class MarkerModel:
 
 
 def _load_plan_answers(loader, action="translate"):
-    from book_maker.loader.ledger import Ledger as _L
 
     plan_path = Path(loader.epub_name).with_name(
         Path(loader.epub_name).stem + "_plan.json"
@@ -590,6 +589,7 @@ def _epubcheck_findings(jar, path):
         ],
         capture_output=True,
         text=True,
+        check=False,
     )
     try:
         report = json.loads(result.stdout)

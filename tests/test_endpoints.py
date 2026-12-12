@@ -649,7 +649,7 @@ class TestJevCompatibleEndpoints:
         assert (follow_a, follow_b) == (False, False)
 
     def test_a_redirect_is_fatal_and_named(self, monkeypatch):
-        from book_maker.classifier import JevBackend, JevFatal, Question
+        from book_maker.classifier import JevBackend, JevFatal
 
         monkeypatch.setenv("CF_AIG_TOKEN", "cf-gateway-token")
 

@@ -167,6 +167,7 @@ def run_tool(argv, stdin_text=None):
             capture_output=True,
             text=True,
             encoding="utf-8",
+            check=False,
         )
     except OSError as err:
         raise PipelineError(f"could not run {argv[0]}: {err}")

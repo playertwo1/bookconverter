@@ -2,7 +2,7 @@ import pytest
 
 fitz = pytest.importorskip("fitz")
 
-from book_maker.loader.pdf_loader import PDFBookLoader
+from book_maker.loader.pdf_loader import PDFBookLoader  # noqa: E402
 
 
 class DummyModel:

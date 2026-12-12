@@ -173,7 +173,9 @@ class TestStartup:
             server.start()
         assert "codex" in str(e.value).lower()
 
-    def test_resolve_binary_falls_back_to_common_install_dirs(self, monkeypatch, tmp_path):
+    def test_resolve_binary_falls_back_to_common_install_dirs(
+        self, monkeypatch, tmp_path
+    ):
         import os
         import shutil
 

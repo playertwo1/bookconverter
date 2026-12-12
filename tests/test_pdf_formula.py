@@ -10,8 +10,6 @@ equations, swallowed prose into `$$` blocks and cost 29x the default. Do
 not "improve" this into a LaTeX decoder without re-running that eval.
 """
 
-from pathlib import Path
-
 import pytest
 
 from book_maker.pipeline import pdf_formula
@@ -30,8 +28,8 @@ def marker(index):
 
 
 class FakeBox:
-    def __init__(self, l, b, r, t):
-        self.l, self.b, self.r, self.t = l, b, r, t
+    def __init__(self, left, b, r, t):
+        self.l, self.b, self.r, self.t = left, b, r, t
 
 
 class FakeProv:

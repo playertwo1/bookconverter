@@ -591,6 +591,7 @@ def _cli(*args):
         capture_output=True,
         text=True,
         env=_env(),
+        check=False,
     )
 
 

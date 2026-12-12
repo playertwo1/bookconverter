@@ -69,6 +69,7 @@ def _cli(*args):
         capture_output=True,
         text=True,
         env=_env(),
+        check=False,
     )
 
 
@@ -1609,6 +1610,7 @@ class TestDryRunPreview:
             capture_output=True,
             text=True,
             env=env,
+            check=False,
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert "assumes the stock prompt overhead" in _flat(proc)

@@ -85,12 +85,17 @@ class PdfEpubSettings:
         return cls(
             mode=mode if mode in MODES else MODE_CONVERT,
             parser=parser if parser in PARSERS else PARSER_DOCLING,
-            pages=pages.strip() if isinstance(pages, str) and PAGES_SPEC.match(pages) else "",
+            pages=(
+                pages.strip()
+                if isinstance(pages, str) and PAGES_SPEC.match(pages)
+                else ""
+            ),
             ocr=bool(data.get("ocr", False)),
             ocr_lang=lang.strip() if isinstance(lang, str) and _langs_ok(lang) else "",
             source_language=(
                 source_language.strip()
-                if isinstance(source_language, str) and LANG_SPEC.match(source_language.strip())
+                if isinstance(source_language, str)
+                and LANG_SPEC.match(source_language.strip())
                 else ""
             ),
         )
@@ -153,7 +158,9 @@ def page_numbers(spec):
     return numbers
 
 
-def validate_settings(settings, *, page_count=None, environ=None, datalab_confirmed=False):
+def validate_settings(
+    settings, *, page_count=None, environ=None, datalab_confirmed=False
+):
     """The reasons these settings cannot run, in Portuguese; empty when they can."""
     problems = []
     environ = os.environ if environ is None else environ
@@ -176,7 +183,9 @@ def validate_settings(settings, *, page_count=None, environ=None, datalab_confir
                 "apenas as paginas escolhidas, entao nao e usado no teste."
             )
     if settings.ocr and settings.parser == PARSER_DATALAB:
-        problems.append("As opcoes de OCR sao do Docling local; nao se aplicam ao Datalab.")
+        problems.append(
+            "As opcoes de OCR sao do Docling local; nao se aplicam ao Datalab."
+        )
     if settings.parser == PARSER_DATALAB and settings.mode != MODE_SAMPLE:
         if not (environ.get(DATALAB_KEY_VARIABLE) or "").strip():
             problems.append(
@@ -193,8 +202,10 @@ def validate_settings(settings, *, page_count=None, environ=None, datalab_confir
 
 def datalab_confirmation_text(pdf_path, settings, page_count=None):
     """What the confirmation dialog must say: destination, scope and cost."""
-    scope = f"paginas {settings.pages}" if settings.pages else (
-        f"todas as {page_count} paginas" if page_count else "todas as paginas"
+    scope = (
+        f"paginas {settings.pages}"
+        if settings.pages
+        else (f"todas as {page_count} paginas" if page_count else "todas as paginas")
     )
     return (
         f"O arquivo '{os.path.basename(pdf_path)}' ({scope}) sera ENVIADO ao servico "
@@ -222,9 +233,16 @@ def translate_confirmation_text(language, provider, model, remote=True):
 # ----------------------------------------------------------------------------
 # Commands (argv lists, never a shell string)
 # ----------------------------------------------------------------------------
-def build_pdf_epub_command(python_exe, pdf_path, settings, *, new_bundle=False,
-                           keep_edited_source=False, datalab_confirmed=False,
-                           output_dir=None):
+def build_pdf_epub_command(
+    python_exe,
+    pdf_path,
+    settings,
+    *,
+    new_bundle=False,
+    keep_edited_source=False,
+    datalab_confirmed=False,
+    output_dir=None,
+):
     """argv for the sample and the plain conversion (`pdf_convert`).
 
     `pdf_path` and every other value is one argv element: spaces and accents
@@ -316,7 +334,7 @@ def child_environment(base_env, settings, *, datalab_key_source=None):
 def parse_saved_line(line):
     text = (line or "").strip()
     if text.startswith(SAVED_PREFIX):
-        return text[len(SAVED_PREFIX):].strip() or None
+        return text[len(SAVED_PREFIX) :].strip() or None
     return None
 
 
@@ -324,10 +342,10 @@ def parse_sample_line(line):
     """`('source', path)`, `('summary', dict)` or None."""
     text = (line or "").strip()
     if text.startswith(SAMPLE_SOURCE_PREFIX):
-        return "source", text[len(SAMPLE_SOURCE_PREFIX):].strip()
+        return "source", text[len(SAMPLE_SOURCE_PREFIX) :].strip()
     if text.startswith(SAMPLE_SUMMARY_PREFIX):
         try:
-            return "summary", json.loads(text[len(SAMPLE_SUMMARY_PREFIX):])
+            return "summary", json.loads(text[len(SAMPLE_SUMMARY_PREFIX) :])
         except ValueError:
             return None
     return None
@@ -342,7 +360,9 @@ def converted_epub_path(pdf_path, pages=None):
     stem, _ = os.path.splitext(os.path.basename(pdf_path))
     if pages:
         stem = f"{stem}_pages-{''.join(str(pages).split())}"
-    return os.path.join(os.path.dirname(os.path.abspath(pdf_path)), f"{stem}_converted.epub")
+    return os.path.join(
+        os.path.dirname(os.path.abspath(pdf_path)), f"{stem}_converted.epub"
+    )
 
 
 def sample_bundle_path(pdf_path, pages):
@@ -456,7 +476,10 @@ def docling_models_present(environ=None, home=None):
         except OSError:
             continue
         if directory.endswith("hub") or os.sep + "hub" in directory:
-            if any(n.startswith(("models--docling-project", "models--ds4sd")) for n in names):
+            if any(
+                n.startswith(("models--docling-project", "models--ds4sd"))
+                for n in names
+            ):
                 return True
         elif names:
             return True
@@ -471,7 +494,9 @@ def pandoc_version_of(executable, runner=subprocess.run):
     except Exception:
         return None
     first = (result.stdout or "").splitlines()[:1]
-    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?", first[0] if first else "")
+    match = re.search(
+        r"(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?", first[0] if first else ""
+    )
     if not match:
         return None
     return tuple(int(part or 0) for part in match.groups())
@@ -518,7 +543,9 @@ def preflight_pdf_route(
     executable = pandoc_path or which("pandoc")
     if not executable:
         report.missing.append(
-            Missing("Pandoc", "instale a versao 3.1.12 ou mais nova (pandoc.org/installing)")
+            Missing(
+                "Pandoc", "instale a versao 3.1.12 ou mais nova (pandoc.org/installing)"
+            )
         )
     else:
         found = pandoc_version_of(executable, pandoc_runner)
@@ -575,7 +602,9 @@ def deliver_copy(source, folder, *, overwrite=False):
     if conflict and not overwrite:
         raise FileExistsError(destination)
     handle, partial = tempfile.mkstemp(
-        dir=os.path.dirname(destination), prefix=os.path.basename(destination) + ".", suffix=".part"
+        dir=os.path.dirname(destination),
+        prefix=os.path.basename(destination) + ".",
+        suffix=".part",
     )
     os.close(handle)
     try:

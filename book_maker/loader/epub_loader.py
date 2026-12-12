@@ -4103,7 +4103,11 @@ class EPUBBookLoader(BaseBookLoader):
                     stop = (
                         STATUS_PAUSED
                         if STATUS_PAUSED in stop_statuses
-                        else STATUS_INCOMPLETE if STATUS_INCOMPLETE in stop_statuses else None
+                        else (
+                            STATUS_INCOMPLETE
+                            if STATUS_INCOMPLETE in stop_statuses
+                            else None
+                        )
                     )
                     if stop:
                         builtins.print(status_line(stop), flush=True)

@@ -3619,7 +3619,9 @@ def main(argv=None, *, markdown_loader_class=None):
         effort = options.reasoning_effort or "medium"
         extras["extra_body"].setdefault("reasoning_effort", effort)
         e.translate_model.set_request_extras(**extras)
-    if hasattr(e.translate_model, "set_reasoning_effort") and getattr(options, "reasoning_effort", None):
+    if hasattr(e.translate_model, "set_reasoning_effort") and getattr(
+        options, "reasoning_effort", None
+    ):
         e.translate_model.set_reasoning_effort(options.reasoning_effort)
     if "extra_body" in extras:
         # Through redact(): a body field is not where a credential belongs,
@@ -3755,7 +3757,9 @@ def main(argv=None, *, markdown_loader_class=None):
         if api_format == "codex" and options.reasoning_effort:
             if hasattr(e.translate_model, "set_reasoning_effort"):
                 e.translate_model.set_reasoning_effort(options.reasoning_effort)
-            elif hasattr(getattr(e.translate_model, "server", None), "reasoning_effort"):
+            elif hasattr(
+                getattr(e.translate_model, "server", None), "reasoning_effort"
+            ):
                 e.translate_model.server.reasoning_effort = options.reasoning_effort
         # Settled before the first paid request: the codex sidecar is up and
         # signed in.

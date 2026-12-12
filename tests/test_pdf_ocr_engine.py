@@ -143,6 +143,7 @@ def test_help_renders_the_flag():
         cwd=ROOT,
         capture_output=True,
         text=True,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     assert "--ocr-engine {auto,rapidocr,easyocr,ocrmac,tesseract}" in proc.stdout

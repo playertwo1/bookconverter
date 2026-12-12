@@ -118,6 +118,7 @@ def _findings(command, path):
         [*command, "--quiet", "--json", "-", str(path)],
         capture_output=True,
         text=True,
+        check=False,
     )
     try:
         report = json.loads(result.stdout)

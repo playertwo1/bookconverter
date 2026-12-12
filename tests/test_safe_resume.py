@@ -258,7 +258,9 @@ def make_runner(bundle, provider):
     """
 
     def runner(argv, markdown_loader_class=None):
-        provider.keys_seen.append(argv[argv.index("--key") + 1] if "--key" in argv else None)
+        provider.keys_seen.append(
+            argv[argv.index("--key") + 1] if "--key" in argv else None
+        )
         state = bundle.work_file(TRANSLATE_STATE)
         saved = (
             json.loads(state.read_text(encoding="utf-8"))
@@ -266,7 +268,10 @@ def make_runner(bundle, provider):
             else []
         )
         for index in range(len(saved), len(BLOCKS)):
-            if provider.fail_after is not None and len(provider.calls) >= provider.fail_after:
+            if (
+                provider.fail_after is not None
+                and len(provider.calls) >= provider.fail_after
+            ):
                 raise SystemExit(1)
             provider.calls.append(index)
             saved.append(f"{provider.name}:{BLOCKS[index]}")
@@ -430,7 +435,14 @@ def test_changed_language_refuses_the_saved_blocks_even_with_a_new_provider(bund
     with pytest.raises(PipelineError):
         run(bundle, OPTIONS_A, a, KEY_A)
 
-    other_language = ["--api_format", "faketest", "--language", "ja", "--model", "model-b"]
+    other_language = [
+        "--api_format",
+        "faketest",
+        "--language",
+        "ja",
+        "--model",
+        "model-b",
+    ]
     b = Provider("B", KEY_B)
     with pytest.raises(PipelineError) as refused:
         run(bundle, other_language, b, KEY_B)

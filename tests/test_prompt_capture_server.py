@@ -355,6 +355,7 @@ def _run(endpoint, tmp_path, *args, expect_ok=True, language=CLI_LANGUAGE):
         text=True,
         env=_env(),
         timeout=300,
+        check=False,
     )
     if expect_ok:
         assert proc.returncode == 0, proc.stdout + proc.stderr

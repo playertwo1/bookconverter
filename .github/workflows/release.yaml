@@ -1,7 +1,7 @@
 name: Release PyPI
 
 permissions:
-  contents: write
+  contents: read
 
 on:
   push:
@@ -12,6 +12,10 @@ jobs:
   release-pypi:
     name: Build and Release PyPI
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
 
     steps:
       - uses: actions/checkout@v6
@@ -30,6 +34,29 @@ jobs:
         run: |
           pip install build
           python -m build
+
+      - name: Generate SHA-256 checksums
+        run: |
+          sha256sum dist/* > SHA256SUMS.txt
+          {
+            echo "### Release SHA-256 Checksums"
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SHA-256 checksums
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-sha256sums
+          path: SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.whl
+            dist/*.tar.gz
 
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:

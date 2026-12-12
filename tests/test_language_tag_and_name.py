@@ -348,6 +348,7 @@ def _translate(tmp_path, language):
         text=True,
         env=env,
         timeout=300,
+        check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     out = tmp_path / "tiny_bilingual.epub"
@@ -441,6 +442,7 @@ def _cli(*args):
         text=True,
         env=env,
         timeout=120,
+        check=False,
     )
 
 

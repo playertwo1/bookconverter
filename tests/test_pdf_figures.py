@@ -289,8 +289,8 @@ def figure_document(pictures):
         document.add_page(page_no=number, size=d.Size(width=612.0, height=792.0))
 
     def prov(page, box, text=""):
-        l, b, r, t = box
-        bbox = d.BoundingBox(l=l, t=t, r=r, b=b, coord_origin="BOTTOMLEFT")
+        left, b, r, t = box
+        bbox = d.BoundingBox(l=left, t=t, r=r, b=b, coord_origin="BOTTOMLEFT")
         return d.ProvenanceItem(page_no=page, bbox=bbox, charspan=(0, len(text)))
 
     for page in (1, 2):

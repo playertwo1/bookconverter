@@ -640,9 +640,9 @@ def _already_translated(bundle, manifest, stages, fingerprint, same_content=Fals
     """
     if (stages.get(STAGE) or {}).get("status") != "completed":
         return False
-    if (
-        manifest.get("translation") or {}
-    ).get("fingerprint") != fingerprint and not same_content:
+    if (manifest.get("translation") or {}).get(
+        "fingerprint"
+    ) != fingerprint and not same_content:
         return False
     if not bundle.bilingual_markdown.is_file():
         return False
