@@ -142,7 +142,7 @@ def test_supported_structures_survive_into_markdown_and_epub(
         assert "#chapter-one" in nav and "#notes" in nav
         documents = [n for n in names if n.endswith(".xhtml")]
         body = "".join(archive.read(name).decode("utf-8") for name in documents)
-        assert body.count('<div class="bbm-translation"') == 6
+        assert len(re.findall(r'<div class="bbm-translation(?:\s[^"]*)?"', body)) == 6
         assert body.count("<img") == 1
         assert body.count("<table>") == 1
         assert "never translated" in body

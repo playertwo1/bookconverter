@@ -26,6 +26,7 @@ from .preflight import (
     pandoc_version,
     run_tool,
 )
+from .translate import normalize_language_tag
 
 STAGE = "export"
 CONVERT_STAGE = "convert"
@@ -52,9 +53,24 @@ FETCH_FAILURES = (
     "Failed to load",
     "File not found",
 )
+# Pandoc logs `[WARNING] Could not load translations for und` when `--metadata
+# lang=und` (or another tag without a Pandoc localization table) is passed;
+# that is not a missing resource/image.
+IGNORED_PANDOC_WARNINGS = ("Could not load translations for",)
 
 
-def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
+def _fetch_warnings(stderr):
+    return [
+        line
+        for line in (stderr or "").splitlines()
+        if any(phrase in line for phrase in FETCH_FAILURES)
+        and not any(ignored in line for ignored in IGNORED_PANDOC_WARNINGS)
+    ]
+
+
+def export_epub(
+    bundle, *, pandoc=None, title=None, language=None, source_language=None, author=None
+):
     """Build `book_bilingual.epub` from `book_bilingual.md`. Returns its path."""
     executable = find_pandoc(pandoc)
     source = bundle.bilingual_markdown
@@ -72,9 +88,11 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
 
     manifest = bundle.read_manifest()
     title = title or _title_from(manifest, bundle)
-    language = language or _language_from(manifest)
+    target_language = normalize_language_tag(language or _language_from(manifest))
+    resolved_source = _resolve_source_language(source_language, manifest)
+    root_language = resolved_source or UNKNOWN_LANGUAGE
     author = author or (manifest.get("source") or {}).get("author")
-    if not language:
+    if not target_language:
         raise PipelineError(
             "the target language tag is unknown; pass --language",
             stage=STAGE,
@@ -105,17 +123,14 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
         css=css,
         split_level=split_level,
         title=title,
-        language=language,
+        language=root_language,
+        target_language=target_language,
         author=author,
         target=target,
     )
 
     result = run_tool(argv)
-    warnings = [
-        line
-        for line in (result.stderr or "").splitlines()
-        if any(phrase in line for phrase in FETCH_FAILURES)
-    ]
+    warnings = _fetch_warnings(result.stderr)
     if warnings:
         target.unlink(missing_ok=True)
         raise PipelineError(
@@ -129,7 +144,13 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
         validate_epub(
             target, expected_images=report.images, expected_outline=report.outline
         )
-        relabel_navigation(target, labelled, stage=STAGE)
+        relabel_navigation(
+            target,
+            labelled,
+            stage=STAGE,
+            target_language=target_language,
+            source_language=resolved_source,
+        )
         validate_epub(
             labelled,
             expected_images=report.images,
@@ -154,7 +175,8 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
                 "sha256": sha256_file(bundle.epub),
                 "split_level": split_level,
                 "title": title,
-                "language": language,
+                "language": target_language,
+                "source_language": resolved_source,
                 "author": author,
                 "pandoc": pandoc_version(executable),
             }
@@ -166,7 +188,17 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
 
 
 def _pandoc_argv(
-    executable, pandoc_input, bundle, *, css, split_level, title, language, author, target
+    executable,
+    pandoc_input,
+    bundle,
+    *,
+    css,
+    split_level,
+    title,
+    language,
+    author,
+    target,
+    target_language=None,
 ):
     """The Pandoc command line, one spelling for the bilingual and plain books."""
     argv = [
@@ -196,6 +228,8 @@ def _pandoc_argv(
         "-o",
         str(target),
     ]
+    if target_language:
+        argv += ["--metadata", f"bbm_target_lang={target_language}"]
     if author:
         argv += ["--metadata", f"author={author}"]
     return argv
@@ -219,7 +253,8 @@ def export_converted_epub(
     source = bundle.source
     if not source.is_file():
         raise PipelineError(
-            f"no source Markdown at {source}; extract the PDF first", stage=CONVERT_STAGE
+            f"no source Markdown at {source}; extract the PDF first",
+            stage=CONVERT_STAGE,
         )
     text = source.read_text(encoding="utf-8")
     if not text.strip():
@@ -257,11 +292,7 @@ def export_converted_epub(
     )
     try:
         result = run_tool(argv)
-        warnings = [
-            line
-            for line in (result.stderr or "").splitlines()
-            if any(phrase in line for phrase in FETCH_FAILURES)
-        ]
+        warnings = _fetch_warnings(result.stderr)
         if warnings:
             raise PipelineError(
                 "pandoc could not read a resource:\n" + "\n".join(warnings),
@@ -495,3 +526,26 @@ def _title_from(manifest, bundle):
 def _language_from(manifest):
     translation = manifest.get("translation") or {}
     return translation.get("language_tag") or None
+
+
+def _source_language_from(manifest):
+    translation = manifest.get("translation") or {}
+    recorded = translation.get("source_lang")
+    if recorded:
+        return recorded
+    for pair in translation.get("options") or ():
+        if (
+            isinstance(pair, (list, tuple))
+            and len(pair) == 2
+            and pair[0] == "source_lang"
+        ):
+            return pair[1]
+    return None
+
+
+def _resolve_source_language(override, manifest):
+    raw = override if override is not None else _source_language_from(manifest)
+    tag = normalize_language_tag(raw)
+    if tag and tag.lower() == UNKNOWN_LANGUAGE:
+        return None
+    return tag

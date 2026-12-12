@@ -35,6 +35,49 @@ div.bbm-translation > p:first-child {
   margin-top: 0;
 }
 
+/* Translated headings keep visual hierarchy beneath their source heading and
+   stay attached to both the heading above and the section start below across
+   page breaks. */
+div.bbm-heading-translation {
+  font-weight: 600;
+  line-height: 1.3;
+  margin: -0.3em 0 0.8em 0;
+  padding-left: 0.6em;
+  border-left: 2px solid rgba(128, 128, 128, 0.4);
+  page-break-before: avoid;
+  break-before: avoid;
+  page-break-after: avoid;
+  break-after: avoid;
+}
+
+div.bbm-heading-translation > p {
+  margin: 0;
+}
+
+div.bbm-heading-h1 {
+  font-size: 1.45em;
+}
+
+div.bbm-heading-h2 {
+  font-size: 1.25em;
+}
+
+div.bbm-heading-h3 {
+  font-size: 1.12em;
+}
+
+div.bbm-heading-h4 {
+  font-size: 1.05em;
+}
+
+div.bbm-heading-h5 {
+  font-size: 0.98em;
+}
+
+div.bbm-heading-h6 {
+  font-size: 0.92em;
+}
+
 img {
   max-width: 100%;
   height: auto;
@@ -67,14 +110,32 @@ pre {
 }
 
 table {
+  display: block;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-collapse: collapse;
+  table-layout: auto;
   margin: 1em 0;
   max-width: 100%;
+  font-size: 0.9em;
 }
 
 th, td {
   border: 1px solid rgba(128, 128, 128, 0.5);
   padding: 0.3em 0.5em;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  vertical-align: top;
+}
+
+@media (max-width: 600px) {
+  table {
+    font-size: 0.8em;
+  }
+
+  th, td {
+    padding: 0.2em 0.35em;
+  }
 }
 
 blockquote {
