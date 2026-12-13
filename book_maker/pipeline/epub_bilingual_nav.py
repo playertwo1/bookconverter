@@ -42,12 +42,17 @@ from .epub_nav import (
     labelled,
     translation_text,
 )
+from .translate import normalize_language_tag
 
+DC_NS = "http://purl.org/dc/elements/1.1/"
+XML_NS = "http://www.w3.org/XML/1998/namespace"
 NCX_NS = "http://www.daisy.org/z3986/2005/ncx/"
 NCX_MEDIA_TYPE = "application/x-dtbncx+xml"
 
 
-def relabel_navigation(source, target, *, stage):
+def relabel_navigation(
+    source, target, *, stage, target_language=None, source_language=None
+):
     """Write `source` to `target` with bilingual contents. Returns the count.
 
     The count is the number of contents entries that gained a translation.
@@ -56,17 +61,29 @@ def relabel_navigation(source, target, *, stage):
         package = _package_path(archive, stage)
         nav_path = _nav_path(archive, package, stage)
         chapters = _Chapters(archive)
-        nav, relabelled = _relabel_nav(archive.read(nav_path), nav_path, chapters)
+        nav, relabelled = _relabel_nav(
+            archive.read(nav_path),
+            nav_path,
+            chapters,
+            target_language=target_language,
+        )
         replaced = {nav_path: nav}
         ncx_path = _ncx_path(archive, package)
         if ncx_path is not None:
             replaced[ncx_path] = _relabel_ncx(
                 archive.read(ncx_path), ncx_path, chapters
             )
-        if b"<math" in nav:
-            opf = _declare_mathml(archive.read(package), package, nav_path)
-            if opf is not None:
-                replaced[package] = opf
+        opf_data = archive.read(package)
+        updated_opf = _update_opf(
+            opf_data,
+            package,
+            nav_path,
+            has_mathml=b"<math" in nav,
+            target_language=target_language,
+            source_language=source_language,
+        )
+        if updated_opf is not None:
+            replaced[package] = updated_opf
         with zipfile.ZipFile(target, "w") as written:
             # `mimetype` stays first and stored: the infolist keeps Pandoc's
             # order and each entry's own compression.
@@ -98,7 +115,12 @@ class _Chapters:
         return heading_translation(self.parsed[member], fragment)
 
 
-def _relabel_nav(data, nav_path, chapters):
+def _division_language(division, fallback=None):
+    raw = division.get("lang") or division.get(f"{{{XML_NS}}}lang") or fallback
+    return normalize_language_tag(raw)
+
+
+def _relabel_nav(data, nav_path, chapters, *, target_language=None):
     root = etree.fromstring(data)
     base = posixpath.dirname(nav_path)
     count = 0
@@ -111,7 +133,8 @@ def _relabel_nav(data, nav_path, chapters):
                 _text(anchor), translation_text(division)
             ):
                 continue
-            _append(anchor, NAV_SEPARATOR, _inline(division))
+            lang = _division_language(division, fallback=target_language)
+            _append(anchor, NAV_SEPARATOR, _inline(division, lang=lang))
             count += 1
         break
     return _serialize(root), count
@@ -134,11 +157,13 @@ def _relabel_ncx(data, ncx_path, chapters):
     return _serialize(root)
 
 
-def _inline(division):
-    """The div's content as inline nodes: `[text, element, ...]`.
+def _inline(division, *, lang=None):
+    """The div's content as inline nodes: `[text, element, ...]` or `[span]`.
 
     One run per block (`label_runs`), space-joined, so a quotation or a list
-    in the translation keeps its words and its MathML but not its box.
+    in the translation keeps its words and its MathML but not its box. When a
+    valid BCP 47 `lang` is known, the inline content stays wrapped in a `<span>`
+    carrying `lang` and `xml:lang`.
     """
     holder = etree.Element(f"{{{XHTML_NS}}}span")
     for position, run in enumerate(label_runs(division)):
@@ -162,6 +187,11 @@ def _inline(division):
         holder[-1].tail = (holder[-1].tail or "").rstrip()
     else:
         holder.text = holder.text.rstrip()
+    valid_lang = normalize_language_tag(lang)
+    if valid_lang:
+        holder.set("lang", valid_lang)
+        holder.set(f"{{{XML_NS}}}lang", valid_lang)
+        return [holder]
     return [holder.text or ""] + list(holder)
 
 
@@ -200,9 +230,20 @@ def _ncx_path(archive, package):
     return None
 
 
-def _declare_mathml(data, package, nav_path):
-    """The package with `mathml` on the nav item, or None if it has it."""
+def _update_opf(
+    data, package, nav_path, *, has_mathml, target_language=None, source_language=None
+):
+    """Apply OPF updates (nav `mathml` property and `<dc:language>` ordering)."""
     root = etree.fromstring(data)
+    changed = False
+    if has_mathml and _add_mathml_property(root, package, nav_path):
+        changed = True
+    if _rewrite_opf_languages(root, target_language, source_language):
+        changed = True
+    return _serialize(root) if changed else None
+
+
+def _add_mathml_property(root, package, nav_path):
     base = posixpath.dirname(package)
     for item in root.iter(f"{{{OPF_NS}}}item"):
         href = item.get("href") or ""
@@ -210,8 +251,48 @@ def _declare_mathml(data, package, nav_path):
             continue
         properties = (item.get("properties") or "").split()
         if "mathml" in properties:
-            return None
+            return False
         item.set("properties", " ".join(properties + ["mathml"]))
+        return True
+    return False
+
+
+def _rewrite_opf_languages(root, target_language, source_language):
+    """List target `<dc:language>` first and distinct source language second."""
+    target = normalize_language_tag(target_language)
+    if not target:
+        return False
+    desired = [target]
+    source = normalize_language_tag(source_language)
+    if source and source.lower() != "und" and source.lower() != target.lower():
+        desired.append(source)
+    metadata = root.find(f"{{{OPF_NS}}}metadata")
+    if metadata is None:
+        return False
+    existing = metadata.findall(f"{{{DC_NS}}}language")
+    current = [(element.text or "").strip() for element in existing]
+    if current == desired:
+        return False
+    if existing:
+        insert_at = list(metadata).index(existing[0])
+        tail = existing[0].tail or "\n    "
+    else:
+        insert_at = len(metadata)
+        tail = "\n    "
+    for element in existing:
+        metadata.remove(element)
+    for offset, tag in enumerate(desired):
+        node = etree.Element(f"{{{DC_NS}}}language")
+        node.text = tag
+        node.tail = tail
+        metadata.insert(insert_at + offset, node)
+    return True
+
+
+def _declare_mathml(data, package, nav_path):
+    """The package with `mathml` on the nav item, or None if it has it."""
+    root = etree.fromstring(data)
+    if _add_mathml_property(root, package, nav_path):
         return _serialize(root)
     return None
 

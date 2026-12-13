@@ -101,6 +101,13 @@ def build_parser():
     export.add_argument("bundle", help=messages.HELP_BUNDLE)
     export.add_argument("--title", default=None, help=messages.HELP_TITLE)
     export.add_argument("--language", default=None, help=messages.HELP_LANGUAGE)
+    export.add_argument(
+        "--source-lang",
+        "--source_lang",
+        dest="source_lang",
+        default=None,
+        help=messages.HELP_SOURCE_LANGUAGE,
+    )
     # Not given: the figures stay as drawn. Given: they are drawn again at
     # that policy first, when it differs from the one they were drawn at.
     _add_figure_policy(export, default=None)
@@ -111,6 +118,13 @@ def build_parser():
     _add_pdf_options(run)
     run.add_argument("--title", default=None, help=messages.HELP_TITLE)
     run.add_argument("--language", default=None, help=messages.HELP_LANGUAGE)
+    run.add_argument(
+        "--source-lang",
+        "--source_lang",
+        dest="source_lang",
+        default=None,
+        help=messages.HELP_SOURCE_LANGUAGE,
+    )
     return parser
 
 
@@ -317,6 +331,7 @@ def main(argv=None):
                 pandoc=pandoc,
                 title=options.title,
                 language=options.language,
+                source_language=options.source_lang,
             )
             print(messages.STAGE_COMPLETE.format(stage="export"))
         elif command == "run":
@@ -348,6 +363,7 @@ def main(argv=None):
                 pandoc=pandoc,
                 title=options.title,
                 language=options.language,
+                source_language=options.source_lang,
             )
             print(messages.STAGE_COMPLETE.format(stage="export"))
     except PipelineError as err:
