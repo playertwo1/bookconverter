@@ -672,9 +672,11 @@ def test_the_rewrite_touches_only_the_contents_and_declares_mathml(
 
     as_pandoc_wrote_it = tmp_path / "pandoc.epub"
 
-    def keep_a_copy(source, target, *, stage):
+    def keep_a_copy(source, target, *, stage, **kwargs):
         shutil.copyfile(source, as_pandoc_wrote_it)
-        return epub_bilingual_nav.relabel_navigation(source, target, stage=stage)
+        return epub_bilingual_nav.relabel_navigation(
+            source, target, stage=stage, **kwargs
+        )
 
     monkeypatch.setattr(epub_export, "relabel_navigation", keep_a_copy)
     bundle = exported(tmp_path, pandoc, BILINGUAL)
@@ -706,8 +708,20 @@ def test_a_contents_entry_missing_its_translation_is_refused(tmp_path, pandoc):
     )
     name, xml = nav_document(bundle.epub)
     for broken, why in [
-        (xml.replace(" / 静电学", "", 1), "Electrostatics"),
-        (xml.replace(" / 静电学", " / 第一行 第二行", 1), "Electrostatics"),
+        (
+            xml.replace(
+                ' / <span lang="zh-hans" xml:lang="zh-hans">静电学</span>', "", 1
+            ),
+            "Electrostatics",
+        ),
+        (
+            xml.replace(
+                ' / <span lang="zh-hans" xml:lang="zh-hans">静电学</span>',
+                " / 第一行 第二行",
+                1,
+            ),
+            "Electrostatics",
+        ),
         (xml.replace("Carried Heading", "Carried Heading / 携带", 1), "Carried"),
     ]:
         copy = tmp_path / "broken.epub"

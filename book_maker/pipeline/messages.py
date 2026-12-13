@@ -502,4 +502,7 @@ HELP_OUTPUT = "Output bundle directory."
 HELP_PANDOC = "Pandoc executable; defaults to PATH lookup."
 HELP_TITLE = "Book title; otherwise use source metadata or the filename."
 HELP_LANGUAGE = "Target language tag for EPUB metadata."
+HELP_SOURCE_LANGUAGE = (
+    "Source language tag for EPUB content documents (defaults to manifest or und)."
+)
 HELP_TRAILING = "BBM translation options after --."

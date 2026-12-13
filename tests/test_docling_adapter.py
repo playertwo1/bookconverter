@@ -15,6 +15,7 @@ is the install most of this tool's users have.
 """
 
 import json
+import re
 import sys
 import types
 import zipfile
@@ -623,7 +624,7 @@ def test_the_bundle_it_produces_translates_and_exports_like_any_other(
             archive.read(n).decode("utf-8") for n in names if n.endswith(".xhtml")
         )
         assert body.count("<img") == 1
-        assert body.count('<div class="bbm-translation"') == 5
+        assert len(re.findall(r'<div class="bbm-translation(?:\s[^"]*)?"', body)) == 5
         assert len([n for n in names if n.startswith("EPUB/media/")]) == 1
         nav = archive.read("EPUB/nav.xhtml").decode("utf-8")
         assert nav.count('<a href="text/ch') == 2
