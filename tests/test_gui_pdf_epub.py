@@ -619,3 +619,130 @@ def test_sample_runs_through_the_local_command_only(pdfs, monkeypatch):
     assert (
         job.parse_saved_line("Converted book saved: C:/a b/é.epub") == "C:/a b/é.epub"
     )
+
+
+# ------------------------------------------- captura de EPUB bilingue e paginas
+def test_parse_saved_line_accepts_to_epub_copy_message():
+    from book_maker.pipeline.messages import TO_EPUB_COPY
+
+    target = "C:/Meus Livros/Física Básica_pages-1-5_bilingual.epub"
+    line = TO_EPUB_COPY.format(path=target)
+    assert job.parse_saved_line(line) == target
+    assert job.parse_saved_line(f"  {line}  ") == target
+    assert job.parse_saved_line(job.BILINGUAL_EPUB_SAVED_PREFIX + "   ") is None
+
+
+def test_bilingual_epub_path_matches_to_epub_selection_stem(pdfs):
+    from book_maker.pipeline.to_epub import epub_path
+
+    a, _ = pdfs
+    assert Path(job.bilingual_epub_path(str(a))) == epub_path(a)
+    assert Path(job.bilingual_epub_path(str(a), "1-5")) == epub_path(a, "1-5")
+    assert Path(job.bilingual_epub_path(str(a), "1 - 5")) == epub_path(a, "1 - 5")
+
+
+def test_run_process_prefers_final_bilingual_epub_over_earlier_markdown(
+    pdfs, monkeypatch
+):
+    from book_maker.pipeline.messages import TO_EPUB_COPY
+
+    a, _ = pdfs
+    md_path = a.parent / "Livro A_book" / "book_bilingual.md"
+    epub_path = a.with_name("Livro A_bilingual.epub")
+
+    class FakeProc:
+        def __init__(self, lines):
+            self.stdout = iter(lines)
+            self.returncode = 0
+
+        def wait(self):
+            return 0
+
+    lines = [
+        f"Bilingual book saved: {md_path}\n",
+        TO_EPUB_COPY.format(path=epub_path) + "\n",
+    ]
+    monkeypatch.setattr(
+        gui.subprocess, "Popen", lambda *args, **kwargs: FakeProc(lines)
+    )
+
+    app = SimpleNamespace(
+        running_proc=None,
+        pause_requested=False,
+        last_stop_status=None,
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_percent = lambda *args: None
+
+    ok, saved = gui.TranslatorApp._run_process(app, ["py", "make_book.py"], str(a))
+    assert ok is True
+    assert saved == str(epub_path)
+
+
+def test_run_queue_rejects_markdown_capture_when_epub_is_missing(tmp_path, pdfs):
+    a, _ = pdfs
+    bundle = a.parent / "Livro A_book"
+    bundle.mkdir()
+    md = bundle / "book_bilingual.md"
+    md.write_text("# Livro\n\nTraducao\n", encoding="utf-8")
+
+    delivered = []
+    translate = job.PdfEpubSettings(mode=job.MODE_TRANSLATE, pages="1-5")
+    app = _app(tmp_path, a, translate, (True, str(md)))
+    app._deliver_if_asked = lambda book: delivered.append(book)
+
+    gui.TranslatorApp._run_queue(app)
+
+    assert app.book_queue[0]["status"] == gui.STATUS_ERRO
+    assert delivered == []
+    assert "book_completed" not in [e[0] for e in app.log_queue.queue]
+
+
+def test_run_queue_resolves_paged_bilingual_epub_when_saved_book_is_missing(
+    tmp_path, pdfs
+):
+    a, _ = pdfs
+    full_epub = a.with_name("Livro A_bilingual.epub")
+    full_epub.write_bytes(b"FULL")
+    paged_epub = a.with_name("Livro A_pages-1-5_bilingual.epub")
+    paged_epub.write_bytes(b"PAGED")
+
+    delivered = []
+    translate = job.PdfEpubSettings(mode=job.MODE_TRANSLATE, pages="1 - 5")
+    app = _app(tmp_path, a, translate, (True, None))
+    app._deliver_if_asked = lambda book: delivered.append(book)
+
+    gui.TranslatorApp._run_queue(app)
+
+    assert app.book_queue[0]["status"] == gui.STATUS_CONCLUIDO
+    assert delivered == [str(paged_epub)]
+    assert ("book_completed", str(a), str(paged_epub)) in list(app.log_queue.queue)
+
+
+def test_find_translated_book_locates_paged_epubs_and_skips_temp(tmp_path):
+    pdf = tmp_path / "Livro A.pdf"
+    pdf.write_bytes(b"%PDF")
+
+    temp_paged = tmp_path / "Livro A_pages-1-5_bilingual_temp.epub"
+    temp_paged.write_bytes(b"TEMP")
+    assert gui.find_translated_book(str(pdf)) is None
+
+    paged_epub = tmp_path / "Livro A_pages-1-5_bilingual.epub"
+    paged_epub.write_bytes(b"PAGED")
+
+    # Directory scan finds paged bilingual EPUB even when pages is omitted
+    assert gui.find_translated_book(str(pdf)) == str(paged_epub)
+
+    # When both full-book and paged EPUB exist, passing pages selects the paged one
+    full_epub = tmp_path / "Livro A_bilingual.epub"
+    full_epub.write_bytes(b"FULL")
+    assert gui.find_translated_book(str(pdf), pages="1 - 5") == str(paged_epub)
+    assert gui.find_translated_book(str(pdf)) == str(full_epub)
+
+    # Also resolves paged converted EPUB when pages is passed
+    paged_epub.unlink()
+    full_epub.unlink()
+    paged_converted = tmp_path / "Livro A_pages-2-3_converted.epub"
+    paged_converted.write_bytes(b"CONV")
+    assert gui.find_translated_book(str(pdf), pages="2-3") == str(paged_converted)

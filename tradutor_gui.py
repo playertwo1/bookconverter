@@ -485,7 +485,16 @@ def run_pdf_preflight(python_exe, parser, runner=subprocess.run):
         )
 
 
-def find_translated_book(book_path, captured_path=None):
+def _is_valid_epub(path):
+    return bool(
+        path
+        and str(path).lower().endswith(".epub")
+        and os.path.isfile(path)
+        and os.path.getsize(path) > 0
+    )
+
+
+def find_translated_book(book_path, captured_path=None, pages=None):
     """Localiza o livro traduzido gerado no disco.
 
     Retorna o caminho absoluto do arquivo traduzido se ele existir e
@@ -500,18 +509,29 @@ def find_translated_book(book_path, captured_path=None):
 
     book_dir = os.path.dirname(os.path.abspath(book_path))
     stem, ext = os.path.splitext(os.path.basename(book_path))
+    compact_pages = "".join(str(pages).split()) if pages else ""
 
-    candidates = [
-        os.path.join(book_dir, f"{stem}_bilingual{ext}"),
-        os.path.join(book_dir, f"{stem}_bilingual.epub"),
-        os.path.join(book_dir, f"{stem}_bilingual.txt"),
-        os.path.join(book_dir, f"{stem}_bilingual.md"),
-        os.path.join(book_dir, f"{stem}_bilingual.srt"),
-        os.path.join(book_dir, f"{stem}_bilingual_top-bottom.pdf"),
-        os.path.join(book_dir, f"{stem}_bilingual_left-right.pdf"),
-        os.path.join(book_dir, f"{stem}_fix{ext}"),
-        os.path.join(book_dir, f"{stem}_fix.epub"),
-    ]
+    candidates = []
+    if compact_pages:
+        candidates.extend(
+            [
+                os.path.join(book_dir, f"{stem}_pages-{compact_pages}_bilingual.epub"),
+                os.path.join(book_dir, f"{stem}_pages-{compact_pages}_converted.epub"),
+            ]
+        )
+    candidates.extend(
+        [
+            os.path.join(book_dir, f"{stem}_bilingual{ext}"),
+            os.path.join(book_dir, f"{stem}_bilingual.epub"),
+            os.path.join(book_dir, f"{stem}_bilingual.txt"),
+            os.path.join(book_dir, f"{stem}_bilingual.md"),
+            os.path.join(book_dir, f"{stem}_bilingual.srt"),
+            os.path.join(book_dir, f"{stem}_bilingual_top-bottom.pdf"),
+            os.path.join(book_dir, f"{stem}_bilingual_left-right.pdf"),
+            os.path.join(book_dir, f"{stem}_fix{ext}"),
+            os.path.join(book_dir, f"{stem}_fix.epub"),
+        ]
+    )
 
     for cand in candidates:
         if os.path.isfile(cand) and os.path.getsize(cand) > 0:
@@ -519,8 +539,13 @@ def find_translated_book(book_path, captured_path=None):
 
     if os.path.isdir(book_dir):
         matched = []
+        paged_prefix = f"{stem}_pages-"
         for fname in os.listdir(book_dir):
-            if fname.startswith(f"{stem}_bilingual") and "_temp" not in fname:
+            is_bilingual = fname.startswith(f"{stem}_bilingual") or (
+                fname.startswith(paged_prefix)
+                and "_bilingual" in fname[len(paged_prefix) :]
+            )
+            if is_bilingual and "_temp" not in fname:
                 full = os.path.join(book_dir, fname)
                 if os.path.isfile(full) and os.path.getsize(full) > 0:
                     matched.append(full)
@@ -1807,13 +1832,31 @@ class TranslatorApp(tk.Tk):
             elif ok and pdf_settings is not None:
                 # PDF -> EPUB: o PDF, o bundle e o source.md nunca sao apagados e
                 # nada sobe sozinho para a nuvem. A entrega em pasta e opcional.
-                target_item["status"] = STATUS_CONCLUIDO
-                trans_book = (
-                    saved_book
-                    if saved_book and os.path.isfile(saved_book)
-                    else (find_translated_book(book_path, saved_book))
-                )
+                trans_book = None
+                if saved_book:
+                    clean_saved = saved_book.strip().strip("'\"")
+                    if not os.path.isabs(clean_saved):
+                        clean_saved = os.path.join(
+                            os.path.dirname(book_path), clean_saved
+                        )
+                    if _is_valid_epub(clean_saved):
+                        trans_book = os.path.abspath(clean_saved)
+                if not trans_book:
+                    expected_epub = (
+                        pej.converted_epub_path(book_path, pdf_settings.pages)
+                        if pdf_settings.mode == pej.MODE_CONVERT
+                        else pej.bilingual_epub_path(book_path, pdf_settings.pages)
+                    )
+                    if _is_valid_epub(expected_epub):
+                        trans_book = os.path.abspath(expected_epub)
+                    else:
+                        candidate = find_translated_book(
+                            book_path, pages=pdf_settings.pages
+                        )
+                        if _is_valid_epub(candidate):
+                            trans_book = candidate
                 if trans_book:
+                    target_item["status"] = STATUS_CONCLUIDO
                     self._deliver_if_asked(trans_book)
                     self.log_queue.put(("book_completed", book_path, trans_book))
                 else:
