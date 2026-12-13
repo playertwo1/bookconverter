@@ -1,0 +1,222 @@
+"""Testes de layout e interacao da GUI com Tk (pulados sem servidor grafico).
+
+Valida o layout split-pane com grade compacta de opcoes, barras de ferramentas
+em duas linhas, console somente leitura com Copiar/Limpar e atalhos das listas.
+"""
+
+import sys
+import tkinter as tk
+from pathlib import Path
+from tkinter import ttk
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from test_gui_queue import gui  # noqa: E402
+
+
+@pytest.fixture
+def gui_app(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "load_saved_queue", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_completed", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_key", lambda *a, **kw: "")
+    monkeypatch.setattr(gui, "load_saved_dir", lambda *a, **kw: str(tmp_path))
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
+    try:
+        app = gui.TranslatorApp()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+    try:
+        app.geometry("700x580")
+        app.update()
+        yield app
+    finally:
+        if app.winfo_exists():
+            app.destroy()
+
+
+def _assert_two_row_toolbar_fits(app, toolbar, window_width=700):
+    buttons = [w for w in toolbar.winfo_children() if isinstance(w, ttk.Button)]
+    assert len(buttons) == 6
+    rows = set()
+    tb_width = toolbar.winfo_width()
+    win_right = app.winfo_rootx() + window_width
+    for btn in buttons:
+        info = btn.grid_info()
+        assert info, f"Button {btn.cget('text')!r} is not managed by grid"
+        rows.add(int(info["row"]))
+        assert btn.winfo_width() > 0
+        assert btn.winfo_x() + btn.winfo_width() <= tb_width + 2
+        assert btn.winfo_rootx() + btn.winfo_width() <= win_right + 2
+    assert rows == {0, 1}
+
+
+def test_toolbars_use_two_row_grid_and_fit_at_700x580_and_150_dpi(gui_app):
+    base_scaling = float(gui_app.tk.call("tk", "scaling"))
+    for scale_factor in (1.0, 1.5):
+        gui_app.tk.call("tk", "scaling", base_scaling * scale_factor)
+        gui_app.geometry("700x580")
+        gui_app.notebook.select(gui_app.tab_queue)
+        gui_app.update()
+        _assert_two_row_toolbar_fits(gui_app, gui_app.queue_btns, window_width=700)
+
+        gui_app.notebook.select(gui_app.tab_completed)
+        gui_app.update()
+        _assert_two_row_toolbar_fits(gui_app, gui_app.comp_btns, window_width=700)
+
+
+def test_option_grid_and_hint_labels_wrap_dynamically(gui_app):
+    gui_app.geometry("700x580")
+    gui_app.update()
+
+    hints = (
+        gui_app.effort_hint_lbl,
+        gui_app.lang_hint_lbl,
+        gui_app.deliver_hint_lbl,
+    )
+    opts_right = gui_app.opts_frame.winfo_rootx() + gui_app.opts_frame.winfo_width()
+    initial_wraps = []
+    for lbl in hints:
+        wrap = int(lbl.cget("wraplength"))
+        assert wrap > 0
+        assert lbl.winfo_rootx() + lbl.winfo_width() <= opts_right + 2
+        initial_wraps.append(wrap)
+
+    gui_app.geometry("920x700")
+    gui_app.update()
+    for lbl, old_wrap in zip(hints, initial_wraps):
+        new_wrap = int(lbl.cget("wraplength"))
+        assert new_wrap > old_wrap
+
+
+def test_split_pane_and_console_min_height_and_sash_resize(gui_app):
+    assert isinstance(gui_app.paned, ttk.PanedWindow)
+    assert str(gui_app.paned.cget("orient")) == "vertical"
+    assert isinstance(gui_app.upper_canvas, tk.Canvas)
+    assert gui_app.upper_canvas.cget("scrollregion") != ""
+
+    gui_app.geometry("700x580")
+    gui_app.update()
+    assert gui_app.log_frame.winfo_height() >= 120
+
+    # Dragging sash upwards expands the console
+    gui_app.paned.sashpos(0, 220)
+    gui_app.update()
+    expanded_height = gui_app.log_frame.winfo_height()
+    assert expanded_height > 200
+
+    # Pushing sash too low clamps console back to >= 120px
+    gui_app.paned.sashpos(0, gui_app.paned.winfo_height() - 20)
+    gui_app._clamp_sash()
+    gui_app.update()
+    assert gui_app.log_frame.winfo_height() >= 120
+
+
+def test_log_console_is_readonly_and_copy_clear_work(gui_app):
+    assert str(gui_app.log_text.cget("state")) == tk.DISABLED
+
+    before = gui_app.log_text.get("1.0", "end-1c")
+    gui_app.log_text.focus_force()
+    gui_app.update()
+    gui_app.log_text.event_generate("<KeyPress-a>")
+    gui_app.update()
+    assert gui_app.log_text.get("1.0", "end-1c") == before
+
+    gui_app.log("linha teste 1\n")
+    gui_app._drain_log_queue()
+    gui_app.update()
+    assert "linha teste 1" in gui_app.log_text.get("1.0", "end-1c")
+    assert str(gui_app.log_text.cget("state")) == tk.DISABLED
+
+    gui_app.copy_log()
+    assert "linha teste 1" in gui_app.clipboard_get()
+
+    gui_app.clear_log()
+    assert gui_app.log_text.get("1.0", "end-1c") == ""
+    assert str(gui_app.log_text.cget("state")) == tk.DISABLED
+
+
+def test_queue_listbox_keyboard_bindings(gui_app):
+    assert gui_app.queue_listbox.bind("<Delete>")
+    assert gui_app.queue_listbox.bind("<Alt-Up>")
+    assert gui_app.queue_listbox.bind("<Alt-Down>")
+
+    gui_app.book_queue = [
+        {"path": "a.epub", "status": gui.STATUS_PENDENTE, "percent": None},
+        {"path": "b.epub", "status": gui.STATUS_PENDENTE, "percent": None},
+        {"path": "c.epub", "status": gui.STATUS_PENDENTE, "percent": None},
+    ]
+    gui_app._refresh_queue_view()
+    gui_app.queue_listbox.focus_force()
+    gui_app.queue_listbox.selection_set(1)
+    gui_app.update()
+
+    gui_app.queue_listbox.event_generate("<Alt-Up>")
+    gui_app.update()
+    assert [item["path"] for item in gui_app.book_queue] == [
+        "b.epub",
+        "a.epub",
+        "c.epub",
+    ]
+
+    gui_app.queue_listbox.event_generate("<Alt-Down>")
+    gui_app.update()
+    assert [item["path"] for item in gui_app.book_queue] == [
+        "a.epub",
+        "b.epub",
+        "c.epub",
+    ]
+
+    gui_app.queue_listbox.event_generate("<Delete>")
+    gui_app.update()
+    assert [item["path"] for item in gui_app.book_queue] == ["a.epub", "c.epub"]
+
+
+def test_completed_listbox_bindings(gui_app, monkeypatch):
+    assert gui_app.completed_listbox.bind("<Double-Button-1>")
+    assert gui_app.completed_listbox.bind("<Return>")
+    assert gui_app.completed_listbox.bind("<Delete>")
+
+    opened = []
+    monkeypatch.setattr(gui_app, "open_completed_file", lambda: opened.append("opened"))
+
+    gui_app.completed_books = [
+        {"name": "livro1.epub", "path": "livro1.epub", "completed_at": "01/01/2026"},
+        {"name": "livro2.epub", "path": "livro2.epub", "completed_at": "02/01/2026"},
+    ]
+    gui_app._refresh_completed_view()
+    gui_app.notebook.select(gui_app.tab_completed)
+    gui_app.completed_listbox.focus_force()
+    gui_app.completed_listbox.selection_set(0)
+    gui_app.update()
+
+    gui_app.completed_listbox.event_generate("<Return>")
+    gui_app.update()
+    assert len(opened) == 1
+
+    gui_app.completed_listbox.event_generate("<ButtonPress-1>", x=10, y=10)
+    gui_app.completed_listbox.event_generate("<ButtonRelease-1>", x=10, y=10)
+    gui_app.completed_listbox.event_generate("<ButtonPress-1>", x=10, y=10)
+    gui_app.completed_listbox.event_generate("<ButtonRelease-1>", x=10, y=10)
+    gui_app.update()
+    assert len(opened) == 2
+
+    gui_app.completed_listbox.event_generate("<Delete>")
+    gui_app.update()
+    assert [item["name"] for item in gui_app.completed_books] == ["livro2.epub"]
+
+
+def test_on_engine_change_preserves_state_transitions(gui_app):
+    gui_app.engine_var.set("Google Tradutor (Grátis / Sem API Key)")
+    gui_app.on_engine_change()
+    assert str(gui_app.key_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.model_combo.cget("state")) == tk.DISABLED
+    assert str(gui_app.effort_combo.cget("state")) == tk.DISABLED
+
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    assert str(gui_app.key_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.model_combo.cget("state")) == "normal"
+    assert str(gui_app.effort_combo.cget("state")) == "readonly"
