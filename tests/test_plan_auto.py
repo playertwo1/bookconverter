@@ -383,6 +383,7 @@ def _cli(tmp_path, *args, **envextra):
         capture_output=True,
         text=True,
         env=_env(**envextra),
+        check=False,
     )
     return proc, src.parent / (src.stem + "_plan.json")
 

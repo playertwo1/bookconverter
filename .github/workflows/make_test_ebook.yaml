@@ -6,10 +6,14 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
-  
+
 env:
   OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
   BBM_CAIYUN_API_KEY: ${{ secrets.BBM_CAIYUN_API_KEY }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   typos-check:
@@ -61,7 +65,7 @@ jobs:
         run: |
           curl -sSL -o /tmp/pandoc.deb https://github.com/jgm/pandoc/releases/download/3.11/pandoc-3.11-1-amd64.deb
           sudo apt-get install -y -qq /tmp/pandoc.deb
-          pandoc --version | head -1
+          pandoc --version | sed -n '1p'
 
       # Extraction alone, from the shell as an operator types it: a two-page
       # typed PDF built by the test helper, its text checked in the
@@ -83,7 +87,7 @@ jobs:
       # it out of every other pytest run.
       - name: PDF route end to end (extract, translate, export)
         run: |
-            pip install pytest
+            pip install pytest==9.2.0
             python -m pytest -q -p no:cacheprovider -m pdf_route_ci tests/test_ci_pdf_route_smoke.py
 
       # The page-by-page export leans on docling-core's private
@@ -93,7 +97,6 @@ jobs:
       # is a failure.
       - name: docling-core contract (the page-by-page export)
         run: |
-            set -o pipefail
             python -m pytest -q -p no:cacheprovider -rs tests/test_pdf_ocr_replace_layer.py | tee docling_contract.log
             if grep -q '^SKIPPED' docling_contract.log; then
               echo "::error::a docling contract test was skipped where docling is installed"; exit 1
@@ -108,9 +111,10 @@ jobs:
         with:
           python-version: '3.10'
           cache: 'pip' # caching pip dependencies
-      - name: Check formatting (black)
+      - name: Check linting and formatting (ruff, black)
         run: |
-            pip install black
+            pip install ruff==0.17.6 black==26.10.1
+            ruff check .
             black . --check
       - name: install python requirements
         run: pip install -r requirements.txt
@@ -127,7 +131,7 @@ jobs:
       # itself by marker (see pyproject.toml).
       - name: Run the test suite
         run: |
-            pip install pytest
+            pip install pytest==9.2.0
             pytest -q
 
       # Live smokes against the free Google endpoint, manual-only: it
@@ -154,7 +158,7 @@ jobs:
         run: |
           retry() { n=0; until "$@"; do n=$((n+1)); [ "$n" -ge 3 ] && return 1; echo "attempt $n failed; retrying in $((n*30))s"; sleep $((n*30)); done; }
           retry python3 make_book.py --book_name "test_books/the_little_prince.txt" --test --batch_size 30 --test_num 20 --api_format google
-  
+
       - name: make caiyun translator test
         if: env.BBM_CAIYUN_API_KEY != null
         run: |
@@ -167,7 +171,7 @@ jobs:
             python3 make_book.py --book_name "test_books/animal_farm.epub" --test --test_num 5 --language ja --model gpt-4o-mini --prompt prompt_template_sample.txt
             python3 make_book.py --book_name "test_books/animal_farm.epub" --test --test_num 5 --language ja --model gpt-4o-mini --prompt prompt_template.json
             python3 make_book.py --book_name test_books/Lex_Fridman_episode_322.srt --test --test_num 20 --model gpt-4o-mini
-            
+
       - name: Rename and Upload ePub
         if: env.OPENAI_API_KEY != null
         uses: actions/upload-artifact@v6

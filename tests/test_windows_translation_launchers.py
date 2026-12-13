@@ -1,7 +1,6 @@
 from pathlib import Path
 import re
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -54,7 +53,9 @@ def test_batch_test_choice_uses_delayed_expansion_inside_blocks():
 
 
 def test_every_translation_launcher_keeps_console_open():
-    launchers = tuple(p for p in ROOT.glob("traduzir*.bat") if "copia" not in p.name.lower())
+    launchers = tuple(
+        p for p in ROOT.glob("traduzir*.bat") if "copia" not in p.name.lower()
+    )
 
     assert len(launchers) == 4
     for launcher in launchers:

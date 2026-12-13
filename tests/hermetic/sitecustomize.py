@@ -29,8 +29,8 @@ _REPO = Path(__file__).resolve().parent.parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-import book_maker
-from book_maker.translator import FORMAT_DICT, ROUTE_DICT
+import book_maker  # noqa: E402
+from book_maker.translator import FORMAT_DICT, ROUTE_DICT  # noqa: E402
 
 if not Path(book_maker.__file__).resolve().is_relative_to(_REPO):
     # `site` imports this file inside `except Exception`, so raising here is

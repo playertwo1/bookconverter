@@ -88,7 +88,11 @@ def test_build_translate_command_resume_overrides_test_flag():
 
 def test_build_translate_command_single_translate_flag():
     cmd = gui.build_translate_command(
-        "py.exe", "livro.epub", "Google Tradutor (Grátis / Sem API Key)", "en", single_mode=True
+        "py.exe",
+        "livro.epub",
+        "Google Tradutor (Grátis / Sem API Key)",
+        "en",
+        single_mode=True,
     )
     assert "--single_translate" in cmd
     assert "google" in cmd
@@ -118,12 +122,15 @@ def test_upload_to_gdrive_invokes_gdrive_cli(monkeypatch, tmp_path):
     test_file.write_text("conteudo fake", encoding="utf-8")
 
     called = []
+
     def fake_run(args, **kwargs):
         called.append(args)
+
         class Res:
             returncode = 0
             stdout = "Uploaded: livro_traduzido.epub (ID: test_id_123)"
             stderr = ""
+
         return Res()
 
     monkeypatch.setattr(gui.subprocess, "run", fake_run)
@@ -238,7 +245,9 @@ def test_cleanup_translation_artifacts_deletes_old_and_temp_safely(tmp_path):
     chk.write_text("bin", encoding="utf-8")
 
     logs = []
-    deleted, failed = gui.cleanup_translation_artifacts(str(orig), str(trans), log_callback=logs.append)
+    deleted, failed = gui.cleanup_translation_artifacts(
+        str(orig), str(trans), log_callback=logs.append
+    )
 
     assert not failed
     # O arquivo traduzido DEVE permanecer intacto
@@ -257,7 +266,9 @@ def test_cleanup_refuses_when_translated_is_missing_or_identical(tmp_path):
     chk.write_text("bin", encoding="utf-8")
 
     # Arquivo traduzido inexistente: nao pode apagar nada
-    deleted, failed = gui.cleanup_translation_artifacts(str(orig), str(tmp_path / "inexistente.epub"))
+    deleted, failed = gui.cleanup_translation_artifacts(
+        str(orig), str(tmp_path / "inexistente.epub")
+    )
     assert not deleted
     assert orig.exists()
     assert chk.exists()
@@ -419,6 +430,7 @@ def test_save_queue_converts_traduzindo_to_pausado_on_disk(tmp_path):
 
     # Leitura direta do json gravado no disco
     import json
+
     data = json.loads(q_file.read_text(encoding="utf-8"))
     assert data[0]["status"] == gui.STATUS_PAUSADO
     assert data[0]["percent"] == 75
@@ -452,7 +464,9 @@ def test_cleanup_batch_artifacts_requires_exact_book_ownership(tmp_path, monkeyp
     )
 
 
-def test_old_bilingual_output_does_not_authorize_cleanup_during_current_run(tmp_path, monkeypatch):
+def test_old_bilingual_output_does_not_authorize_cleanup_during_current_run(
+    tmp_path, monkeypatch
+):
     from queue import Queue
     from types import SimpleNamespace
 
@@ -464,7 +478,9 @@ def test_old_bilingual_output_does_not_authorize_cleanup_during_current_run(tmp_
     stale.write_text("previous run", encoding="utf-8")
 
     app = SimpleNamespace(
-        book_queue=[{"path": str(orig), "status": gui.STATUS_PENDENTE, "percent": None}],
+        book_queue=[
+            {"path": str(orig), "status": gui.STATUS_PENDENTE, "percent": None}
+        ],
         stop_requested=False,
         pause_requested=False,
         engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
@@ -491,7 +507,13 @@ def test_failed_queue_item_is_not_retried_before_ui_consumes_status():
     from types import SimpleNamespace
 
     app = SimpleNamespace(
-        book_queue=[{"path": "missing-is-not-read.epub", "status": gui.STATUS_PENDENTE, "percent": None}],
+        book_queue=[
+            {
+                "path": "missing-is-not-read.epub",
+                "status": gui.STATUS_PENDENTE,
+                "percent": None,
+            }
+        ],
         stop_requested=False,
         pause_requested=False,
         engine_var=SimpleNamespace(get=lambda: "Codex CLI"),

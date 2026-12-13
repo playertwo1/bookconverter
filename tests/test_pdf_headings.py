@@ -187,8 +187,8 @@ def test_the_style_is_read_in_the_frame_of_the_page_as_displayed(
 
 
 class FakeBox:
-    def __init__(self, l, b, r, t):
-        self.l, self.b, self.r, self.t = l, b, r, t
+    def __init__(self, left, bottom, right, top):
+        self.l, self.b, self.r, self.t = left, bottom, right, top
 
 
 class FakeProv:

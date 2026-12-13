@@ -166,7 +166,16 @@ def export_epub(bundle, *, pandoc=None, title=None, language=None, author=None):
 
 
 def _pandoc_argv(
-    executable, pandoc_input, bundle, *, css, split_level, title, language, author, target
+    executable,
+    pandoc_input,
+    bundle,
+    *,
+    css,
+    split_level,
+    title,
+    language,
+    author,
+    target,
 ):
     """The Pandoc command line, one spelling for the bilingual and plain books."""
     argv = [
@@ -219,7 +228,8 @@ def export_converted_epub(
     source = bundle.source
     if not source.is_file():
         raise PipelineError(
-            f"no source Markdown at {source}; extract the PDF first", stage=CONVERT_STAGE
+            f"no source Markdown at {source}; extract the PDF first",
+            stage=CONVERT_STAGE,
         )
     text = source.read_text(encoding="utf-8")
     if not text.strip():

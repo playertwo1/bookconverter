@@ -220,14 +220,14 @@ def _crop(page, box, pad_x, pads):
     """
     width, height = (float(value) for value in page.get_size())
     below, above = pads
-    l = max(0.0, box[0] - pad_x)
-    b = max(0.0, box[1] - below)
-    r = min(width, box[2] + pad_x)
-    t = min(height, box[3] + above)
-    if r <= l or t <= b:
+    left = max(0.0, box[0] - pad_x)
+    bottom = max(0.0, box[1] - below)
+    right = min(width, box[2] + pad_x)
+    top = min(height, box[3] + above)
+    if right <= left or top <= bottom:
         return None, 0.0
-    share = ((r - l) * (t - b)) / max(width * height, 1e-9)
-    return (l, b, width - r, height - t), share
+    share = ((right - left) * (top - bottom)) / max(width * height, 1e-9)
+    return (left, bottom, width - right, height - top), share
 
 
 def rasterize(

@@ -2,8 +2,6 @@ import pytest
 
 fitz = pytest.importorskip("fitz")
 
-from book_maker.loader.pdf_loader import PDFBookLoader
-
 
 class DummyModel:
     def __init__(
@@ -25,6 +23,8 @@ class DummyModel:
 
 
 def test_pdf_loader_extracts_and_translates(tmp_path):
+    from book_maker.loader.pdf_loader import PDFBookLoader
+
     pdf_path = tmp_path / "test.pdf"
     doc = fitz.open()
     page = doc.new_page()

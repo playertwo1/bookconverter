@@ -87,7 +87,7 @@ Este projeto ([playertwo1/bookconverter](https://github.com/playertwo1/bookconve
 ## 🚀 Instalação Rápida no Windows (Passo a Passo)
 
 ### 1. Pré-requisitos
-1. **Python 3.10 ou superior:** [python.org/downloads](https://www.python.org/downloads/)  
+1. **Python 3.10 ou superior:** [python.org/downloads](https://www.python.org/downloads/)
    *(⚠️ Na tela de instalação, certifique-se de marcar **"Add python.exe to PATH"** e **"tcl/tk and IDLE"**)*.
 2. **Git para Windows:** [git-scm.com/download/win](https://git-scm.com/download/win).
 3. *(Opcional)* **Codex CLI:** [developers.openai.com/codex/cli](https://developers.openai.com/codex/cli) para traduzir com o plano do ChatGPT Plus.

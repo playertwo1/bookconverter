@@ -8,10 +8,8 @@ keep asking in easier ways until it is, or fail loudly.
 """
 
 import json
-import pathlib
-import threading
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -27,7 +25,6 @@ from book_maker.structured import (
     unwrap_schema_echo,
 )
 from book_maker.translator.base_translator import Base
-from book_maker.translator.capabilities import CapabilityLedger
 from book_maker.translator.claude_translator import Claude, _sdk_base_url
 from book_maker.translator.gemini_translator import Gemini, _openapi_schema
 from book_maker.loader.classify.model import (

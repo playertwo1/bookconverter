@@ -16,7 +16,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 from pdf_synth import DIGITAL, SCAN, LlmCounter, make_pdf, text_layer  # noqa: E402
 
 from book_maker import pdf_epub_job as job  # noqa: E402
-from book_maker.pipeline import epub_export, pdf_convert, to_epub, translate  # noqa: E402
+from book_maker.pipeline import (
+    epub_export,
+    pdf_convert,
+    to_epub,
+    translate,
+)  # noqa: E402
 from book_maker.pipeline.bundle import Bundle, sha256_text  # noqa: E402
 from book_maker.pipeline.errors import PipelineError  # noqa: E402
 
@@ -66,7 +71,9 @@ def fakes(recorder, *, fail=None, interrupt=False, text=SOURCE):
         return bundle.converted_epub
 
     return dict(
-        prepare_stage=prepare_stage, figure_stage=figure_stage, export_stage=export_stage
+        prepare_stage=prepare_stage,
+        figure_stage=figure_stage,
+        export_stage=export_stage,
     )
 
 
@@ -129,7 +136,9 @@ class TestSample:
         bundle, summary = pdf_convert.sample_pdf(
             mixed,
             text_layer=text_layer,
-            prepare_stage=lambda b, s, **kw: b.source.write_text(SOURCE, encoding="utf-8"),
+            prepare_stage=lambda b, s, **kw: b.source.write_text(
+                SOURCE, encoding="utf-8"
+            ),
         )
         assert summary["pages_without_text"] == [2]
         assert "Ativar OCR" in summary["alerts"][0]
@@ -141,7 +150,9 @@ class TestSample:
             ocr=True,
             ocr_lang="en",
             text_layer=text_layer,
-            prepare_stage=lambda b, s, **kw: b.source.write_text(SOURCE, encoding="utf-8"),
+            prepare_stage=lambda b, s, **kw: b.source.write_text(
+                SOURCE, encoding="utf-8"
+            ),
         )
         assert summary["pages_without_text"] == []
 
@@ -155,7 +166,13 @@ class TestConvert:
         )
         assert out == pdf.parent / "Introdução à Física_converted.epub"
         assert out.read_bytes() == b"PK-fake-epub"
-        assert ("prepare", "docling", None, False, False) in rec  # no structure/LLM pass
+        assert (
+            "prepare",
+            "docling",
+            None,
+            False,
+            False,
+        ) in rec  # no structure/LLM pass
         assert [r[0] for r in rec] == ["prepare", "figures", "export"]
         assert rec[-1][1] == "en"  # the original language, untouched
         assert llm.calls == 0
@@ -164,7 +181,10 @@ class TestConvert:
 
     def test_the_translation_stage_is_not_marked_or_filled(self, pdf):
         pdf_convert.convert_pdf(
-            pdf, environ={}, text_layer=text_layer, **fakes([]),
+            pdf,
+            environ={},
+            text_layer=text_layer,
+            **fakes([]),
         )
         bundle = Bundle(pdf_convert.book_bundle_path(pdf))
         assert not bundle.bilingual_markdown.exists()
@@ -176,9 +196,16 @@ class TestConvert:
         bundle = Bundle(pdf_convert.book_bundle_path(pdf)).create()
         bundle.source.write_text(SOURCE, encoding="utf-8")
         report = type(
-            "R", (), dict(images=[], outline=[], top_level_headings=1,
-                          second_level_headings=1, raise_if_problems=lambda s, st: None,
-                          preserved_lines=lambda s: [])
+            "R",
+            (),
+            dict(
+                images=[],
+                outline=[],
+                top_level_headings=1,
+                second_level_headings=1,
+                raise_if_problems=lambda s, st: None,
+                preserved_lines=lambda s: [],
+            ),
         )()
         monkeypatch.setattr(epub_export, "find_pandoc", lambda e=None: "pandoc")
         monkeypatch.setattr(epub_export, "inspect", lambda *a, **k: report)
@@ -199,7 +226,9 @@ class TestConvert:
         manifest = bundle.read_manifest()
         assert manifest["outputs"]["converted_epub"]["translated"] is False
         assert manifest["stages"]["convert"]["status"] == "completed"
-        assert "translate" not in manifest["stages"] and "epub" not in manifest["outputs"]
+        assert (
+            "translate" not in manifest["stages"] and "epub" not in manifest["outputs"]
+        )
         assert bundle.source.read_text(encoding="utf-8") == SOURCE
 
     def test_failed_export_keeps_the_book_that_was_there(self, pdf, monkeypatch):
@@ -210,15 +239,24 @@ class TestConvert:
         bundle.converted_epub.write_bytes(b"GOOD-BUNDLE-BOOK")
         monkeypatch.setattr(epub_export, "find_pandoc", lambda e=None: "pandoc")
         report = type(
-            "R", (), dict(images=[], outline=[], top_level_headings=1,
-                          second_level_headings=0, raise_if_problems=lambda s, st: None,
-                          preserved_lines=lambda s: [])
+            "R",
+            (),
+            dict(
+                images=[],
+                outline=[],
+                top_level_headings=1,
+                second_level_headings=0,
+                raise_if_problems=lambda s, st: None,
+                preserved_lines=lambda s: [],
+            ),
         )()
         monkeypatch.setattr(epub_export, "inspect", lambda *a, **k: report)
 
         def run_tool(argv, stdin_text=None):
             Path(argv[argv.index("-o") + 1]).write_bytes(b"half")
-            return type("P", (), dict(stderr="Could not fetch resource a.png", stdout=""))()
+            return type(
+                "P", (), dict(stderr="Could not fetch resource a.png", stdout="")
+            )()
 
         monkeypatch.setattr(epub_export, "run_tool", run_tool)
         with pytest.raises(PipelineError, match="could not read a resource"):
@@ -255,7 +293,9 @@ class TestConvert:
         assert code == 130
         assert job.SAVED_PREFIX not in capsys.readouterr().out
 
-    def test_publish_copy_failure_is_a_pipeline_error_and_leaves_no_partial(self, tmp_path):
+    def test_publish_copy_failure_is_a_pipeline_error_and_leaves_no_partial(
+        self, tmp_path
+    ):
         built = tmp_path / "b.epub"
         built.write_bytes(b"x")
         blocker = tmp_path / "file"
@@ -268,10 +308,17 @@ class TestConvert:
         mixed = make_pdf(tmp_path / "misto.pdf", (DIGITAL, SCAN, DIGITAL))
         rec = []
         with pytest.raises(PipelineError, match=r"Page\(s\) 2 .*OCR"):
-            pdf_convert.convert_pdf(mixed, environ={}, text_layer=text_layer, **fakes(rec))
+            pdf_convert.convert_pdf(
+                mixed, environ={}, text_layer=text_layer, **fakes(rec)
+            )
         assert rec == []  # nothing was extracted
         out = pdf_convert.convert_pdf(
-            mixed, ocr=True, ocr_lang="en", environ={}, text_layer=text_layer, **fakes(rec)
+            mixed,
+            ocr=True,
+            ocr_lang="en",
+            environ={},
+            text_layer=text_layer,
+            **fakes(rec),
         )
         assert out.name == "misto_converted.epub"
         assert ("prepare", "docling", None, True, False) in rec
@@ -318,7 +365,9 @@ class TestDatalabGate:
             environ={"DATALAB_API_KEY": "k"},
             **fakes(rec),
         )
-        assert [r for r in rec if r[0] == "prepare"] == [("prepare", "datalab", None, False, False)]
+        assert [r for r in rec if r[0] == "prepare"] == [
+            ("prepare", "datalab", None, False, False)
+        ]
 
     def test_local_run_never_switches_to_datalab(self, pdf):
         """A docling failure is a failure: the hosted engine is not tried."""
@@ -342,8 +391,12 @@ class TestDatalabGate:
     def test_docling_only_flags_are_refused_with_datalab(self, pdf):
         with pytest.raises(PipelineError, match="--pdf-ocr"):
             pdf_convert.convert_pdf(
-                pdf, parser="datalab", ocr=True, confirm_datalab=True,
-                environ={"DATALAB_API_KEY": "k"}, **fakes([]),
+                pdf,
+                parser="datalab",
+                ocr=True,
+                confirm_datalab=True,
+                environ={"DATALAB_API_KEY": "k"},
+                **fakes([]),
             )
 
 
@@ -375,7 +428,11 @@ class TestEditedSource:
         before = bundle.source.read_bytes()
         with pytest.raises(PipelineError, match="edited after extraction"):
             pdf_convert.convert_pdf(
-                pdf, ocr=True, ocr_lang="en", environ={}, text_layer=text_layer,
+                pdf,
+                ocr=True,
+                ocr_lang="en",
+                environ={},
+                text_layer=text_layer,
                 figure_stage=lambda *a: None,
                 export_stage=lambda *a, **k: 1 / 0,
             )
@@ -400,21 +457,29 @@ class TestEditedSource:
         fresh = pdf_convert.book_bundle_path(pdf).with_name(
             pdf_convert.book_bundle_path(pdf).name + "-2"
         )
-        assert fresh.is_dir() and (fresh / "source.md").read_text(encoding="utf-8") == SOURCE
+        assert (
+            fresh.is_dir()
+            and (fresh / "source.md").read_text(encoding="utf-8") == SOURCE
+        )
         assert bundle.source.read_bytes() == before
 
     def test_keep_edited_without_a_bundle_is_refused(self, pdf):
         with pytest.raises(PipelineError, match="extract the PDF first"):
-            pdf_convert.convert_pdf(pdf, keep_edited_source=True, environ={}, **fakes([]))
+            pdf_convert.convert_pdf(
+                pdf, keep_edited_source=True, environ={}, **fakes([])
+            )
 
 
 # ------------------------------------------------- sample vs. final book
 def test_sample_and_book_never_share_a_bundle_or_a_file(pdf):
     pages_bundle = to_epub.bundle_path(pdf, "1-2")  # a --pages run of the old route
     assert pdf_convert.sample_bundle_path(pdf, "1-2") != pages_bundle
-    assert pdf_convert.sample_bundle_path(pdf, "1-2") != pdf_convert.book_bundle_path(pdf)
+    assert pdf_convert.sample_bundle_path(pdf, "1-2") != pdf_convert.book_bundle_path(
+        pdf
+    )
     pdf_convert.sample_pdf(
-        pdf, text_layer=text_layer,
+        pdf,
+        text_layer=text_layer,
         prepare_stage=lambda b, s, **kw: b.source.write_text(SOURCE, encoding="utf-8"),
     )
     pdf_convert.convert_pdf(pdf, environ={}, text_layer=text_layer, **fakes([]))
@@ -427,15 +492,20 @@ def test_sample_and_book_never_share_a_bundle_or_a_file(pdf):
 
 def test_cli_check_prints_a_json_report(monkeypatch, capsys):
     monkeypatch.setattr(
-        job, "preflight_pdf_route",
-        lambda parser, **kw: job.PreflightReport(missing=[job.Missing("Pandoc", "instale")]),
+        job,
+        "preflight_pdf_route",
+        lambda parser, **kw: job.PreflightReport(
+            missing=[job.Missing("Pandoc", "instale")]
+        ),
     )
     assert pdf_convert.main(["--check"]) == 0
     data = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert data["missing"][0]["name"] == "Pandoc"
 
 
-@pytest.mark.skipif(shutil.which("pandoc") is None, reason="NOT_RUN: pandoc is not installed")
+@pytest.mark.skipif(
+    shutil.which("pandoc") is None, reason="NOT_RUN: pandoc is not installed"
+)
 def test_real_pandoc_converts_a_markdown_bundle(tmp_path):  # pragma: no cover
     bundle = Bundle(tmp_path / "b").create()
     bundle.source.write_text(SOURCE, encoding="utf-8")

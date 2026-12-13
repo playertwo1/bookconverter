@@ -165,11 +165,11 @@ tag; an empty `file_name_in_epub` enables automatic filename lookup.
         bbook_maker --book_name "test_books/animal_farm.epub" --retranslate 'test_books/animal_farm_bilingual.epub' 'index_split_002.html' 'in spite of the present book shortage which' 'This kind of thing is not a good symptom. Obviously'
 
 - Retranslate the `start_str` tag (empty fourth value):
-        
+
         bbook_maker --book_name "test_books/animal_farm.epub" --retranslate 'test_books/animal_farm_bilingual.epub' 'index_split_002.html' 'in spite of the present book shortage which' ''
 
 - Retranslate the `start_str` tag and auto-find the filename (empty second and fourth values):
-        
+
         bbook_maker --book_name "test_books/animal_farm.epub" --retranslate 'test_books/animal_farm_bilingual.epub' '' 'in spite of the present book shortage which' ''
 
 **Warning:**
@@ -221,12 +221,12 @@ python3 make_book.py --book_name test_books/the_little_prince.txt --test --batch
 ## Accumulated Num
 `--accumulated_num <ACCUMULATED_NUM>`<br>
 
-Wait for how many tokens have been accumulated before starting the translation. gpt3.5 limits the total_token to 4090. 
+Wait for how many tokens have been accumulated before starting the translation. gpt3.5 limits the total_token to 4090.
 
 In EPUB plan mode you rarely need it: the run derives a per-request budget (1200 with the stock prompts, 800 on an endpoint without a strict schema) and prints it. See the `--accumulated_num` row above and [Units and tokens per request](evaluation/grouping-batch-size.md).
 
 For example, if you use --accumulated_num 1600, maybe openai will
-output 2200 tokens and maybe 200 tokens for other messages in the system messages user messages. 1600+2200+200=4000, so you are close to the limit. 
+output 2200 tokens and maybe 200 tokens for other messages in the system messages user messages. 1600+2200+200=4000, so you are close to the limit.
 
 You have to choose your own
 value, there is no way to tell if the limit is reached before sending request.

@@ -4,6 +4,12 @@ fmt:
 	@echo "Running formatter ..."
 	venv/bin/black .
 
+.PHONY: lint
+lint:
+	@echo "Running linter and format check ..."
+	ruff check .
+	black . --check
+
 .PHONY:tests
 tests:
 	@echo "Running tests ..."

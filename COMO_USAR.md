@@ -140,5 +140,3 @@ git merge upstream/main
 # 3. Atualizar o seu repositório no GitHub
 git push origin main
 ```
-
-

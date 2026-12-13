@@ -125,7 +125,6 @@ LANGUAGES = {
     # taken "traditional chinese" away from zh-hant.
     "en-gb": "british english",
     "en-us": "american english",
-    "pt-br": "brazilian portuguese",
     "pt-pt": "european portuguese",
     "es-419": "latin american spanish",
     "es-mx": "mexican spanish",

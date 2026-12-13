@@ -278,11 +278,11 @@ def styles(pdf_path, boxes):
                 (*display(x, y), size, weight)
                 for x, y, size, weight in _glyphs(raw, textpage)
             ]
-            for index, (l, b, r, t) in wanted:
+            for index, (left, bottom, right, top) in wanted:
                 inside = [
                     (size, weight)
                     for x, y, size, weight in glyphs
-                    if l - 1 <= x <= r + 1 and b - 1 <= y <= t + 1
+                    if left - 1 <= x <= right + 1 and bottom - 1 <= y <= top + 1
                 ]
                 if not inside:
                     continue
