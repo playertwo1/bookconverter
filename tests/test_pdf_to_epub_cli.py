@@ -8,7 +8,6 @@ is running. The stages themselves have their own tests
 """
 
 import io
-import sys
 from pathlib import Path
 
 import pytest

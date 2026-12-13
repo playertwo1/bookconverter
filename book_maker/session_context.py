@@ -914,7 +914,7 @@ def split_handoff_sections(text: str, with_style: bool = True) -> tuple[str, str
     lines = text.split("\n")
     marked = [
         (key, i)
-        for i, key in ((i, _heading_key(l)) for i, l in enumerate(lines))
+        for i, key in ((i, _heading_key(line)) for i, line in enumerate(lines))
         if key
     ]
     if any(key in ("summary", "style") for key, _ in marked):

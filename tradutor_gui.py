@@ -79,7 +79,12 @@ ENGINE_MODELS = {
         "claude-opus-5-5-high",
         "gpt-oss-120b-medium",
     ],
-    "Google Gemini API": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-1.5-flash", "gemini-1.5-pro"],
+    "Google Gemini API": [
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-1.5-flash",
+        "gemini-1.5-pro",
+    ],
     "Google Tradutor (Grátis / Sem API Key)": [],
     "OpenAI (API Key)": ["gpt-6-luna", "gpt-5-mini", "o3-mini", "gpt-4o", "o1"],
     "Claude (Anthropic API Key)": [
@@ -162,7 +167,7 @@ def parse_stop_status(line):
     text = (line or "").strip()
     if not text.startswith(STOP_PREFIX):
         return None
-    word = text[len(STOP_PREFIX):].strip().split(" ", 1)[0]
+    word = text[len(STOP_PREFIX) :].strip().split(" ", 1)[0]
     return word if word in ENGINE_STOP_WORDS else None
 
 
@@ -355,7 +360,11 @@ def build_translate_command(
             cmd.append("--no-thinking")
         elif "Codex" in engine:
             cmd.extend(["--effort", "low"])
-    elif effort and effort != "(Padrão)" and any(x in engine for x in ("Codex", "OpenAI")):
+    elif (
+        effort
+        and effort != "(Padrão)"
+        and any(x in engine for x in ("Codex", "OpenAI"))
+    ):
         cmd.extend(["--effort", effort])
 
     if use_resume:
@@ -444,7 +453,14 @@ def run_pdf_preflight(python_exe, parser, runner=subprocess.run):
     """
     try:
         result = runner(
-            [python_exe, "-m", "book_maker.pipeline.pdf_convert", "--check", "--pdf-parser", parser],
+            [
+                python_exe,
+                "-m",
+                "book_maker.pipeline.pdf_convert",
+                "--check",
+                "--pdf-parser",
+                parser,
+            ],
             cwd=BASE_DIR,
             capture_output=True,
             text=True,
@@ -453,11 +469,19 @@ def run_pdf_preflight(python_exe, parser, runner=subprocess.run):
             timeout=120,
             env=pej.child_environment(os.environ, pej.PdfEpubSettings(parser=parser)),
         )
-        lines = [ln for ln in (result.stdout or "").splitlines() if ln.strip().startswith("{")]
+        lines = [
+            ln
+            for ln in (result.stdout or "").splitlines()
+            if ln.strip().startswith("{")
+        ]
         return pej.PreflightReport.from_dict(json.loads(lines[-1]))
     except Exception as err:
         return pej.PreflightReport(
-            missing=[pej.Missing("Verificacao dos requisitos", f"nao foi possivel executar: {err}")]
+            missing=[
+                pej.Missing(
+                    "Verificacao dos requisitos", f"nao foi possivel executar: {err}"
+                )
+            ]
         )
 
 
@@ -566,7 +590,12 @@ def get_artifacts_to_cleanup(book_path, translated_path):
                     to_delete.add(os.path.abspath(full))
                 elif fname in (f".{stem}.temp.bin", f".{stem}.temp.bin.bak"):
                     to_delete.add(os.path.abspath(full))
-                elif fname in (f"{stem}_plan.json", f".{stem}_plan.json", f"{stem}_plan.ledger", f"{stem}_ledger.json"):
+                elif fname in (
+                    f"{stem}_plan.json",
+                    f".{stem}_plan.json",
+                    f"{stem}_plan.ledger",
+                    f"{stem}_ledger.json",
+                ):
                     to_delete.add(os.path.abspath(full))
         except Exception:
             pass
@@ -603,8 +632,12 @@ def find_gdrive_cmd():
         return found
     candidates = [
         os.path.expanduser(r"~\.gemini\antigravity\bin\gdrive.cmd"),
-        os.path.expanduser(r"~\.gemini\config\plugins\gdrive\skills\gdrive\scripts\gdrive.cmd"),
-        os.path.expanduser(r"~\.gemini\antigravity\plugin_data\gdrive\bin\gdrive-999922155.exe"),
+        os.path.expanduser(
+            r"~\.gemini\config\plugins\gdrive\skills\gdrive\scripts\gdrive.cmd"
+        ),
+        os.path.expanduser(
+            r"~\.gemini\antigravity\plugin_data\gdrive\bin\gdrive-999922155.exe"
+        ),
     ]
     for c in candidates:
         if os.path.exists(c):
@@ -614,6 +647,7 @@ def find_gdrive_cmd():
 
 def upload_to_gdrive(file_path, folder_id=GDRIVE_FOLDER_ID, log_callback=None):
     """Envia o arquivo traduzido para a pasta especificada no Google Drive."""
+
     def _log(msg):
         if log_callback:
             log_callback(msg)
@@ -634,6 +668,7 @@ def upload_to_gdrive(file_path, folder_id=GDRIVE_FOLDER_ID, log_callback=None):
             shell=True,
             capture_output=True,
             text=True,
+            check=False,
         )
         if proc.returncode == 0:
             out = (proc.stdout or "").strip()
@@ -653,12 +688,19 @@ def cleanup_translation_artifacts(book_path, translated_path, log_callback=None)
 
     Retorna uma tupla (deleted_list, failed_list).
     """
+
     def _log(msg):
         if log_callback:
             log_callback(msg)
 
-    if not translated_path or not os.path.isfile(translated_path) or os.path.getsize(translated_path) == 0:
-        _log("[AVISO LIMPEZA] O livro traduzido nao foi encontrado ou esta vazio. Nenhum arquivo foi apagado por seguranca.\n")
+    if (
+        not translated_path
+        or not os.path.isfile(translated_path)
+        or os.path.getsize(translated_path) == 0
+    ):
+        _log(
+            "[AVISO LIMPEZA] O livro traduzido nao foi encontrado ou esta vazio. Nenhum arquivo foi apagado por seguranca.\n"
+        )
         return [], []
 
     files_to_delete = get_artifacts_to_cleanup(book_path, translated_path)
@@ -667,6 +709,7 @@ def cleanup_translation_artifacts(book_path, translated_path, log_callback=None)
         return [], []
 
     import time
+
     deleted = []
     failed = []
 
@@ -693,7 +736,9 @@ def cleanup_translation_artifacts(book_path, translated_path, log_callback=None)
     for f, err in failed:
         _log(f"[AVISO LIMPEZA] Nao foi possivel remover {os.path.basename(f)}: {err}\n")
 
-    _log(f"[LIMPEZA] Concluido! Apenas o livro traduzido foi mantido: {os.path.basename(translated_path)}\n")
+    _log(
+        f"[LIMPEZA] Concluido! Apenas o livro traduzido foi mantido: {os.path.basename(translated_path)}\n"
+    )
     return deleted, failed
 
 
@@ -706,8 +751,12 @@ class PdfEpubDialog(tk.Toplevel):
         self.item = item
         self.title("Transformar em EPUB")
         self.resizable(False, False)
-        current = pej.PdfEpubSettings.from_dict(item.get("pdf_epub")) or pej.PdfEpubSettings()
-        self.mode_var = tk.StringVar(value=current.mode if current.mode != pej.MODE_SAMPLE else pej.MODE_CONVERT)
+        current = (
+            pej.PdfEpubSettings.from_dict(item.get("pdf_epub")) or pej.PdfEpubSettings()
+        )
+        self.mode_var = tk.StringVar(
+            value=current.mode if current.mode != pej.MODE_SAMPLE else pej.MODE_CONVERT
+        )
         self.parser_var = tk.StringVar(value=current.parser)
         self.pages_var = tk.StringVar(value=current.pages)
         self.ocr_var = tk.BooleanVar(value=current.ocr)
@@ -716,28 +765,56 @@ class PdfEpubDialog(tk.Toplevel):
 
         body = ttk.Frame(self, padding=12)
         body.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(body, text=os.path.basename(item["path"]), font=("Segoe UI", 9, "bold")).pack(anchor=tk.W)
-        ttk.Label(body, text="O texto e extraido localmente (Docling). OCR vem desligado.", foreground="gray").pack(anchor=tk.W, pady=(0, 6))
+        ttk.Label(
+            body, text=os.path.basename(item["path"]), font=("Segoe UI", 9, "bold")
+        ).pack(anchor=tk.W)
+        ttk.Label(
+            body,
+            text="O texto e extraido localmente (Docling). OCR vem desligado.",
+            foreground="gray",
+        ).pack(anchor=tk.W, pady=(0, 6))
 
         for mode in (pej.MODE_CONVERT, pej.MODE_TRANSLATE):
-            ttk.Radiobutton(body, text=pej.MODE_LABELS[mode], value=mode, variable=self.mode_var).pack(anchor=tk.W)
-        ttk.Label(body, text="Sem traduzir: EPUB no idioma original, sem chave e sem enviar nada a IA.", foreground="gray").pack(anchor=tk.W)
+            ttk.Radiobutton(
+                body, text=pej.MODE_LABELS[mode], value=mode, variable=self.mode_var
+            ).pack(anchor=tk.W)
+        ttk.Label(
+            body,
+            text="Sem traduzir: EPUB no idioma original, sem chave e sem enviar nada a IA.",
+            foreground="gray",
+        ).pack(anchor=tk.W)
 
         prow = ttk.Frame(body)
         prow.pack(fill=tk.X, pady=(8, 2))
         ttk.Label(prow, text="Motor:", width=10).pack(side=tk.LEFT)
-        ttk.Radiobutton(prow, text="Docling local (padrao)", value=pej.PARSER_DOCLING, variable=self.parser_var).pack(side=tk.LEFT)
-        ttk.Radiobutton(prow, text="Datalab (envia o PDF; pago)", value=pej.PARSER_DATALAB, variable=self.parser_var).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Radiobutton(
+            prow,
+            text="Docling local (padrao)",
+            value=pej.PARSER_DOCLING,
+            variable=self.parser_var,
+        ).pack(side=tk.LEFT)
+        ttk.Radiobutton(
+            prow,
+            text="Datalab (envia o PDF; pago)",
+            value=pej.PARSER_DATALAB,
+            variable=self.parser_var,
+        ).pack(side=tk.LEFT, padx=(8, 0))
 
         grow = ttk.Frame(body)
         grow.pack(fill=tk.X, pady=2)
         ttk.Label(grow, text="Paginas:", width=10).pack(side=tk.LEFT)
         ttk.Entry(grow, textvariable=self.pages_var, width=14).pack(side=tk.LEFT)
-        ttk.Label(grow, text="  (vazio = livro todo; amostra: 1-2; numero real da pagina no arquivo)", foreground="gray").pack(side=tk.LEFT)
+        ttk.Label(
+            grow,
+            text="  (vazio = livro todo; amostra: 1-2; numero real da pagina no arquivo)",
+            foreground="gray",
+        ).pack(side=tk.LEFT)
 
         orow = ttk.Frame(body)
         orow.pack(fill=tk.X, pady=2)
-        ttk.Checkbutton(orow, text="Ativar OCR (paginas escaneadas)", variable=self.ocr_var).pack(side=tk.LEFT)
+        ttk.Checkbutton(
+            orow, text="Ativar OCR (paginas escaneadas)", variable=self.ocr_var
+        ).pack(side=tk.LEFT)
         ttk.Label(orow, text="  Idioma do OCR:").pack(side=tk.LEFT)
         ttk.Entry(orow, textvariable=self.ocr_lang_var, width=12).pack(side=tk.LEFT)
 
@@ -745,14 +822,24 @@ class PdfEpubDialog(tk.Toplevel):
         lrow.pack(fill=tk.X, pady=2)
         ttk.Label(lrow, text="Idioma do livro:", width=14).pack(side=tk.LEFT)
         ttk.Entry(lrow, textvariable=self.src_lang_var, width=12).pack(side=tk.LEFT)
-        ttk.Label(lrow, text="  (opcional, ex.: en; vai no metadado do EPUB)", foreground="gray").pack(side=tk.LEFT)
+        ttk.Label(
+            lrow,
+            text="  (opcional, ex.: en; vai no metadado do EPUB)",
+            foreground="gray",
+        ).pack(side=tk.LEFT)
 
         brow = ttk.Frame(body)
         brow.pack(fill=tk.X, pady=(12, 0))
-        ttk.Button(brow, text="Testar ate 2 paginas", command=self._sample).pack(side=tk.LEFT)
-        ttk.Button(brow, text="Verificar requisitos", command=self._check).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(brow, text="Testar ate 2 paginas", command=self._sample).pack(
+            side=tk.LEFT
+        )
+        ttk.Button(brow, text="Verificar requisitos", command=self._check).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
         ttk.Button(brow, text="Salvar na fila", command=self._save).pack(side=tk.RIGHT)
-        ttk.Button(brow, text="Remover ficha", command=self._clear).pack(side=tk.RIGHT, padx=(0, 6))
+        ttk.Button(brow, text="Remover ficha", command=self._clear).pack(
+            side=tk.RIGHT, padx=(0, 6)
+        )
 
     def _settings(self, mode=None):
         return pej.PdfEpubSettings(
@@ -773,7 +860,9 @@ class PdfEpubDialog(tk.Toplevel):
             datalab_confirmed=True,
         )
         if problems:
-            messagebox.showerror("Parametros invalidos", "\n".join(problems), parent=self)
+            messagebox.showerror(
+                "Parametros invalidos", "\n".join(problems), parent=self
+            )
             return
         self.item["pdf_epub"] = settings.to_dict()
         save_queue_state(self.app.book_queue)
@@ -788,7 +877,11 @@ class PdfEpubDialog(tk.Toplevel):
 
     def _check(self):
         report = run_pdf_preflight(VENV_PYTHON, self.parser_var.get())
-        messagebox.showinfo("Requisitos do PDF", report.text() + "\n\n" + "\n".join(report.notes), parent=self)
+        messagebox.showinfo(
+            "Requisitos do PDF",
+            report.text() + "\n\n" + "\n".join(report.notes),
+            parent=self,
+        )
 
     def _sample(self):
         self.app.run_sample(self.item["path"], self._settings(pej.MODE_SAMPLE))
@@ -838,13 +931,19 @@ class TranslatorApp(tk.Tk):
 
         # Aba 1: Fila de Tradu\u00e7\u00e3o
         self.tab_queue = ttk.Frame(self.notebook, padding="10")
-        self.notebook.add(self.tab_queue, text=" \U0001f4d6 Fila de Tradu\u00e7\u00e3o ")
+        self.notebook.add(
+            self.tab_queue, text=" \U0001f4d6 Fila de Tradu\u00e7\u00e3o "
+        )
 
         list_row = ttk.Frame(self.tab_queue)
         list_row.pack(fill=tk.X)
 
-        self.queue_listbox = tk.Listbox(list_row, height=6, font=("Consolas", 9), selectmode=tk.EXTENDED)
-        queue_scroll = ttk.Scrollbar(list_row, orient=tk.VERTICAL, command=self.queue_listbox.yview)
+        self.queue_listbox = tk.Listbox(
+            list_row, height=6, font=("Consolas", 9), selectmode=tk.EXTENDED
+        )
+        queue_scroll = ttk.Scrollbar(
+            list_row, orient=tk.VERTICAL, command=self.queue_listbox.yview
+        )
         self.queue_listbox.configure(yscrollcommand=queue_scroll.set)
         queue_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.queue_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -852,14 +951,28 @@ class TranslatorApp(tk.Tk):
         queue_btns = ttk.Frame(self.tab_queue)
         queue_btns.pack(fill=tk.X, pady=(6, 0))
 
-        ttk.Button(queue_btns, text="+ Adicionar Livros...", command=self.add_files).pack(side=tk.LEFT)
-        ttk.Button(queue_btns, text="Remover Selecionado(s)", command=self.remove_selected).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(queue_btns, text="Limpar Fila", command=self.clear_queue).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(queue_btns, text="Transformar em EPUB...", command=self.open_pdf_epub_dialog).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(queue_btns, text="\u25b2 Subir", command=self.move_up).pack(side=tk.LEFT, padx=(14, 0))
-        ttk.Button(queue_btns, text="\u25bc Descer", command=self.move_down).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(
+            queue_btns, text="+ Adicionar Livros...", command=self.add_files
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            queue_btns, text="Remover Selecionado(s)", command=self.remove_selected
+        ).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(queue_btns, text="Limpar Fila", command=self.clear_queue).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Button(
+            queue_btns, text="Transformar em EPUB...", command=self.open_pdf_epub_dialog
+        ).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(queue_btns, text="\u25b2 Subir", command=self.move_up).pack(
+            side=tk.LEFT, padx=(14, 0)
+        )
+        ttk.Button(queue_btns, text="\u25bc Descer", command=self.move_down).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
 
-        self.queue_summary_lbl = ttk.Label(self.tab_queue, text="Fila vazia.", foreground="gray")
+        self.queue_summary_lbl = ttk.Label(
+            self.tab_queue, text="Fila vazia.", foreground="gray"
+        )
         self.queue_summary_lbl.pack(anchor=tk.W, pady=(6, 0))
 
         # Aba 2: Livros Conclu\u00eddos
@@ -869,8 +982,12 @@ class TranslatorApp(tk.Tk):
         comp_row = ttk.Frame(self.tab_completed)
         comp_row.pack(fill=tk.X)
 
-        self.completed_listbox = tk.Listbox(comp_row, height=6, font=("Consolas", 9), selectmode=tk.SINGLE)
-        comp_scroll = ttk.Scrollbar(comp_row, orient=tk.VERTICAL, command=self.completed_listbox.yview)
+        self.completed_listbox = tk.Listbox(
+            comp_row, height=6, font=("Consolas", 9), selectmode=tk.SINGLE
+        )
+        comp_scroll = ttk.Scrollbar(
+            comp_row, orient=tk.VERTICAL, command=self.completed_listbox.yview
+        )
         self.completed_listbox.configure(yscrollcommand=comp_scroll.set)
         comp_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.completed_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -878,18 +995,44 @@ class TranslatorApp(tk.Tk):
         comp_btns = ttk.Frame(self.tab_completed)
         comp_btns.pack(fill=tk.X, pady=(6, 0))
 
-        ttk.Button(comp_btns, text="\U0001f4c1 Abrir Pasta", command=self.open_completed_folder).pack(side=tk.LEFT)
-        ttk.Button(comp_btns, text="\U0001f4d6 Abrir Arquivo", command=self.open_completed_file).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(comp_btns, text="\u2601\ufe0f Enviar para Google Drive", command=self.upload_selected_completed_to_gdrive).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(comp_btns, text="Entregar em pasta...", command=self.deliver_selected_completed).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(comp_btns, text="Remover do Hist\u00f3rico", command=self.remove_completed_selected).pack(side=tk.LEFT, padx=(15, 0))
-        ttk.Button(comp_btns, text="Limpar Hist\u00f3rico", command=self.clear_completed).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(
+            comp_btns, text="\U0001f4c1 Abrir Pasta", command=self.open_completed_folder
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            comp_btns, text="\U0001f4d6 Abrir Arquivo", command=self.open_completed_file
+        ).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(
+            comp_btns,
+            text="\u2601\ufe0f Enviar para Google Drive",
+            command=self.upload_selected_completed_to_gdrive,
+        ).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(
+            comp_btns,
+            text="Entregar em pasta...",
+            command=self.deliver_selected_completed,
+        ).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(
+            comp_btns,
+            text="Remover do Hist\u00f3rico",
+            command=self.remove_completed_selected,
+        ).pack(side=tk.LEFT, padx=(15, 0))
+        ttk.Button(
+            comp_btns, text="Limpar Hist\u00f3rico", command=self.clear_completed
+        ).pack(side=tk.LEFT, padx=(6, 0))
 
-        self.completed_summary_lbl = ttk.Label(self.tab_completed, text="Nenhum livro conclu\u00eddo ainda.", foreground="gray")
+        self.completed_summary_lbl = ttk.Label(
+            self.tab_completed,
+            text="Nenhum livro conclu\u00eddo ainda.",
+            foreground="gray",
+        )
         self.completed_summary_lbl.pack(anchor=tk.W, pady=(6, 0))
 
         # Options Frame
-        opts_frame = ttk.LabelFrame(main_frame, text="Configura\u00e7\u00f5es de Tradu\u00e7\u00e3o (aplicadas a toda a fila)", padding="10")
+        opts_frame = ttk.LabelFrame(
+            main_frame,
+            text="Configura\u00e7\u00f5es de Tradu\u00e7\u00e3o (aplicadas a toda a fila)",
+            padding="10",
+        )
         opts_frame.pack(fill=tk.X, pady=(0, 10))
 
         # Engine Selection
@@ -918,7 +1061,9 @@ class TranslatorApp(tk.Tk):
         self.model_frame = ttk.Frame(opts_frame)
         self.model_frame.pack(fill=tk.X, pady=4)
         ttk.Label(self.model_frame, text="Modelo de IA:", width=18).pack(side=tk.LEFT)
-        self.model_var = tk.StringVar(value=ENGINE_MODELS["Codex CLI (ChatGPT Plus)"][0])
+        self.model_var = tk.StringVar(
+            value=ENGINE_MODELS["Codex CLI (ChatGPT Plus)"][0]
+        )
         self.model_combo = ttk.Combobox(
             self.model_frame,
             textvariable=self.model_var,
@@ -930,7 +1075,9 @@ class TranslatorApp(tk.Tk):
         # Effort Selection (Reasoning Effort)
         self.effort_frame = ttk.Frame(opts_frame)
         self.effort_frame.pack(fill=tk.X, pady=4)
-        ttk.Label(self.effort_frame, text="Esforço (Reasoning):", width=18).pack(side=tk.LEFT)
+        ttk.Label(self.effort_frame, text="Esforço (Reasoning):", width=18).pack(
+            side=tk.LEFT
+        )
         self.effort_var = tk.StringVar(value="medium")
         self.effort_combo = ttk.Combobox(
             self.effort_frame,
@@ -949,9 +1096,13 @@ class TranslatorApp(tk.Tk):
         # API Key row
         self.key_frame = ttk.Frame(opts_frame)
         self.key_frame.pack(fill=tk.X, pady=4)
-        ttk.Label(self.key_frame, text="Chave de API (Key):", width=18).pack(side=tk.LEFT)
+        ttk.Label(self.key_frame, text="Chave de API (Key):", width=18).pack(
+            side=tk.LEFT
+        )
         self.key_var = tk.StringVar(value=load_saved_key())
-        self.key_entry = ttk.Entry(self.key_frame, textvariable=self.key_var, show="*", width=40)
+        self.key_entry = ttk.Entry(
+            self.key_frame, textvariable=self.key_var, show="*", width=40
+        )
         self.key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         # Language row
@@ -961,13 +1112,19 @@ class TranslatorApp(tk.Tk):
         self.lang_var = tk.StringVar(value="pt-br")
         lang_entry = ttk.Entry(row3, textvariable=self.lang_var, width=15)
         lang_entry.pack(side=tk.LEFT)
-        ttk.Label(row3, text="  (ex: pt-br, Portuguese, en, es, fr)", foreground="gray").pack(side=tk.LEFT)
+        ttk.Label(
+            row3, text="  (ex: pt-br, Portuguese, en, es, fr)", foreground="gray"
+        ).pack(side=tk.LEFT)
 
         # Checkboxes
         row4 = ttk.Frame(opts_frame)
         row4.pack(fill=tk.X, pady=(6, 2))
         self.single_var = tk.BooleanVar(value=True)
-        chk_single = ttk.Checkbutton(row4, text="Apenas tradu\u00e7\u00e3o (n\u00e3o bil\u00edngue)", variable=self.single_var)
+        chk_single = ttk.Checkbutton(
+            row4,
+            text="Apenas tradu\u00e7\u00e3o (n\u00e3o bil\u00edngue)",
+            variable=self.single_var,
+        )
         chk_single.pack(side=tk.LEFT)
 
         row5 = ttk.Frame(opts_frame)
@@ -1001,9 +1158,15 @@ class TranslatorApp(tk.Tk):
         row9.pack(fill=tk.X, pady=(4, 2))
         ttk.Label(row9, text="Entregar EPUB de PDF em:").pack(side=tk.LEFT)
         self.deliver_dir = tk.StringVar(value="")
-        ttk.Entry(row9, textvariable=self.deliver_dir, width=34).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(row9, text="Escolher...", command=self._choose_deliver_dir).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Label(row9, text="(opcional; copia segura, sem upload)", foreground="gray").pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Entry(row9, textvariable=self.deliver_dir, width=34).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Button(row9, text="Escolher...", command=self._choose_deliver_dir).pack(
+            side=tk.LEFT, padx=(6, 0)
+        )
+        ttk.Label(
+            row9, text="(opcional; copia segura, sem upload)", foreground="gray"
+        ).pack(side=tk.LEFT, padx=(6, 0))
 
         row8 = ttk.Frame(opts_frame)
         row8.pack(fill=tk.X, pady=(4, 2))
@@ -1069,8 +1232,12 @@ class TranslatorApp(tk.Tk):
         log_frame = ttk.LabelFrame(main_frame, text="Progresso / Terminal", padding="6")
         log_frame.pack(fill=tk.BOTH, expand=True)
 
-        self.log_text = tk.Text(log_frame, wrap=tk.WORD, font=("Consolas", 9), bg="#1e1e1e", fg="#d4d4d4")
-        scrollbar = ttk.Scrollbar(log_frame, orient=tk.VERTICAL, command=self.log_text.yview)
+        self.log_text = tk.Text(
+            log_frame, wrap=tk.WORD, font=("Consolas", 9), bg="#1e1e1e", fg="#d4d4d4"
+        )
+        scrollbar = ttk.Scrollbar(
+            log_frame, orient=tk.VERTICAL, command=self.log_text.yview
+        )
         self.log_text.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -1079,7 +1246,12 @@ class TranslatorApp(tk.Tk):
 
     def on_engine_change(self, event=None):
         engine = self.engine_var.get()
-        if "Grátis" in engine or "Gratis" in engine or "Codex" in engine or "Antigravity" in engine:
+        if (
+            "Grátis" in engine
+            or "Gratis" in engine
+            or "Codex" in engine
+            or "Antigravity" in engine
+        ):
             self.key_entry.configure(state=tk.DISABLED)
         else:
             self.key_entry.configure(state=tk.NORMAL)
@@ -1110,7 +1282,10 @@ class TranslatorApp(tk.Tk):
     # ------------------------------------------------------------------
     def add_files(self):
         types = [
-            ("Livros e Documentos (*.epub;*.pdf;*.txt;*.md;*.srt)", "*.epub;*.pdf;*.txt;*.md;*.srt"),
+            (
+                "Livros e Documentos (*.epub;*.pdf;*.txt;*.md;*.srt)",
+                "*.epub;*.pdf;*.txt;*.md;*.srt",
+            ),
             ("ePub (*.epub)", "*.epub"),
             ("PDF (*.pdf)", "*.pdf"),
             ("Texto / Markdown (*.txt;*.md)", "*.txt;*.md"),
@@ -1132,7 +1307,9 @@ class TranslatorApp(tk.Tk):
         for path in chosen:
             if path in existing:
                 continue
-            self.book_queue.append({"path": path, "status": STATUS_PENDENTE, "percent": None})
+            self.book_queue.append(
+                {"path": path, "status": STATUS_PENDENTE, "percent": None}
+            )
             existing.add(path)
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
@@ -1143,7 +1320,9 @@ class TranslatorApp(tk.Tk):
         selected = set(self.queue_listbox.curselection())
         if not selected:
             return
-        self.book_queue = [item for i, item in enumerate(self.book_queue) if i not in selected]
+        self.book_queue = [
+            item for i, item in enumerate(self.book_queue) if i not in selected
+        ]
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
 
@@ -1163,7 +1342,10 @@ class TranslatorApp(tk.Tk):
         if len(sel) != 1 or sel[0] == 0:
             return
         i = sel[0]
-        self.book_queue[i - 1], self.book_queue[i] = self.book_queue[i], self.book_queue[i - 1]
+        self.book_queue[i - 1], self.book_queue[i] = (
+            self.book_queue[i],
+            self.book_queue[i - 1],
+        )
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
         self.queue_listbox.selection_set(i - 1)
@@ -1175,7 +1357,10 @@ class TranslatorApp(tk.Tk):
         if len(sel) != 1 or sel[0] >= len(self.book_queue) - 1:
             return
         i = sel[0]
-        self.book_queue[i + 1], self.book_queue[i] = self.book_queue[i], self.book_queue[i + 1]
+        self.book_queue[i + 1], self.book_queue[i] = (
+            self.book_queue[i],
+            self.book_queue[i + 1],
+        )
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
         self.queue_listbox.selection_set(i + 1)
@@ -1188,26 +1373,41 @@ class TranslatorApp(tk.Tk):
             percent = item.get("percent")
             if item.get("status") == STATUS_CONCLUIDO and item.get("translated_path"):
                 trans_name = os.path.basename(item["translated_path"])
-                self.queue_listbox.insert(tk.END, f"{icon}  {trans_name} (conclu\u00eddo)")
+                self.queue_listbox.insert(
+                    tk.END, f"{icon}  {trans_name} (conclu\u00eddo)"
+                )
             elif queue_item_label(item):
                 suffix = f" — {percent}%" if percent is not None else ""
-                self.queue_listbox.insert(tk.END, f"{icon}  {name}{suffix} — {queue_item_label(item)}")
-            elif percent is not None and item["status"] in (STATUS_TRADUZINDO, STATUS_PAUSADO):
+                self.queue_listbox.insert(
+                    tk.END, f"{icon}  {name}{suffix} — {queue_item_label(item)}"
+                )
+            elif percent is not None and item["status"] in (
+                STATUS_TRADUZINDO,
+                STATUS_PAUSADO,
+            ):
                 self.queue_listbox.insert(tk.END, f"{icon}  {name} \u2014 {percent}%")
             else:
-                self.queue_listbox.insert(tk.END, f"{icon}  {name}{pdf_epub_label(pdf_epub_item_settings(item))}")
+                self.queue_listbox.insert(
+                    tk.END,
+                    f"{icon}  {name}{pdf_epub_label(pdf_epub_item_settings(item))}",
+                )
         total = len(self.book_queue)
         if total == 0:
             self.queue_summary_lbl.configure(text="Fila vazia.")
         else:
             self.queue_summary_lbl.configure(text=f"{total} livro(s) na fila.")
         try:
-            self.notebook.tab(self.tab_queue, text=f" \U0001f4d6 Fila de Tradu\u00e7\u00e3o ({total}) ")
+            self.notebook.tab(
+                self.tab_queue,
+                text=f" \U0001f4d6 Fila de Tradu\u00e7\u00e3o ({total}) ",
+            )
         except Exception:
             pass
 
     def _update_run_button_label(self):
-        has_paused = any(item.get("status") == STATUS_PAUSADO for item in self.book_queue)
+        has_paused = any(
+            item.get("status") == STATUS_PAUSADO for item in self.book_queue
+        )
         if self.paused or has_paused:
             self.btn_run.configure(text="\u23f5 CONTINUAR FILA")
         else:
@@ -1222,33 +1422,48 @@ class TranslatorApp(tk.Tk):
             self.completed_listbox.insert(tk.END, f"\u2714  {name}{suffix}")
         total = len(self.completed_books)
         if total == 0:
-            self.completed_summary_lbl.configure(text="Nenhum livro conclu\u00eddo ainda.")
+            self.completed_summary_lbl.configure(
+                text="Nenhum livro conclu\u00eddo ainda."
+            )
         else:
-            self.completed_summary_lbl.configure(text=f"{total} livro(s) traduzido(s) com sucesso.")
+            self.completed_summary_lbl.configure(
+                text=f"{total} livro(s) traduzido(s) com sucesso."
+            )
         try:
-            self.notebook.tab(self.tab_completed, text=f" \u2705 Livros Conclu\u00eddos ({total}) ")
+            self.notebook.tab(
+                self.tab_completed, text=f" \u2705 Livros Conclu\u00eddos ({total}) "
+            )
         except Exception:
             pass
 
     def open_completed_folder(self):
         sel = self.completed_listbox.curselection()
         if not sel:
-            messagebox.showinfo("Aviso", "Selecione um livro na lista de conclu\u00eddos.")
+            messagebox.showinfo(
+                "Aviso", "Selecione um livro na lista de conclu\u00eddos."
+            )
             return
         item = self.completed_books[sel[0]]
         path = item.get("path")
         if path and os.path.exists(path):
             norm = os.path.normpath(path)
-            subprocess.run(["explorer", f"/select,{norm}"])
+            subprocess.run(["explorer", f"/select,{norm}"], check=False)
         elif path and os.path.isdir(os.path.dirname(path)):
-            subprocess.run(["explorer", os.path.normpath(os.path.dirname(path))])
+            subprocess.run(
+                ["explorer", os.path.normpath(os.path.dirname(path))], check=False
+            )
         else:
-            messagebox.showerror("Erro", f"Arquivo n\u00e3o encontrado no disco:\n{path}")
+            messagebox.showerror(
+                "Erro", f"Arquivo n\u00e3o encontrado no disco:\n{path}"
+            )
 
     def upload_selected_completed_to_gdrive(self):
         sel = self.completed_listbox.curselection()
         if not sel:
-            messagebox.showinfo("Aviso", "Selecione um livro na lista de concluídos para enviar ao Google Drive.")
+            messagebox.showinfo(
+                "Aviso",
+                "Selecione um livro na lista de concluídos para enviar ao Google Drive.",
+            )
             return
         idx = int(sel[0])
         if 0 <= idx < len(self.completed_books):
@@ -1257,16 +1472,26 @@ class TranslatorApp(tk.Tk):
             if path and os.path.isfile(path):
                 ok = upload_to_gdrive(path, log_callback=self.log)
                 if ok:
-                    messagebox.showinfo("Sucesso", f"Livro enviado com sucesso para o Google Drive!\n{os.path.basename(path)}")
+                    messagebox.showinfo(
+                        "Sucesso",
+                        f"Livro enviado com sucesso para o Google Drive!\n{os.path.basename(path)}",
+                    )
                 else:
-                    messagebox.showwarning("Aviso", "O upload não pôde ser concluído. Verifique o console de progresso.")
+                    messagebox.showwarning(
+                        "Aviso",
+                        "O upload não pôde ser concluído. Verifique o console de progresso.",
+                    )
             else:
-                messagebox.showerror("Erro", "Arquivo traduzido não encontrado no disco.")
+                messagebox.showerror(
+                    "Erro", "Arquivo traduzido não encontrado no disco."
+                )
 
     def open_completed_file(self):
         sel = self.completed_listbox.curselection()
         if not sel:
-            messagebox.showinfo("Aviso", "Selecione um livro na lista de conclu\u00eddos.")
+            messagebox.showinfo(
+                "Aviso", "Selecione um livro na lista de conclu\u00eddos."
+            )
             return
         item = self.completed_books[sel[0]]
         path = item.get("path")
@@ -1274,9 +1499,13 @@ class TranslatorApp(tk.Tk):
             try:
                 os.startfile(os.path.normpath(path))
             except Exception as err:
-                messagebox.showerror("Erro", f"N\u00e3o foi poss\u00edvel abrir o arquivo:\n{err}")
+                messagebox.showerror(
+                    "Erro", f"N\u00e3o foi poss\u00edvel abrir o arquivo:\n{err}"
+                )
         else:
-            messagebox.showerror("Erro", f"Arquivo n\u00e3o encontrado no disco:\n{path}")
+            messagebox.showerror(
+                "Erro", f"Arquivo n\u00e3o encontrado no disco:\n{path}"
+            )
 
     def remove_completed_selected(self):
         sel = self.completed_listbox.curselection()
@@ -1355,7 +1584,9 @@ class TranslatorApp(tk.Tk):
                         "completed_at": now_str,
                     }
                     self.completed_books.append(entry)
-                    self.book_queue = [b for b in self.book_queue if b["path"] != book_path]
+                    self.book_queue = [
+                        b for b in self.book_queue if b["path"] != book_path
+                    ]
                     save_completed_state(self.completed_books)
                     save_queue_state(self.book_queue)
                     self._refresh_queue_view()
@@ -1445,25 +1676,34 @@ class TranslatorApp(tk.Tk):
         if self.queue_running:
             return
         if not self.book_queue:
-            messagebox.showerror("Aviso", "Adicione pelo menos um livro \u00e0 fila antes de continuar.")
+            messagebox.showerror(
+                "Aviso", "Adicione pelo menos um livro \u00e0 fila antes de continuar."
+            )
             return
 
         for item in self.book_queue:
             if not os.path.exists(item["path"]):
-                messagebox.showerror("Aviso", f"Arquivo n\u00e3o encontrado: {item['path']}")
+                messagebox.showerror(
+                    "Aviso", f"Arquivo n\u00e3o encontrado: {item['path']}"
+                )
                 return
 
         engine = self.engine_var.get()
         # A chave de IA so e exigida se algum item vai para um provedor: converter
         # PDF sem traduzir nao precisa de chave.
         needs_translation = any(
-            pdf_epub_item_settings(i) is None or pdf_epub_item_settings(i).mode == pej.MODE_TRANSLATE
+            pdf_epub_item_settings(i) is None
+            or pdf_epub_item_settings(i).mode == pej.MODE_TRANSLATE
             for i in self.book_queue
             if i.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO)
         )
-        if needs_translation and ("Gemini" in engine or "OpenAI" in engine or "Claude" in engine):
+        if needs_translation and (
+            "Gemini" in engine or "OpenAI" in engine or "Claude" in engine
+        ):
             if not self.key_var.get().strip():
-                messagebox.showerror("Aviso", "Por favor, insira a API Key exigida por esta ferramenta.")
+                messagebox.showerror(
+                    "Aviso", "Por favor, insira a API Key exigida por esta ferramenta."
+                )
                 return
         if not self._confirm_pdf_epub_jobs():
             return
@@ -1514,23 +1754,36 @@ class TranslatorApp(tk.Tk):
             self.last_stop_status = None
             target_item["status"] = STATUS_TRADUZINDO
             total_remaining = len(self.book_queue)
-            self.log_queue.put(("progress_label", f"Processando: {os.path.basename(book_path)} ({total_remaining} na fila)"))
+            self.log_queue.put(
+                (
+                    "progress_label",
+                    f"Processando: {os.path.basename(book_path)} ({total_remaining} na fila)",
+                )
+            )
             self._set_item_status(book_path, STATUS_TRADUZINDO, percent=0)
-            self.log(f"\n======================== {os.path.basename(book_path)} ({total_remaining} na fila) ========================\n")
+            self.log(
+                f"\n======================== {os.path.basename(book_path)} ({total_remaining} na fila) ========================\n"
+            )
 
             pdf_settings = pdf_epub_item_settings(target_item)
             if pdf_settings is not None:
-                ok, saved_book = self._run_pdf_epub_book(target_item, pdf_settings, engine, lang, api_key)
+                ok, saved_book = self._run_pdf_epub_book(
+                    target_item, pdf_settings, engine, lang, api_key
+                )
             elif "Antigravity" in engine:
                 ok = self._run_antigravity_book(book_path, lang)
                 saved_book = None
             else:
-                ok, saved_book = self._run_cli_book(book_path, engine, lang, api_key, book_path)
+                ok, saved_book = self._run_cli_book(
+                    book_path, engine, lang, api_key, book_path
+                )
 
             if self.pause_requested:
                 target_item["status"] = STATUS_PAUSADO
                 self._set_item_status(book_path, STATUS_PAUSADO)
-                self.log("\n[PAUSADO] Progresso salvo. Use 'Continuar Fila' para retomar deste ponto.\n")
+                self.log(
+                    "\n[PAUSADO] Progresso salvo. Use 'Continuar Fila' para retomar deste ponto.\n"
+                )
                 ended_in_pause = True
                 break
             elif self.stop_requested:
@@ -1546,15 +1799,19 @@ class TranslatorApp(tk.Tk):
                 target_item["status"] = STATUS_PAUSADO
                 target_item["note"] = note
                 self._set_item_status(book_path, STATUS_PAUSADO)
-                self.log(f"\n[{note.upper()}] Progresso e checkpoint preservados; nenhum arquivo foi apagado.\n")
+                self.log(
+                    f"\n[{note.upper()}] Progresso e checkpoint preservados; nenhum arquivo foi apagado.\n"
+                )
                 ended_in_pause = True
                 break
             elif ok and pdf_settings is not None:
                 # PDF -> EPUB: o PDF, o bundle e o source.md nunca sao apagados e
                 # nada sobe sozinho para a nuvem. A entrega em pasta e opcional.
                 target_item["status"] = STATUS_CONCLUIDO
-                trans_book = saved_book if saved_book and os.path.isfile(saved_book) else (
-                    find_translated_book(book_path, saved_book)
+                trans_book = (
+                    saved_book
+                    if saved_book and os.path.isfile(saved_book)
+                    else (find_translated_book(book_path, saved_book))
                 )
                 if trans_book:
                     self._deliver_if_asked(trans_book)
@@ -1562,31 +1819,47 @@ class TranslatorApp(tk.Tk):
                 else:
                     target_item["status"] = STATUS_ERRO
                     self._set_item_status(book_path, STATUS_ERRO)
-                    self.log("\n[ERRO] O processo terminou, mas nenhum EPUB foi encontrado; nada foi marcado como concluido.\n")
+                    self.log(
+                        "\n[ERRO] O processo terminou, mas nenhum EPUB foi encontrado; nada foi marcado como concluido.\n"
+                    )
             elif ok:
                 target_item["status"] = STATUS_CONCLUIDO
                 trans_book = None
                 if self.cleanup_var.get() and saved_book:
                     cleanup_book = find_translated_book(book_path, saved_book)
                     if cleanup_book:
-                        self.log("\n[LIMPEZA] Removendo livro original e arquivos tempor\u00e1rios...\n")
-                        cleanup_translation_artifacts(book_path, cleanup_book, log_callback=self.log)
+                        self.log(
+                            "\n[LIMPEZA] Removendo livro original e arquivos tempor\u00e1rios...\n"
+                        )
+                        cleanup_translation_artifacts(
+                            book_path, cleanup_book, log_callback=self.log
+                        )
                     else:
-                        self.log("\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n")
+                        self.log(
+                            "\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n"
+                        )
                 if not trans_book:
                     trans_book = find_translated_book(book_path, saved_book)
-                if getattr(self, "gdrive_var", None) and self.gdrive_var.get() and trans_book:
+                if (
+                    getattr(self, "gdrive_var", None)
+                    and self.gdrive_var.get()
+                    and trans_book
+                ):
                     upload_to_gdrive(trans_book, log_callback=self.log)
                 self.log_queue.put(("book_completed", book_path, trans_book))
             else:
                 target_item["status"] = STATUS_ERRO
                 self._set_item_status(book_path, STATUS_ERRO)
                 if not self.continue_on_error_var.get():
-                    self.log("\n[FILA INTERROMPIDA] Um livro falhou e 'Continuar mesmo se falhar' est\u00e1 desmarcado.\n")
+                    self.log(
+                        "\n[FILA INTERROMPIDA] Um livro falhou e 'Continuar mesmo se falhar' est\u00e1 desmarcado.\n"
+                    )
                     break
 
         if not ended_in_pause:
-            self.log("\n======================== Fila finalizada ========================\n")
+            self.log(
+                "\n======================== Fila finalizada ========================\n"
+            )
         self.log_queue.put(("queue_done", ended_in_pause))
 
     # ------------------------------------------------------------------
@@ -1594,7 +1867,11 @@ class TranslatorApp(tk.Tk):
     # ------------------------------------------------------------------
     def _deliver_if_asked(self, book):
         folder = getattr(self, "deliver_dir", None)
-        folder = folder.get().strip() if folder is not None and hasattr(folder, "get") else ""
+        folder = (
+            folder.get().strip()
+            if folder is not None and hasattr(folder, "get")
+            else ""
+        )
         if not folder:
             return
         try:
@@ -1649,17 +1926,22 @@ class TranslatorApp(tk.Tk):
 
     def run_sample(self, book_path, settings):
         """Amostra local de ate 2 paginas, fora da fila e sem tocar no livro final."""
-        if getattr(self, "queue_running", False) or getattr(self, "sample_running", False):
+        if getattr(self, "queue_running", False) or getattr(
+            self, "sample_running", False
+        ):
             messagebox.showinfo("Aviso", "Aguarde o processo atual terminar.")
             return
         sample = pej.PdfEpubSettings(
             mode=pej.MODE_SAMPLE,
             parser=pej.PARSER_DOCLING,
-            pages=settings.pages or pej.default_sample_pages(pej.pdf_page_count(book_path)),
+            pages=settings.pages
+            or pej.default_sample_pages(pej.pdf_page_count(book_path)),
             ocr=settings.ocr,
             ocr_lang=settings.ocr_lang,
         )
-        problems = pej.validate_settings(sample, page_count=pej.pdf_page_count(book_path))
+        problems = pej.validate_settings(
+            sample, page_count=pej.pdf_page_count(book_path)
+        )
         if problems:
             messagebox.showerror("Amostra", "\n".join(problems))
             return
@@ -1679,12 +1961,21 @@ class TranslatorApp(tk.Tk):
 
             cmd = pej.build_pdf_epub_command(VENV_PYTHON, book_path, sample)
             self.log(f"\n[AMOSTRA] {' '.join(pej.redact_command(cmd))}\n")
-            ok, _ = self._run_process(cmd, book_path, env=pej.child_environment(os.environ, sample), line_hook=hook)
+            ok, _ = self._run_process(
+                cmd,
+                book_path,
+                env=pej.child_environment(os.environ, sample),
+                line_hook=hook,
+            )
             self.sample_running = False
             if ok and found.get("source"):
-                self.log_queue.put(("sample_done", found["source"], found.get("summary") or {}))
+                self.log_queue.put(
+                    ("sample_done", found["source"], found.get("summary") or {})
+                )
             else:
-                self.log("\n[AMOSTRA] Nao foi possivel gerar a amostra; veja o log acima.\n")
+                self.log(
+                    "\n[AMOSTRA] Nao foi possivel gerar a amostra; veja o log acima.\n"
+                )
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1695,14 +1986,18 @@ class TranslatorApp(tk.Tk):
             return
         item = self.book_queue[sel[0]]
         if not pej.is_pdf(item["path"]):
-            messagebox.showinfo("Aviso", "'Transformar em EPUB' vale so para arquivos PDF.")
+            messagebox.showinfo(
+                "Aviso", "'Transformar em EPUB' vale so para arquivos PDF."
+            )
             return
         if self.queue_running:
             return
         PdfEpubDialog(self, item)
 
     def _choose_deliver_dir(self):
-        folder = filedialog.askdirectory(title="Pasta de entrega", initialdir=self.last_dir)
+        folder = filedialog.askdirectory(
+            title="Pasta de entrega", initialdir=self.last_dir
+        )
         if folder:
             self.deliver_dir.set(folder)
 
@@ -1737,14 +2032,18 @@ class TranslatorApp(tk.Tk):
             lines.append(f"  {title}")
         for alert in summary.get("alerts") or []:
             lines.append(f"ALERTA: {alert}")
-        lines.append("\nA amostra e local e separada do livro final; nada foi traduzido ou enviado.")
+        lines.append(
+            "\nA amostra e local e separada do livro final; nada foi traduzido ou enviado."
+        )
         self.log("\n[AMOSTRA] " + "\n".join(lines) + f"\nsource.md: {source_path}\n")
         lines.append("Abrir o source.md da amostra?")
         if messagebox.askyesno("Amostra pronta", "\n".join(lines)):
             try:
                 os.startfile(os.path.normpath(source_path))
             except Exception as err:
-                messagebox.showerror("Erro", f"Nao foi possivel abrir o arquivo:\n{err}")
+                messagebox.showerror(
+                    "Erro", f"Nao foi possivel abrir o arquivo:\n{err}"
+                )
 
     def deliver_selected_completed(self):
         sel = self.completed_listbox.curselection()
@@ -1755,13 +2054,18 @@ class TranslatorApp(tk.Tk):
         if not path or not os.path.isfile(path):
             messagebox.showerror("Erro", f"Arquivo nao encontrado no disco:\n{path}")
             return
-        folder = filedialog.askdirectory(title="Pasta de entrega", initialdir=self.last_dir)
+        folder = filedialog.askdirectory(
+            title="Pasta de entrega", initialdir=self.last_dir
+        )
         if not folder:
             return
         _, conflict = pej.safe_copy_target(path, folder)
         overwrite = False
         if conflict:
-            if not messagebox.askyesno("Arquivo ja existe", "Ja existe um arquivo com esse nome na pasta. Substituir?"):
+            if not messagebox.askyesno(
+                "Arquivo ja existe",
+                "Ja existe um arquivo com esse nome na pasta. Substituir?",
+            ):
                 return
             overwrite = True
         try:
@@ -1786,14 +2090,23 @@ class TranslatorApp(tk.Tk):
                 continue
             name = os.path.basename(item["path"])
             if settings.mode == pej.MODE_SAMPLE:
-                messagebox.showerror("Aviso", f"'{name}' esta em modo de amostra: use o botao de teste ou escolha converter.")
+                messagebox.showerror(
+                    "Aviso",
+                    f"'{name}' esta em modo de amostra: use o botao de teste ou escolha converter.",
+                )
                 return False
             if settings.mode == pej.MODE_TRANSLATE and "Antigravity" in engine:
-                messagebox.showerror("Aviso", f"'{name}': a rota PDF -> EPUB bilingue nao funciona com o Antigravity.")
+                messagebox.showerror(
+                    "Aviso",
+                    f"'{name}': a rota PDF -> EPUB bilingue nao funciona com o Antigravity.",
+                )
                 return False
             confirmed = False
             if settings.parser == pej.PARSER_DATALAB:
-                if not messagebox.askyesno("Enviar ao Datalab?", pej.datalab_confirmation_text(item["path"], settings)):
+                if not messagebox.askyesno(
+                    "Enviar ao Datalab?",
+                    pej.datalab_confirmation_text(item["path"], settings),
+                ):
                     return False
                 confirmed = True
                 self._datalab_ok.add(item["path"])
@@ -1805,7 +2118,12 @@ class TranslatorApp(tk.Tk):
                 remote = True  # todo provedor da lista recebe os trechos (ate o Google Tradutor)
                 if not messagebox.askyesno(
                     "Confirmar traducao",
-                    pej.translate_confirmation_text(self.lang_var.get().strip(), engine, self.model_var.get().strip(), remote),
+                    pej.translate_confirmation_text(
+                        self.lang_var.get().strip(),
+                        engine,
+                        self.model_var.get().strip(),
+                        remote,
+                    ),
                 ):
                     return False
             parsers.add(settings.parser)
@@ -1819,7 +2137,9 @@ class TranslatorApp(tk.Tk):
     def _run_antigravity_book(self, book_path, lang):
         prompt = f"Por favor, use a skill bbm-plan para traduzir o livro '{book_path}' para o idioma '{lang}'."
         self.log("Iniciando sessao do Antigravity CLI com a skill bbm-plan...\n")
-        self.log("[INFO] Pausar nao esta disponivel para o motor Antigravity (sessao interativa do agente).\n")
+        self.log(
+            "[INFO] Pausar nao esta disponivel para o motor Antigravity (sessao interativa do agente).\n"
+        )
         try:
             cmd = ["agy"]
             model = self.model_var.get().strip()
@@ -1844,11 +2164,15 @@ class TranslatorApp(tk.Tk):
         has_checkpoint = os.path.exists(chk_file)
 
         if has_checkpoint and self.resume_var.get():
-            self.log("[INFO] Checkpoint encontrado! Continuando tradu\u00e7\u00e3o de onde parou (--resume)...\n")
+            self.log(
+                "[INFO] Checkpoint encontrado! Continuando tradu\u00e7\u00e3o de onde parou (--resume)...\n"
+            )
         elif has_checkpoint and not self.resume_var.get():
             try:
                 shutil.copy2(chk_file, f"{chk_file}.bak")
-                self.log(f"[SEGURAN\u00c7A] C\u00f3pia de seguran\u00e7a do checkpoint anterior salva em {os.path.basename(chk_file)}.bak\n")
+                self.log(
+                    f"[SEGURAN\u00c7A] C\u00f3pia de seguran\u00e7a do checkpoint anterior salva em {os.path.basename(chk_file)}.bak\n"
+                )
             except Exception:
                 pass
 
@@ -1877,7 +2201,9 @@ class TranslatorApp(tk.Tk):
         env["PYTHONUNBUFFERED"] = "1"
         # CREATE_NEW_PROCESS_GROUP e necessario para poder enviar
         # CTRL_BREAK_EVENT (pausa graciosa) sem afetar este processo pai.
-        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0
+        )
         captured_saved_book = None
         try:
             self.running_proc = subprocess.Popen(
@@ -1903,7 +2229,9 @@ class TranslatorApp(tk.Tk):
                     self.last_stop_status = stop
                 if "Bilingual book saved:" in line:
                     try:
-                        captured_saved_book = line.split("Bilingual book saved:", 1)[1].strip()
+                        captured_saved_book = line.split("Bilingual book saved:", 1)[
+                            1
+                        ].strip()
                     except Exception:
                         pass
                 converted = pej.parse_saved_line(line)
@@ -1914,14 +2242,22 @@ class TranslatorApp(tk.Tk):
             self.running_proc.wait()
             ret = self.running_proc.returncode
             if self.pause_requested:
-                self.log("\n[PAUSA] Processo interrompido graciosamente para salvar o checkpoint.\n")
+                self.log(
+                    "\n[PAUSA] Processo interrompido graciosamente para salvar o checkpoint.\n"
+                )
             elif getattr(self, "last_stop_status", None):
-                self.log(f"\n[{STOP_NOTES[self.last_stop_status].upper()}] O processo parou antes de terminar o livro.\n")
+                self.log(
+                    f"\n[{STOP_NOTES[self.last_stop_status].upper()}] O processo parou antes de terminar o livro.\n"
+                )
             elif ret == 0:
-                self.log("\n[SUCESSO] Tradu\u00e7\u00e3o conclu\u00edda com \u00eaxito!\n")
+                self.log(
+                    "\n[SUCESSO] Tradu\u00e7\u00e3o conclu\u00edda com \u00eaxito!\n"
+                )
             else:
                 self.log(f"\n[FINALIZADO] Processo terminou com c\u00f3digo: {ret}\n")
-            return (ret == 0 and not getattr(self, "last_stop_status", None)), captured_saved_book
+            return (
+                ret == 0 and not getattr(self, "last_stop_status", None)
+            ), captured_saved_book
         except Exception as e:
             self.log(f"\n[ERRO]: {e}\n")
             return False, None
@@ -1933,7 +2269,9 @@ class TranslatorApp(tk.Tk):
             return
         self.pause_requested = True
         self.btn_pause.configure(state=tk.DISABLED)
-        self.log("\n[PAUSA SOLICITADA] Aguardando o livro atual salvar o progresso...\n")
+        self.log(
+            "\n[PAUSA SOLICITADA] Aguardando o livro atual salvar o progresso...\n"
+        )
         proc = self.running_proc
         if proc and proc.poll() is None:
             try:
@@ -1952,7 +2290,9 @@ class TranslatorApp(tk.Tk):
         self.pause_requested = False
         if self.running_proc and self.running_proc.poll() is None:
             self.running_proc.terminate()
-        self.log("\n[CANCELADO] Fila interrompida pelo usu\u00e1rio; livros restantes n\u00e3o ser\u00e3o traduzidos.\n")
+        self.log(
+            "\n[CANCELADO] Fila interrompida pelo usu\u00e1rio; livros restantes n\u00e3o ser\u00e3o traduzidos.\n"
+        )
 
 
 def main():
@@ -1968,7 +2308,9 @@ def main():
         except Exception:
             pass
         try:
-            messagebox.showerror("Erro ao abrir o tradutor", f"{err}\n\nDetalhes salvos em {ERROR_LOG}")
+            messagebox.showerror(
+                "Erro ao abrir o tradutor", f"{err}\n\nDetalhes salvos em {ERROR_LOG}"
+            )
         except Exception:
             pass
         raise

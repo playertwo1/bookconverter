@@ -230,7 +230,9 @@ class Codex(Base):
         # codex's stored ChatGPT session.
         super().__init__(key or "", language)
         self.reasoning_effort = reasoning_effort
-        self.server = server or CodexAppServer(binary=binary, reasoning_effort=reasoning_effort)
+        self.server = server or CodexAppServer(
+            binary=binary, reasoning_effort=reasoning_effort
+        )
         self._started = server is not None
         self.model = DEFAULT_MODEL
         self.model_list = None

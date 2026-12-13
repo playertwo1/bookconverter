@@ -994,6 +994,7 @@ def _cli(tmp_path, *args):
         capture_output=True,
         text=True,
         env=env,
+        check=False,
     )
     return proc, src.with_name(f"{src.stem}_bilingual.epub")
 
@@ -1120,6 +1121,7 @@ def test_the_flag_says_so_when_the_book_has_nowhere_to_record_it(tmp_path):
         capture_output=True,
         text=True,
         env=env,
+        check=False,
     )
 
     said = " ".join(proc.stdout.split())

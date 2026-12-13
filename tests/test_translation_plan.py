@@ -26,6 +26,18 @@ from rich.console import Console
 from rich.markup import escape
 
 from book_maker.loader.classify import PLAN_HANDOFF_EXIT_CODE
+from book_maker.loader.classify.candidates import gather_candidates
+from book_maker.loader.classify.model import (
+    PAGE_SIZE,
+    PlanClassifyError,
+    PlanClassifyFatal,
+    PlanUnresolvedError,
+    build_prompt,
+    build_schema,
+    classify_plan,
+    lint_verdicts,
+)
+from book_maker.loader.ledger import Ledger, PlanLedgerError
 from book_maker.loader.plan import (
     DisplayResolver,
     TranslationPlan,
@@ -1402,7 +1414,6 @@ class TestLoaderPlanMode:
     def test_each_file_partitioned_exactly_once(self, tmp_path):
         # The plan build, progress counting, and processing must share one
         # partition per file, not redo the work (review finding 4).
-        from collections import Counter
 
         for workers in (1, 4):
             loader, src = _make_loader(tmp_path / f"w{workers}", FakeModel)
@@ -2010,7 +2021,6 @@ class TestEpubHardening:
             assert row["samples"]
 
     def test_resume_refused_across_schema_versions(self, tmp_path):
-        import book_maker.loader.plan as plan_mod
         import book_maker.loader.epub_loader as loader_mod
 
         class ExplodesOnBeasts(FakeModel):
@@ -2224,22 +2234,6 @@ class TestEpubHardening:
 
 
 # ------------------------------------------- llm signature classification
-
-
-from book_maker.loader.classify.candidates import gather_candidates
-from book_maker.loader.classify.model import (
-    PAGE_SIZE,
-    VERDICTS,
-    PlanClassifyError,
-    PlanClassifyFatal,
-    PlanUnresolvedError,
-    build_prompt,
-    build_schema,
-    classify_plan,
-    lint_verdicts,
-    verdict_decisions,
-)
-from book_maker.loader.ledger import Ledger, PlanLedgerError, make_key
 
 
 def _ledger(rows):

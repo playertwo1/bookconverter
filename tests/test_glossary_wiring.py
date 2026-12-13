@@ -104,6 +104,7 @@ class TestTheTwoSpellings:
             cwd=REPO,
             capture_output=True,
             text=True,
+            check=False,
         )
         assert proc.returncode == 0
         flat = " ".join(proc.stdout.split())
@@ -130,6 +131,7 @@ class TestTheTwoSpellings:
             cwd=REPO,
             capture_output=True,
             text=True,
+            check=False,
         )
         assert proc.returncode != 0
         assert "Could not read --glossary" in proc.stdout + proc.stderr

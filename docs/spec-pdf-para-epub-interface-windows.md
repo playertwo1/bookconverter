@@ -25,7 +25,7 @@ Converter um PDF autorizado para EPUB fluido sem usar terminal, com capítulos n
 - Reabrir fila e comprovar que cada PDF mantém seus próprios parâmetros; jobs antigos ainda funcionam. Provar que `source.md` editado não é perdido, que reexecução não mistura amostra com conversão final e que falhas de exportação não sobrescrevem arquivo existente. Rodar EPUBCheck e conferir destinos do índice e legibilidade.
 - Aceite físico no Windows: fazer o fluxo pela GUI com PDF sintético digital e scan, sem terminal e sem serviços pagos; abrir o EPUB em leitor e importar no S25, se disponível. Registrar versão/resultado e marcar o que não for testado.
 
-Referências: [Roadmap do BookConvert](../ROADMAP.md), [guia PDF → EPUB](en/features/pdf-to-epub.md), [v1.3.0 do original](https://github.com/yihong0618/bilingual_book_maker/releases/tag/v1.3.0) e [v1.3.2 (Datalab)](https://github.com/yihong0618/bilingual_book_maker/releases/tag/v1.3.2). Esta PR é só especificação; sem implementação, instalação, chamadas externas ou mudança de configuração.
+Referências: [Roadmap do BookConvert](https://github.com/playertwo1/bookconverter/blob/main/ROADMAP.md), [guia PDF → EPUB](en/features/pdf-to-epub.md), [v1.3.0 do original](https://github.com/yihong0618/bilingual_book_maker/releases/tag/v1.3.0) e [v1.3.2 (Datalab)](https://github.com/yihong0618/bilingual_book_maker/releases/tag/v1.3.2). Esta PR é só especificação; sem implementação, instalação, chamadas externas ou mudança de configuração.
 
 ## Estado da implementação
 

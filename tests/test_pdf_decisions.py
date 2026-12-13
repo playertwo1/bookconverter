@@ -34,7 +34,6 @@ from docling_core.types.doc import (  # noqa: E402
     DoclingDocument,
     ProvenanceItem,
     Size,
-    TableCell,
     TableData,
 )
 from docling_core.types.doc.document import (  # noqa: E402
@@ -886,9 +885,9 @@ def test_the_overlay_box_lands_on_the_glyphs_of_a_turned_page(tmp_path):
     clean = page.render(scale=2).to_pil().convert("L")
 
     def ink(box):
-        l, b, r, t = box
+        left, b, r, t = box
         window = clean.crop(
-            (int(l * 2), int((height - t) * 2), int(r * 2), int((height - b) * 2))
+            (int(left * 2), int((height - t) * 2), int(r * 2), int((height - b) * 2))
         )
         return sum(1 for v in window.get_flattened_data() if v < 128)
 

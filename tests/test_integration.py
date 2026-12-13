@@ -41,6 +41,7 @@ def test_google_translate_epub(test_book_dir, tmpdir):
             "google",
         ],
         env=os.environ.copy(),
+        check=True,
     )
 
     assert os.path.isfile(os.path.join(tmpdir, "Liber_Esther_bilingual.epub"))
@@ -67,6 +68,7 @@ def test_deepl_free_translate_epub(test_book_dir, tmpdir):
             "deeplfree",
         ],
         env=os.environ.copy(),
+        check=True,
     )
 
     assert os.path.isfile(os.path.join(tmpdir, "Liber_Esther_bilingual.epub"))
@@ -97,6 +99,7 @@ def test_google_translate_txt(test_book_dir, tmpdir):
             "google",
         ],
         env=os.environ.copy(),
+        check=True,
     )
     assert os.path.isfile(os.path.join(tmpdir, "the_little_prince_bilingual.txt"))
     assert os.path.getsize(os.path.join(tmpdir, "the_little_prince_bilingual.txt")) != 0
@@ -124,6 +127,7 @@ def test_google_translate_txt_batch_size(test_book_dir, tmpdir):
             "google",
         ],
         env=os.environ.copy(),
+        check=True,
     )
 
     assert os.path.isfile(os.path.join(tmpdir, "the_little_prince_bilingual.txt"))
@@ -155,6 +159,7 @@ def test_caiyun_translate_txt(test_book_dir, tmpdir):
             "caiyun",
         ],
         env=os.environ.copy(),
+        check=True,
     )
 
     assert os.path.isfile(os.path.join(tmpdir, "the_little_prince_bilingual.txt"))
@@ -186,6 +191,7 @@ def test_deepl_translate_txt(test_book_dir, tmpdir):
             "deepl",
         ],
         env=os.environ.copy(),
+        check=True,
     )
 
     assert os.path.isfile(os.path.join(tmpdir, "the_little_prince_bilingual.txt"))
@@ -217,6 +223,7 @@ def test_deepl_translate_srt(test_book_dir, tmpdir):
             "deepl",
         ],
         env=os.environ.copy(),
+        check=True,
     )
 
     assert os.path.isfile(os.path.join(tmpdir, "Lex_Fridman_episode_322_bilingual.srt"))
@@ -251,6 +258,7 @@ def test_openai_translate_epub_zh_hans(test_book_dir, tmpdir):
             "gpt-4o-mini",
         ],
         env=os.environ.copy(),
+        check=True,
     )
     assert os.path.isfile(os.path.join(tmpdir, "lemo_bilingual.epub"))
     assert os.path.getsize(os.path.join(tmpdir, "lemo_bilingual.epub")) != 0
@@ -283,6 +291,7 @@ def test_openai_translate_epub_ja_prompt_txt(test_book_dir, tmpdir):
             "prompt_template_sample.txt",
         ],
         env=os.environ.copy(),
+        check=True,
     )
     assert os.path.isfile(os.path.join(tmpdir, "animal_farm_bilingual.epub"))
     assert os.path.getsize(os.path.join(tmpdir, "animal_farm_bilingual.epub")) != 0
@@ -315,6 +324,7 @@ def test_openai_translate_epub_ja_prompt_json(test_book_dir, tmpdir):
             "gpt-4o-mini",
         ],
         env=os.environ.copy(),
+        check=True,
     )
     assert os.path.isfile(os.path.join(tmpdir, "animal_farm_bilingual.epub"))
     assert os.path.getsize(os.path.join(tmpdir, "animal_farm_bilingual.epub")) != 0
@@ -343,6 +353,7 @@ def test_openai_translate_srt(test_book_dir, tmpdir):
             "gpt-4o-mini",
         ],
         env=os.environ.copy(),
+        check=True,
     )
     assert os.path.isfile(os.path.join(tmpdir, "Lex_Fridman_episode_322_bilingual.srt"))
     assert (

@@ -69,10 +69,10 @@ DEEPL_SUPPORTED = (
 
 def deepl_supported_target(language):
     """`deepl_target`, refusing by name what DeepL does not translate into."""
-    l = deepl_target(language)
-    if l not in DEEPL_SUPPORTED:
-        raise Exception(f"DeepL do not support {l}")
-    return l
+    lang = deepl_target(language)
+    if lang not in DEEPL_SUPPORTED:
+        raise Exception(f"DeepL do not support {lang}")
+    return lang
 
 
 class DeepL(Base):

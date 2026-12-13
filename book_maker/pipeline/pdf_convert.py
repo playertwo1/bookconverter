@@ -239,9 +239,7 @@ def convert_pdf(
     if ocr and parser == PDF_PARSER:
         check_ocr_engine("auto")
 
-    root = (
-        fresh_bundle_path(pdf, pages) if new_bundle else book_bundle_path(pdf, pages)
-    )
+    root = fresh_bundle_path(pdf, pages) if new_bundle else book_bundle_path(pdf, pages)
     bundle = Bundle(root)
     if keep_edited_source:
         if not (bundle.source.is_file() and bundle.manifest_path.is_file()):
@@ -318,8 +316,9 @@ def parse_args(argv=None):
     )
     parser.add_argument("--book_name", help="the PDF")
     parser.add_argument("--mode", choices=(job.MODE_SAMPLE, job.MODE_CONVERT))
-    parser.add_argument("--pdf-parser", dest="pdf_parser", default=PDF_PARSER,
-                        choices=job.PARSERS)
+    parser.add_argument(
+        "--pdf-parser", dest="pdf_parser", default=PDF_PARSER, choices=job.PARSERS
+    )
     parser.add_argument("--pages")
     parser.add_argument("--pdf-ocr", dest="pdf_ocr", action="store_true")
     parser.add_argument("--ocr-lang", dest="ocr_lang")
@@ -327,13 +326,19 @@ def parse_args(argv=None):
     parser.add_argument("--language", help="the book's own language tag (optional)")
     parser.add_argument("--pandoc")
     parser.add_argument("--quiet", action="store_true")
-    parser.add_argument("--confirm-datalab", dest="confirm_datalab", action="store_true")
+    parser.add_argument(
+        "--confirm-datalab", dest="confirm_datalab", action="store_true"
+    )
     parser.add_argument("--new-bundle", dest="new_bundle", action="store_true")
-    parser.add_argument("--keep-edited-source", dest="keep_edited_source",
-                        action="store_true")
+    parser.add_argument(
+        "--keep-edited-source", dest="keep_edited_source", action="store_true"
+    )
     parser.add_argument("--output-dir", dest="output_dir")
-    parser.add_argument("--check", action="store_true",
-                        help="report the missing requirements as JSON and exit")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="report the missing requirements as JSON and exit",
+    )
     return parser.parse_args(argv)
 
 
@@ -362,7 +367,9 @@ def main(argv=None):
                 quiet=options.quiet,
             )
             print(f"{job.SAMPLE_SOURCE_PREFIX} {bundle.source}")
-            print(f"{job.SAMPLE_SUMMARY_PREFIX} {json.dumps(summary, ensure_ascii=False)}")
+            print(
+                f"{job.SAMPLE_SUMMARY_PREFIX} {json.dumps(summary, ensure_ascii=False)}"
+            )
             return 0
         destination = convert_pdf(
             options.book_name,

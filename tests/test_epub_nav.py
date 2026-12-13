@@ -542,7 +542,9 @@ def test_heading_shapes_survive_translation_then_navigation(
     translate_bundle(bundle, OPTIONS, pandoc=pandoc)
     export_epub(bundle, pandoc=pandoc)
     entries = toc_entries(bundle.epub)
-    assert [label for _, label, _ in entries] == [f"{l} / 译:{l}" for l in labels]
+    assert [label for _, label, _ in entries] == [
+        f"{label} / 译:{label}" for label in labels
+    ]
     assert [href.partition("#")[2] for _, _, href in entries] == anchors
     ast = parse_markdown(pandoc, bundle.bilingual_markdown.read_text())
     divs = [b for b in ast["blocks"] if b["t"] == "Div"]

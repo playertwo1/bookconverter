@@ -1,0 +1,30 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^(test_books/|tests/fixtures/|docs/img/|README(-CN)?\.md|docs/(en|zh)/prompt\.md|prompt_template_sample\.txt)
+      - id: end-of-file-fixer
+        exclude: ^(test_books/|tests/fixtures/|requirements-pdf-cpu\.txt|COMO_USAR\.md|prompt_md\.json|\.github/workflows/release\.yaml)
+      - id: check-yaml
+        args: ["--unsafe"]
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+
+  - repo: https://github.com/psf/black-pre-commit-mirror
+    rev: 26.10.1
+    hooks:
+      - id: black
+
+  - repo: https://github.com/crate-ci/typos
+    rev: v1.16.6
+    hooks:
+      - id: typos
+        args: ["--config", "./typos.toml"]
+        exclude: ^(LICENSE$|tests/test_pdf_render\.py$|README\.md$|COMO_USAR\.md$|CHANGELOG\.md$|ROADMAP\.md$|bot/ROADMAP\.md$|docs/android/|docs/questionario/|docs/spec-.*\.md$|docs/img/architecture\.svg$|.*\.bat$|tradutor_gui\.py$|book_maker/pdf_epub_job\.py$|tests/test_gui_.*\.py$|tests/test_pdf_convert\.py$|tests/test_windows_translation_launchers\.py$)

@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 # One build per ref. Pull request builds are superseded by newer pushes;
 # builds for main and for tags are left to finish so a release is never
@@ -48,6 +47,9 @@ jobs:
   build-core:
     name: Build core (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -97,6 +99,7 @@ jobs:
           target: ${{ matrix.target }}
           platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
           cache-from: |
             type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.target }}-${{ matrix.arch }}
@@ -111,10 +114,11 @@ jobs:
 
       - name: Export digest
         if: github.event_name != 'pull_request'
+        env:
+          BUILD_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p "$RUNNER_TEMP/digests"
-          digest="${{ steps.build.outputs.digest }}"
-          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+          touch "$RUNNER_TEMP/digests/${BUILD_DIGEST#sha256:}"
 
       # `--` separates the image from the architecture, so the pattern
       # `digests--pdf--*` never picks up pdf-cuda's digests.
@@ -134,6 +138,9 @@ jobs:
     name: Build ${{ matrix.target }} (${{ matrix.arch }})
     needs: build-core
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -148,6 +155,11 @@ jobs:
     needs: build-core
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     strategy:
       matrix:
         include:
@@ -202,13 +214,36 @@ jobs:
           docker buildx imagetools create "${tags[@]}" "${sources[@]}"
 
       - name: Inspect image
-        run: docker buildx imagetools inspect "$IMAGE:${{ steps.meta.outputs.version }}"
+        id: inspect
+        env:
+          IMAGE_VERSION: ${{ steps.meta.outputs.version }}
+          MATRIX_TARGET: ${{ matrix.target }}
+        run: |
+          docker buildx imagetools inspect "$IMAGE:$IMAGE_VERSION"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$IMAGE_VERSION" --format '{{.Manifest.Digest}}')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Published Image Digest ($MATRIX_TARGET)"
+            echo "- \`$IMAGE:$IMAGE_VERSION\` -> \`$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest image build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.inspect.outputs.digest }}
+          push-to-registry: true
 
   merge-pdf:
     name: Publish ${{ matrix.target }}
     needs: build-pdf
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -254,13 +289,17 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Pull
+        env:
+          MATRIX_SUFFIX: ${{ matrix.suffix }}
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA::7}${{ matrix.suffix }}"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA::7}${MATRIX_SUFFIX}"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
           docker pull "$image"
           size=$(docker image inspect --format '{{.Size}}' "$image")
           echo "image size: $image $size bytes ($((size / 1024 / 1024)) MiB)"
-          echo "| ${{ matrix.target }} | ${{ matrix.arch }} | $((size / 1024 / 1024)) MiB |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| $MATRIX_TARGET | $MATRIX_ARCH | $((size / 1024 / 1024)) MiB |" >> "$GITHUB_STEP_SUMMARY"
 
       - name: --help
         run: |
@@ -269,14 +308,20 @@ jobs:
 
       # core carries no PDF route at all: the split is the point of it.
       - name: Python packages
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
         run: |
-          if [ "${{ matrix.target }}" = core ]; then
+          if [ "$MATRIX_TARGET" = core ]; then
             docker run --rm --entrypoint python "$IMAGE" -c "import importlib.util as u, book_maker.cli; missing = [m for m in ('docling', 'torch') if u.find_spec(m) is None]; print('absent from core:', missing); assert missing == ['docling', 'torch']"
           else
             docker run --rm --entrypoint python "$IMAGE" -c "import docling, torch; print(torch.__version__, torch.cuda.is_available())"
             # pdf must be the CPU build, pdf-cuda the CUDA 12.6 one (no GPU
             # here, so is_available() is False either way).
-            expected=${{ matrix.target == 'pdf-cuda' && '12.6' || 'None' }}
+            if [ "$MATRIX_TARGET" = pdf-cuda ]; then
+              expected="12.6"
+            else
+              expected="None"
+            fi
             docker run --rm --entrypoint python "$IMAGE" -c "import sys, torch, torchvision; print('torch.version.cuda', torch.version.cuda, 'torchvision', torchvision.__version__, sys.executable); assert str(torch.version.cuda) == '$expected'"
           fi
 

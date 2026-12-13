@@ -47,7 +47,7 @@ from ...classifier import (
     SESSION_FIRST,
     Classifier,
     Conversation,
-    can_session_classify,
+    can_session_classify as can_session_classify,
 )
 from ...session_context import estimate_tokens
 from .candidates import gather_candidates

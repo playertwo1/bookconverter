@@ -7,7 +7,7 @@ that does occur silently drops the pin the user asked for.
 
 import pytest
 
-from book_maker.glossary import Glossary, GlossaryEntry, GlossaryConflict
+from book_maker.glossary import Glossary, GlossaryEntry
 
 
 class TestParsing:

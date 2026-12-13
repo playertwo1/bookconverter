@@ -15,7 +15,7 @@ on:
 # The job's token pushes to this repository's own wiki (contents: write
 # covers <repo>.wiki.git); it is read-only on a pull request from a fork.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: publish-docs
@@ -24,6 +24,8 @@ concurrency:
 jobs:
   wiki:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -38,11 +40,11 @@ jobs:
       - name: Look for the wiki
         id: wiki
         run: |
-          if git ls-remote --exit-code -h "${{ github.server_url }}/${{ github.repository }}.wiki.git" >/dev/null 2>&1; then
+          if git ls-remote --exit-code -h "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.wiki.git" >/dev/null 2>&1; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::${{ github.repository }} has no wiki yet; create its first page to publish the docs there."
+            echo "::notice::$GITHUB_REPOSITORY has no wiki yet; create its first page to publish the docs there."
           fi
       - uses: actions/checkout@v6
         if: steps.wiki.outputs.present == 'true'
