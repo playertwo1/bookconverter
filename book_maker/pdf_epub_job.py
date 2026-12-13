@@ -289,6 +289,9 @@ def pdf_route_args(settings):
         args.append("--pdf-ocr")
         if settings.ocr_lang:
             args += ["--ocr-lang", settings.ocr_lang]
+    source_language = (settings.source_language or "").strip()
+    if source_language:
+        args += ["--source_lang", source_language]
     return args
 
 

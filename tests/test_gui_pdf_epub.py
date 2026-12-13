@@ -175,7 +175,38 @@ def test_translate_command_reuses_the_to_epub_route(pdfs):
     assert "--to-epub" in cmd and cmd[cmd.index("--pdf-parser") + 1] == "docling"
     assert "--single_translate" not in cmd and "--resume" not in cmd
     assert cmd[cmd.index("--pages") + 1] == "1-5" and "--pdf-ocr" in cmd
+    assert "--source_lang" not in cmd
     assert "python_exe" not in cmd
+
+
+def test_pdf_route_args_forwards_source_language_when_set():
+    s = job.PdfEpubSettings(mode=job.MODE_TRANSLATE, source_language=" en ")
+    args = job.pdf_route_args(s)
+    assert args[args.index("--source_lang") + 1] == "en"
+
+
+def test_pdf_route_args_omits_source_language_when_blank():
+    for blank in ("", "   "):
+        s = job.PdfEpubSettings(mode=job.MODE_TRANSLATE, source_language=blank)
+        assert "--source_lang" not in job.pdf_route_args(s)
+
+
+def test_translate_command_forwards_source_language_when_set(pdfs):
+    a, _ = pdfs
+    s = job.PdfEpubSettings(mode=job.MODE_TRANSLATE, source_language="en")
+    cmd = gui.build_pdf_epub_translate_command(
+        "py", str(a), "OpenAI (API Key)", "pt-br", s, api_key="sk-x", model="gpt-6-luna"
+    )
+    assert cmd[cmd.index("--source_lang") + 1] == "en"
+
+
+def test_translate_command_omits_source_language_when_blank(pdfs):
+    a, _ = pdfs
+    s = job.PdfEpubSettings(mode=job.MODE_TRANSLATE, source_language="   ")
+    cmd = gui.build_pdf_epub_translate_command(
+        "py", str(a), "OpenAI (API Key)", "pt-br", s, api_key="sk-x", model="gpt-6-luna"
+    )
+    assert "--source_lang" not in cmd
 
 
 def test_command_log_never_shows_a_key():
