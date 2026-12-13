@@ -1962,6 +1962,17 @@ class TranslatorApp(tk.Tk):
     # ------------------------------------------------------------------
     # Execucao da fila
     # ------------------------------------------------------------------
+    def _runnable_queue_items(self):
+        statuses = (STATUS_PENDENTE, STATUS_PAUSADO)
+        if not getattr(self, "paused", False):
+            statuses = (
+                STATUS_PENDENTE,
+                STATUS_PAUSADO,
+                STATUS_CANCELADO,
+                STATUS_ERRO,
+            )
+        return [item for item in self.book_queue if item.get("status") in statuses]
+
     def start_queue(self):
         if self.queue_running:
             return
@@ -1978,14 +1989,14 @@ class TranslatorApp(tk.Tk):
                 )
                 return
 
+        runnable = self._runnable_queue_items()
         engine = self.engine_var.get()
         # A chave de IA so e exigida se algum item vai para um provedor: converter
         # PDF sem traduzir nao precisa de chave.
         needs_translation = any(
             pdf_epub_item_settings(i) is None
             or pdf_epub_item_settings(i).mode == pej.MODE_TRANSLATE
-            for i in self.book_queue
-            if i.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO)
+            for i in runnable
         )
         if needs_translation and (
             "Gemini" in engine or "OpenAI" in engine or "Claude" in engine
@@ -1995,7 +2006,7 @@ class TranslatorApp(tk.Tk):
                     "Aviso", "Por favor, insira a API Key exigida por esta ferramenta."
                 )
                 return
-        if not self._confirm_pdf_epub_jobs():
+        if not self._confirm_pdf_epub_jobs(runnable):
             return
 
         if not self.paused:
@@ -2382,17 +2393,22 @@ class TranslatorApp(tk.Tk):
         except OSError as err:
             messagebox.showerror("Erro", f"Nao foi possivel copiar: {err}")
 
-    def _confirm_pdf_epub_jobs(self):
+    def _confirm_pdf_epub_jobs(self, items=None):
         """Pre-checagem e confirmacoes na thread principal, antes de iniciar a fila.
 
         Retorna False se algo falta ou o usuario nao confirmou: nada roda.
         """
         self._datalab_ok = set()
+        if items is None:
+            items = [
+                item
+                for item in self.book_queue
+                if item.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO)
+            ]
+        confirmed_datalab = set()
         engine = self.engine_var.get()
         parsers = set()
-        for item in self.book_queue:
-            if item.get("status") not in (STATUS_PENDENTE, STATUS_PAUSADO):
-                continue
+        for item in items:
             settings = pdf_epub_item_settings(item)
             if settings is None:
                 continue
@@ -2417,7 +2433,7 @@ class TranslatorApp(tk.Tk):
                 ):
                     return False
                 confirmed = True
-                self._datalab_ok.add(item["path"])
+                confirmed_datalab.add(item["path"])
             problems = pej.validate_settings(settings, datalab_confirmed=confirmed)
             if problems:
                 messagebox.showerror("Aviso", f"{name}:\n" + "\n".join(problems))
@@ -2440,6 +2456,7 @@ class TranslatorApp(tk.Tk):
             if not report.ok:
                 messagebox.showwarning("Requisitos do PDF", report.text())
                 return False
+        self._datalab_ok = confirmed_datalab
         return True
 
     def _run_antigravity_book(self, book_path, lang):
