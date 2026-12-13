@@ -39,6 +39,7 @@ DATALAB_KEY_VARIABLE = "DATALAB_API_KEY"
 
 # What the child prints for the GUI to read back (one per line).
 SAVED_PREFIX = "Converted book saved:"
+BILINGUAL_EPUB_SAVED_PREFIX = "Bilingual EPUB saved beside the source file:"
 SAMPLE_SOURCE_PREFIX = "BBM_SAMPLE_SOURCE:"
 SAMPLE_SUMMARY_PREFIX = "BBM_SAMPLE_SUMMARY:"
 SOURCE_EDITED_PREFIX = "BBM_SOURCE_EDITED:"
@@ -358,8 +359,9 @@ def child_environment(base_env, settings, *, datalab_key_source=None):
 # ----------------------------------------------------------------------------
 def parse_saved_line(line):
     text = (line or "").strip()
-    if text.startswith(SAVED_PREFIX):
-        return text[len(SAVED_PREFIX) :].strip() or None
+    for prefix in (SAVED_PREFIX, BILINGUAL_EPUB_SAVED_PREFIX):
+        if text.startswith(prefix):
+            return text[len(prefix) :].strip() or None
     return None
 
 
@@ -380,13 +382,28 @@ def is_source_edited_line(line):
     return (line or "").strip().startswith(SOURCE_EDITED_PREFIX)
 
 
-def converted_epub_path(pdf_path, pages=None):
-    """`<stem>_converted.epub` beside the PDF (a page selection gets its own)."""
+def _selection_stem(pdf_path, pages=None):
     stem, _ = os.path.splitext(os.path.basename(pdf_path))
     if pages:
-        stem = f"{stem}_pages-{''.join(str(pages).split())}"
+        compact = "".join(str(pages).split())
+        if compact:
+            stem = f"{stem}_pages-{compact}"
+    return stem
+
+
+def converted_epub_path(pdf_path, pages=None):
+    """`<stem>_converted.epub` beside the PDF (a page selection gets its own)."""
     return os.path.join(
-        os.path.dirname(os.path.abspath(pdf_path)), f"{stem}_converted.epub"
+        os.path.dirname(os.path.abspath(pdf_path)),
+        f"{_selection_stem(pdf_path, pages)}_converted.epub",
+    )
+
+
+def bilingual_epub_path(pdf_path, pages=None):
+    """`<stem>_bilingual.epub` beside the PDF (a page selection gets its own)."""
+    return os.path.join(
+        os.path.dirname(os.path.abspath(pdf_path)),
+        f"{_selection_stem(pdf_path, pages)}_bilingual.epub",
     )
 
 
