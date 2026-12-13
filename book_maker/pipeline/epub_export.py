@@ -8,6 +8,7 @@ was there before. It makes no model or OCR request of any kind.
 """
 
 import os
+import posixpath
 import re
 import shutil
 import xml.etree.ElementTree as ElementTree
@@ -406,7 +407,7 @@ def _check_images(archive, documents, expected_images):
                 raise PipelineError(
                     f"EPUB image {src} is a remote reference", stage=STAGE
                 )
-            resolved = str(PurePosixPath(os.path.normpath(str(root / src))))
+            resolved = posixpath.normpath(str(root / src))
             if resolved not in entries:
                 raise PipelineError(
                     f"EPUB image {src} is not in the package", stage=STAGE
