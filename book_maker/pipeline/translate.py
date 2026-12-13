@@ -445,6 +445,33 @@ def _translated_assets(bundle):
     }
 
 
+def normalize_language_tag(value):
+    """Normalize a language code, name, or TAG:NAME spec to a valid BCP 47 tag.
+
+    Returns None for empty values, `auto`, or strings that cannot be resolved
+    to a valid BCP 47 tag so an invalid value is never stamped onto XHTML or
+    OPF metadata.
+    """
+    from book_maker.utils import LANGUAGE_TAG, LANGUAGES, language_code
+
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or text.lower() == "auto":
+        return None
+    if ":" in text:
+        tag = text.partition(":")[0].strip()
+        return tag if LANGUAGE_TAG.fullmatch(tag) else None
+    if text.lower() in LANGUAGES:
+        return text
+    return language_code(text)
+
+
+def source_language_tag(options):
+    """Normalized BCP 47 tag for `--source_lang`, or None for `auto`/unknown."""
+    return normalize_language_tag(getattr(options, "source_lang", None))
+
+
 def language_tag(options):
     """The normalized target tag, resolved by the CLI's own parser."""
     from book_maker.utils import parse_language_spec
@@ -505,18 +532,22 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
         print(ENDPOINT_SWITCHED)
 
     tag = language_tag(options)
+    source_tag = source_language_tag(options)
     sample = bool(options.test)
     saved_before = _saved_batches(bundle) if resume else 0
-    bundle.update_manifest(
-        translation={
-            "fingerprint": fingerprint,
-            "content_fingerprint": content,
-            "language_tag": tag,
-            "formatter": FORMATTER_VERSION,
-            "options": option_identity(options),
-            "sample": sample,
-        }
-    )
+    translation_record = {
+        "fingerprint": fingerprint,
+        "content_fingerprint": content,
+        "language_tag": tag,
+        "formatter": FORMATTER_VERSION,
+        "options": option_identity(options),
+        "sample": sample,
+    }
+    if source_tag is not None:
+        translation_record["source_lang"] = source_tag
+    elif "source_lang" in recorded_translation:
+        translation_record["source_lang"] = None
+    bundle.update_manifest(translation=translation_record)
     bundle.set_stage(STAGE, "running", resumed=resume)
 
     completion = bundle.work_file(TRANSLATE_RESULT)
@@ -640,9 +671,9 @@ def _already_translated(bundle, manifest, stages, fingerprint, same_content=Fals
     """
     if (stages.get(STAGE) or {}).get("status") != "completed":
         return False
-    if (
-        manifest.get("translation") or {}
-    ).get("fingerprint") != fingerprint and not same_content:
+    if (manifest.get("translation") or {}).get(
+        "fingerprint"
+    ) != fingerprint and not same_content:
         return False
     if not bundle.bilingual_markdown.is_file():
         return False
