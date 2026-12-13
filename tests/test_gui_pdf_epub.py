@@ -776,6 +776,8 @@ def test_upload_selected_completed_to_gdrive_runs_in_daemon_thread(
         gdrive_uploading=False,
         log_queue=Queue(),
         log_text=log_text,
+        _append_log_text=lambda text: log_text.insert("end", text),
+        winfo_exists=lambda: True,
         after=lambda *args: None,
         _drain_log_queue=lambda: None,
     )
@@ -840,6 +842,8 @@ def test_run_sample_counts_pages_once_off_ui_thread_and_surfaces_error(
         progress_lbl=progress_lbl,
         log_queue=Queue(),
         log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        winfo_exists=lambda: True,
         after=lambda *args: None,
         _drain_log_queue=lambda: None,
     )
@@ -928,6 +932,9 @@ def test_start_queue_disables_run_button_runs_preflight_async_and_restores_on_fa
         progress_lbl=progress_lbl,
         log_queue=Queue(),
         log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        clear_log=lambda: None,
+        winfo_exists=lambda: True,
         after=lambda *args: None,
         _drain_log_queue=lambda: None,
         _refresh_queue_view=lambda: None,
@@ -985,6 +992,9 @@ def test_start_queue_runs_queue_after_async_preflight_succeeds(pdfs, monkeypatch
         progress_lbl=_FakeWidget(),
         log_queue=Queue(),
         log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        clear_log=lambda: None,
+        winfo_exists=lambda: True,
         after=lambda *args: None,
         _drain_log_queue=lambda: None,
         _refresh_queue_view=lambda: None,
@@ -1105,6 +1115,8 @@ def test_pdf_epub_dialog_check_runs_async_and_guards_destroyed_dialog(monkeypatc
     app = SimpleNamespace(
         log_queue=Queue(),
         log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        winfo_exists=lambda: True,
         after=lambda *args: None,
         _drain_log_queue=lambda: None,
     )
