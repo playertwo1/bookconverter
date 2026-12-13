@@ -939,23 +939,164 @@ class TranslatorApp(tk.Tk):
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
+        self._drain_after_id = None
+        self._sash_initialized = False
+        self._log_min_height = 120
+        self._upper_min_height = 180
+
         self.create_widgets()
         self._refresh_queue_view()
         self._refresh_completed_view()
         self._update_run_button_label()
-        self.after(100, self._drain_log_queue)
+        self._drain_after_id = self.after(100, self._drain_log_queue)
         self.log(f"Python usado para traduzir: {VENV_PYTHON}\n")
 
+    def _bind_dynamic_wrap(self, container, label, padding=16, min_wrap=120):
+        def _update_wrap(event):
+            width = max(min_wrap, event.width - padding)
+            if int(label.cget("wraplength") or 0) != width:
+                label.configure(wraplength=width)
+
+        container.bind("<Configure>", _update_wrap, add="+")
+
+    def _is_descendant(self, widget, ancestor):
+        current = widget
+        while current is not None:
+            if current == ancestor:
+                return True
+            current = getattr(current, "master", None)
+        return False
+
+    def _on_upper_mousewheel(self, event):
+        widget = getattr(event, "widget", None)
+        if widget in (
+            getattr(self, "queue_listbox", None),
+            getattr(self, "completed_listbox", None),
+            getattr(self, "log_text", None),
+        ):
+            return
+        if not self._is_descendant(widget, self.upper_container):
+            return
+        if not hasattr(self, "upper_canvas"):
+            return
+        bbox = self.upper_canvas.bbox("all")
+        if not bbox or bbox[3] <= self.upper_canvas.winfo_height():
+            return
+        if getattr(event, "num", None) == 4:
+            delta = -1
+        elif getattr(event, "num", None) == 5:
+            delta = 1
+        else:
+            delta = -1 if event.delta > 0 else 1
+        self.upper_canvas.yview_scroll(delta, "units")
+
+    def _clamp_sash(self, event=None):
+        if not hasattr(self, "paned") or len(self.paned.panes()) < 2:
+            return
+        total_h = self.paned.winfo_height()
+        if total_h <= 1:
+            return
+        sash_pad = 8
+        min_upper = min(
+            self._upper_min_height,
+            max(80, total_h - self._log_min_height - sash_pad),
+        )
+        max_sash = max(min_upper, total_h - self._log_min_height - sash_pad)
+        try:
+            if not self._sash_initialized:
+                preferred_log = max(150, int(total_h * 0.28))
+                target = max(
+                    min_upper, min(max_sash, total_h - preferred_log - sash_pad)
+                )
+                self.paned.sashpos(0, target)
+                self._sash_initialized = True
+                return
+            current = self.paned.sashpos(0)
+            clamped = max(min_upper, min(max_sash, current))
+            if clamped != current:
+                self.paned.sashpos(0, clamped)
+        except tk.TclError:
+            pass
+
+    def _append_log_text(self, text):
+        if not text:
+            return
+        self.log_text.configure(state=tk.NORMAL)
+        try:
+            self.log_text.insert(tk.END, text)
+            total_lines = int(self.log_text.index("end-1c").split(".")[0])
+            if total_lines > 1500:
+                self.log_text.delete("1.0", f"{total_lines - 1200}.0")
+            self.log_text.see(tk.END)
+        finally:
+            self.log_text.configure(state=tk.DISABLED)
+
+    def clear_log(self):
+        self.log_text.configure(state=tk.NORMAL)
+        try:
+            self.log_text.delete("1.0", tk.END)
+        finally:
+            self.log_text.configure(state=tk.DISABLED)
+
+    def copy_log(self):
+        content = self.log_text.get("1.0", "end-1c")
+        self.clipboard_clear()
+        if content:
+            self.clipboard_append(content)
+        self.update_idletasks()
+
     def create_widgets(self):
-        main_frame = ttk.Frame(self, padding="15 15 15 15")
+        main_frame = ttk.Frame(self, padding="10 10 10 10")
         main_frame.pack(fill=tk.BOTH, expand=True)
 
+        self.paned = ttk.PanedWindow(main_frame, orient=tk.VERTICAL)
+        self.paned.pack(fill=tk.BOTH, expand=True)
+
+        # Painel superior com rolagem vertical para caber em 700x580 e 150% DPI
+        self.upper_container = ttk.Frame(self.paned)
+        upper_scroll_area = ttk.Frame(self.upper_container)
+        upper_scroll_area.pack(fill=tk.BOTH, expand=True)
+
+        canvas_bg = self.style.lookup("TFrame", "background") or self.cget("bg")
+        self.upper_canvas = tk.Canvas(
+            upper_scroll_area,
+            highlightthickness=0,
+            borderwidth=0,
+            bg=canvas_bg,
+            height=320,
+        )
+        self.upper_scrollbar = ttk.Scrollbar(
+            upper_scroll_area,
+            orient=tk.VERTICAL,
+            command=self.upper_canvas.yview,
+        )
+        self.upper_canvas.configure(yscrollcommand=self.upper_scrollbar.set)
+        self.upper_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.upper_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.upper_frame = ttk.Frame(self.upper_canvas, padding="0 0 6 4")
+        self._upper_window_id = self.upper_canvas.create_window(
+            (0, 0), window=self.upper_frame, anchor="nw"
+        )
+
+        def _on_upper_frame_configure(_event):
+            self.upper_canvas.configure(scrollregion=self.upper_canvas.bbox("all"))
+
+        def _on_upper_canvas_configure(event):
+            self.upper_canvas.itemconfigure(self._upper_window_id, width=event.width)
+
+        self.upper_frame.bind("<Configure>", _on_upper_frame_configure, add="+")
+        self.upper_canvas.bind("<Configure>", _on_upper_canvas_configure, add="+")
+        self.bind("<MouseWheel>", self._on_upper_mousewheel, add="+")
+        self.bind("<Button-4>", self._on_upper_mousewheel, add="+")
+        self.bind("<Button-5>", self._on_upper_mousewheel, add="+")
+
         # Abas: Fila de Tradu\u00e7\u00e3o e Livros Conclu\u00eddos
-        self.notebook = ttk.Notebook(main_frame)
-        self.notebook.pack(fill=tk.X, pady=(0, 10))
+        self.notebook = ttk.Notebook(self.upper_frame)
+        self.notebook.pack(fill=tk.X, pady=(0, 8))
 
         # Aba 1: Fila de Tradu\u00e7\u00e3o
-        self.tab_queue = ttk.Frame(self.notebook, padding="10")
+        self.tab_queue = ttk.Frame(self.notebook, padding="8")
         self.notebook.add(
             self.tab_queue, text=" \U0001f4d6 Fila de Tradu\u00e7\u00e3o "
         )
@@ -964,7 +1105,7 @@ class TranslatorApp(tk.Tk):
         list_row.pack(fill=tk.X)
 
         self.queue_listbox = tk.Listbox(
-            list_row, height=6, font=("Consolas", 9), selectmode=tk.EXTENDED
+            list_row, height=5, font=("Consolas", 9), selectmode=tk.EXTENDED
         )
         queue_scroll = ttk.Scrollbar(
             list_row, orient=tk.VERTICAL, command=self.queue_listbox.yview
@@ -973,26 +1114,35 @@ class TranslatorApp(tk.Tk):
         queue_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.queue_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
+        self.queue_listbox.bind(
+            "<Delete>", lambda _e: (self.remove_selected(), "break")[1]
+        )
+        self.queue_listbox.bind("<Alt-Up>", lambda _e: (self.move_up(), "break")[1])
+        self.queue_listbox.bind("<Alt-Down>", lambda _e: (self.move_down(), "break")[1])
+
         queue_btns = ttk.Frame(self.tab_queue)
         queue_btns.pack(fill=tk.X, pady=(6, 0))
+        self.queue_btns = queue_btns
+        for col in range(3):
+            queue_btns.columnconfigure(col, weight=1, uniform="queue_btns")
 
         ttk.Button(
             queue_btns, text="+ Adicionar Livros...", command=self.add_files
-        ).pack(side=tk.LEFT)
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
         ttk.Button(
             queue_btns, text="Remover Selecionado(s)", command=self.remove_selected
-        ).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(queue_btns, text="Limpar Fila", command=self.clear_queue).pack(
-            side=tk.LEFT, padx=(6, 0)
+        ).grid(row=0, column=1, sticky="ew", padx=2, pady=(0, 4))
+        ttk.Button(queue_btns, text="Limpar Fila", command=self.clear_queue).grid(
+            row=0, column=2, sticky="ew", padx=(4, 0), pady=(0, 4)
         )
         ttk.Button(
             queue_btns, text="Transformar em EPUB...", command=self.open_pdf_epub_dialog
-        ).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(queue_btns, text="\u25b2 Subir", command=self.move_up).pack(
-            side=tk.LEFT, padx=(14, 0)
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 4))
+        ttk.Button(queue_btns, text="\u25b2 Subir", command=self.move_up).grid(
+            row=1, column=1, sticky="ew", padx=2
         )
-        ttk.Button(queue_btns, text="\u25bc Descer", command=self.move_down).pack(
-            side=tk.LEFT, padx=(6, 0)
+        ttk.Button(queue_btns, text="\u25bc Descer", command=self.move_down).grid(
+            row=1, column=2, sticky="ew", padx=(4, 0)
         )
 
         self.queue_summary_lbl = ttk.Label(
@@ -1001,14 +1151,14 @@ class TranslatorApp(tk.Tk):
         self.queue_summary_lbl.pack(anchor=tk.W, pady=(6, 0))
 
         # Aba 2: Livros Conclu\u00eddos
-        self.tab_completed = ttk.Frame(self.notebook, padding="10")
+        self.tab_completed = ttk.Frame(self.notebook, padding="8")
         self.notebook.add(self.tab_completed, text=" \u2705 Livros Conclu\u00eddos ")
 
         comp_row = ttk.Frame(self.tab_completed)
         comp_row.pack(fill=tk.X)
 
         self.completed_listbox = tk.Listbox(
-            comp_row, height=6, font=("Consolas", 9), selectmode=tk.SINGLE
+            comp_row, height=5, font=("Consolas", 9), selectmode=tk.SINGLE
         )
         comp_scroll = ttk.Scrollbar(
             comp_row, orient=tk.VERTICAL, command=self.completed_listbox.yview
@@ -1017,33 +1167,46 @@ class TranslatorApp(tk.Tk):
         comp_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.completed_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
+        self.completed_listbox.bind(
+            "<Double-Button-1>", lambda _e: (self.open_completed_file(), "break")[1]
+        )
+        self.completed_listbox.bind(
+            "<Return>", lambda _e: (self.open_completed_file(), "break")[1]
+        )
+        self.completed_listbox.bind(
+            "<Delete>", lambda _e: (self.remove_completed_selected(), "break")[1]
+        )
+
         comp_btns = ttk.Frame(self.tab_completed)
         comp_btns.pack(fill=tk.X, pady=(6, 0))
+        self.comp_btns = comp_btns
+        for col in range(3):
+            comp_btns.columnconfigure(col, weight=1, uniform="comp_btns")
 
         ttk.Button(
             comp_btns, text="\U0001f4c1 Abrir Pasta", command=self.open_completed_folder
-        ).pack(side=tk.LEFT)
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
         ttk.Button(
             comp_btns, text="\U0001f4d6 Abrir Arquivo", command=self.open_completed_file
-        ).pack(side=tk.LEFT, padx=(6, 0))
+        ).grid(row=0, column=1, sticky="ew", padx=2, pady=(0, 4))
         ttk.Button(
             comp_btns,
             text="\u2601\ufe0f Enviar para Google Drive",
             command=self.upload_selected_completed_to_gdrive,
-        ).pack(side=tk.LEFT, padx=(6, 0))
+        ).grid(row=0, column=2, sticky="ew", padx=(4, 0), pady=(0, 4))
         ttk.Button(
             comp_btns,
             text="Entregar em pasta...",
             command=self.deliver_selected_completed,
-        ).pack(side=tk.LEFT, padx=(6, 0))
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 4))
         ttk.Button(
             comp_btns,
             text="Remover do Hist\u00f3rico",
             command=self.remove_completed_selected,
-        ).pack(side=tk.LEFT, padx=(15, 0))
+        ).grid(row=1, column=1, sticky="ew", padx=2)
         ttk.Button(
             comp_btns, text="Limpar Hist\u00f3rico", command=self.clear_completed
-        ).pack(side=tk.LEFT, padx=(6, 0))
+        ).grid(row=1, column=2, sticky="ew", padx=(4, 0))
 
         self.completed_summary_lbl = ttk.Label(
             self.tab_completed,
@@ -1052,18 +1215,21 @@ class TranslatorApp(tk.Tk):
         )
         self.completed_summary_lbl.pack(anchor=tk.W, pady=(6, 0))
 
-        # Options Frame
+        # Options Frame (grade compacta de duas colunas)
         opts_frame = ttk.LabelFrame(
-            main_frame,
+            self.upper_frame,
             text="Configura\u00e7\u00f5es de Tradu\u00e7\u00e3o (aplicadas a toda a fila)",
-            padding="10",
+            padding="8",
         )
-        opts_frame.pack(fill=tk.X, pady=(0, 10))
+        opts_frame.pack(fill=tk.X, pady=(0, 8))
+        self.opts_frame = opts_frame
+        opts_frame.columnconfigure(0, weight=1, uniform="opts")
+        opts_frame.columnconfigure(1, weight=1, uniform="opts")
 
-        # Engine Selection
+        # Coluna esquerda: Ferramenta de IA, Modelo de IA, Esforco (Reasoning)
         row1 = ttk.Frame(opts_frame)
-        row1.pack(fill=tk.X, pady=4)
-        ttk.Label(row1, text="Ferramenta de IA:", width=18).pack(side=tk.LEFT)
+        row1.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
+        ttk.Label(row1, text="Ferramenta de IA:").pack(anchor=tk.W)
         self.engine_var = tk.StringVar(value="Codex CLI (ChatGPT Plus)")
         engine_combo = ttk.Combobox(
             row1,
@@ -1077,15 +1243,14 @@ class TranslatorApp(tk.Tk):
                 "Claude (Anthropic API Key)",
             ],
             state="readonly",
-            width=38,
+            width=28,
         )
-        engine_combo.pack(side=tk.LEFT)
+        engine_combo.pack(fill=tk.X, pady=(2, 0))
         engine_combo.bind("<<ComboboxSelected>>", self.on_engine_change)
 
-        # Model Selection
         self.model_frame = ttk.Frame(opts_frame)
-        self.model_frame.pack(fill=tk.X, pady=4)
-        ttk.Label(self.model_frame, text="Modelo de IA:", width=18).pack(side=tk.LEFT)
+        self.model_frame.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
+        ttk.Label(self.model_frame, text="Modelo de IA:").pack(anchor=tk.W)
         self.model_var = tk.StringVar(
             value=ENGINE_MODELS["Codex CLI (ChatGPT Plus)"][0]
         )
@@ -1093,16 +1258,13 @@ class TranslatorApp(tk.Tk):
             self.model_frame,
             textvariable=self.model_var,
             values=ENGINE_MODELS["Codex CLI (ChatGPT Plus)"],
-            width=38,
+            width=28,
         )
-        self.model_combo.pack(side=tk.LEFT)
+        self.model_combo.pack(fill=tk.X, pady=(2, 0))
 
-        # Effort Selection (Reasoning Effort)
         self.effort_frame = ttk.Frame(opts_frame)
-        self.effort_frame.pack(fill=tk.X, pady=4)
-        ttk.Label(self.effort_frame, text="Esforço (Reasoning):", width=18).pack(
-            side=tk.LEFT
-        )
+        self.effort_frame.grid(row=2, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
+        ttk.Label(self.effort_frame, text="Esforço (Reasoning):").pack(anchor=tk.W)
         self.effort_var = tk.StringVar(value="medium")
         self.effort_combo = ttk.Combobox(
             self.effort_frame,
@@ -1111,100 +1273,149 @@ class TranslatorApp(tk.Tk):
             state="readonly",
             width=22,
         )
-        self.effort_combo.pack(side=tk.LEFT)
-        ttk.Label(
+        self.effort_combo.pack(fill=tk.X, pady=(2, 0))
+        self.effort_hint_lbl = ttk.Label(
             self.effort_frame,
-            text="  (medium = equilibrado, low/none = rápido, high/max = profundo)",
+            text="(medium = equilibrado, low/none = rápido, high/max = profundo)",
             foreground="gray",
-        ).pack(side=tk.LEFT)
-
-        # API Key row
-        self.key_frame = ttk.Frame(opts_frame)
-        self.key_frame.pack(fill=tk.X, pady=4)
-        ttk.Label(self.key_frame, text="Chave de API (Key):", width=18).pack(
-            side=tk.LEFT
+            wraplength=260,
+            justify=tk.LEFT,
         )
+        self.effort_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(self.effort_frame, self.effort_hint_lbl)
+
+        # Coluna direita: Chave de API, Idioma de Destino, Entregar EPUB de PDF em
+        self.key_frame = ttk.Frame(opts_frame)
+        self.key_frame.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 6))
+        ttk.Label(self.key_frame, text="Chave de API (Key):").pack(anchor=tk.W)
         self.key_var = tk.StringVar(value=load_saved_key())
         self.key_entry = ttk.Entry(
-            self.key_frame, textvariable=self.key_var, show="*", width=40
+            self.key_frame, textvariable=self.key_var, show="*", width=28
         )
-        self.key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.key_entry.pack(fill=tk.X, pady=(2, 0))
 
-        # Language row
         row3 = ttk.Frame(opts_frame)
-        row3.pack(fill=tk.X, pady=4)
-        ttk.Label(row3, text="Idioma de Destino:", width=18).pack(side=tk.LEFT)
+        row3.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(0, 6))
+        ttk.Label(row3, text="Idioma de Destino:").pack(anchor=tk.W)
         self.lang_var = tk.StringVar(value="pt-br")
-        lang_entry = ttk.Entry(row3, textvariable=self.lang_var, width=15)
-        lang_entry.pack(side=tk.LEFT)
-        ttk.Label(
-            row3, text="  (ex: pt-br, Portuguese, en, es, fr)", foreground="gray"
-        ).pack(side=tk.LEFT)
-
-        # Checkboxes
-        row4 = ttk.Frame(opts_frame)
-        row4.pack(fill=tk.X, pady=(6, 2))
-        self.single_var = tk.BooleanVar(value=True)
-        chk_single = ttk.Checkbutton(
-            row4,
-            text="Apenas tradu\u00e7\u00e3o (n\u00e3o bil\u00edngue)",
-            variable=self.single_var,
+        lang_entry = ttk.Entry(row3, textvariable=self.lang_var, width=18)
+        lang_entry.pack(fill=tk.X, pady=(2, 0))
+        self.lang_hint_lbl = ttk.Label(
+            row3,
+            text="(ex: pt-br, Portuguese, en, es, fr)",
+            foreground="gray",
+            wraplength=260,
+            justify=tk.LEFT,
         )
-        chk_single.pack(side=tk.LEFT)
-
-        row5 = ttk.Frame(opts_frame)
-        row5.pack(fill=tk.X, pady=(4, 2))
-        self.resume_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            row5,
-            text="Continuar de onde parou (--resume) quando houver checkpoint salvo",
-            variable=self.resume_var,
-        ).pack(side=tk.LEFT)
-
-        row6 = ttk.Frame(opts_frame)
-        row6.pack(fill=tk.X, pady=(4, 2))
-        self.continue_on_error_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            row6,
-            text="Continuar a fila mesmo se um livro falhar",
-            variable=self.continue_on_error_var,
-        ).pack(side=tk.LEFT)
-
-        row7 = ttk.Frame(opts_frame)
-        row7.pack(fill=tk.X, pady=(4, 2))
-        self.cleanup_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            row7,
-            text="Apagar livro original e arquivos tempor\u00e1rios ao concluir (manter s\u00f3 o traduzido)",
-            variable=self.cleanup_var,
-        ).pack(side=tk.LEFT)
+        self.lang_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(row3, self.lang_hint_lbl)
 
         row9 = ttk.Frame(opts_frame)
-        row9.pack(fill=tk.X, pady=(4, 2))
-        ttk.Label(row9, text="Entregar EPUB de PDF em:").pack(side=tk.LEFT)
+        row9.grid(row=2, column=1, sticky="nsew", padx=(8, 0), pady=(0, 6))
+        ttk.Label(row9, text="Entregar EPUB de PDF em:").pack(anchor=tk.W)
+        deliver_input_row = ttk.Frame(row9)
+        deliver_input_row.pack(fill=tk.X, pady=(2, 0))
         self.deliver_dir = tk.StringVar(value="")
-        ttk.Entry(row9, textvariable=self.deliver_dir, width=34).pack(
-            side=tk.LEFT, padx=(6, 0)
+        ttk.Entry(deliver_input_row, textvariable=self.deliver_dir, width=18).pack(
+            side=tk.LEFT, fill=tk.X, expand=True
         )
-        ttk.Button(row9, text="Escolher...", command=self._choose_deliver_dir).pack(
-            side=tk.LEFT, padx=(6, 0)
+        ttk.Button(
+            deliver_input_row, text="Escolher...", command=self._choose_deliver_dir
+        ).pack(side=tk.LEFT, padx=(4, 0))
+        self.deliver_hint_lbl = ttk.Label(
+            row9,
+            text="(opcional; copia segura, sem upload)",
+            foreground="gray",
+            wraplength=260,
+            justify=tk.LEFT,
         )
-        ttk.Label(
-            row9, text="(opcional; copia segura, sem upload)", foreground="gray"
-        ).pack(side=tk.LEFT, padx=(6, 0))
+        self.deliver_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(row9, self.deliver_hint_lbl)
 
-        row8 = ttk.Frame(opts_frame)
-        row8.pack(fill=tk.X, pady=(4, 2))
+        # Separador e 5 checkboxes em grade de duas colunas
+        ttk.Separator(opts_frame, orient=tk.HORIZONTAL).grid(
+            row=3, column=0, columnspan=2, sticky="ew", pady=(2, 6)
+        )
+
+        checks_frame = ttk.Frame(opts_frame)
+        checks_frame.grid(row=4, column=0, columnspan=2, sticky="ew")
+        checks_frame.columnconfigure(0, weight=1, uniform="checks")
+        checks_frame.columnconfigure(1, weight=1, uniform="checks")
+
+        self.single_var = tk.BooleanVar(value=True)
+        self.resume_var = tk.BooleanVar(value=True)
+        self.continue_on_error_var = tk.BooleanVar(value=True)
+        self.cleanup_var = tk.BooleanVar(value=True)
         self.gdrive_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            row8,
-            text="Salvar automaticamente no Google Drive (pasta 'Livros')",
-            variable=self.gdrive_var,
-        ).pack(side=tk.LEFT)
 
-        # Buttons Frame
-        btn_frame = ttk.Frame(main_frame)
-        btn_frame.pack(fill=tk.X, pady=(5, 10))
+        check_specs = [
+            (
+                0,
+                0,
+                self.single_var,
+                "Apenas tradu\u00e7\u00e3o (n\u00e3o bil\u00edngue)",
+            ),
+            (
+                0,
+                1,
+                self.continue_on_error_var,
+                "Continuar a fila mesmo se um livro falhar",
+            ),
+            (
+                1,
+                0,
+                self.resume_var,
+                "Continuar de onde parou (--resume) quando houver checkpoint salvo",
+            ),
+            (
+                1,
+                1,
+                self.gdrive_var,
+                "Salvar automaticamente no Google Drive (pasta 'Livros')",
+            ),
+            (
+                2,
+                0,
+                self.cleanup_var,
+                "Apagar livro original e arquivos tempor\u00e1rios ao concluir (manter s\u00f3 o traduzido)",
+            ),
+        ]
+        self._option_checkbuttons = []
+        for r_idx, c_idx, var, label_text in check_specs:
+            cell = ttk.Frame(checks_frame)
+            colspan = 2 if r_idx == 2 else 1
+            padx = (
+                (0, 8)
+                if (c_idx == 0 and colspan == 1)
+                else (8, 0) if c_idx == 1 else (0, 0)
+            )
+            cell.grid(
+                row=r_idx,
+                column=c_idx,
+                columnspan=colspan,
+                sticky="nwes",
+                padx=padx,
+                pady=(0, 3),
+            )
+            chk = tk.Checkbutton(
+                cell,
+                text=label_text,
+                variable=var,
+                anchor="w",
+                justify=tk.LEFT,
+                wraplength=260 if colspan == 1 else 540,
+                bg=canvas_bg,
+                activebackground=canvas_bg,
+                highlightthickness=0,
+                bd=0,
+            )
+            chk.pack(anchor=tk.W, fill=tk.X)
+            self._bind_dynamic_wrap(cell, chk, padding=28, min_wrap=140)
+            self._option_checkbuttons.append(chk)
+
+        # Buttons Frame (fixo no rodape do painel superior para acesso imediato)
+        btn_frame = ttk.Frame(self.upper_container)
+        btn_frame.pack(fill=tk.X, pady=(6, 4))
 
         self.btn_run = tk.Button(
             btn_frame,
@@ -1250,22 +1461,65 @@ class TranslatorApp(tk.Tk):
         )
         self.btn_stop.pack(side=tk.LEFT)
 
-        self.progress_lbl = ttk.Label(btn_frame, text="", font=("Segoe UI", 9, "bold"))
-        self.progress_lbl.pack(side=tk.LEFT, padx=(15, 0))
+        self.progress_lbl = ttk.Label(
+            btn_frame,
+            text="",
+            font=("Segoe UI", 9, "bold"),
+            justify=tk.LEFT,
+            wraplength=200,
+        )
+        self.progress_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(12, 0))
 
-        # Log Console Frame
-        log_frame = ttk.LabelFrame(main_frame, text="Progresso / Terminal", padding="6")
-        log_frame.pack(fill=tk.BOTH, expand=True)
+        def _on_btn_frame_configure(event):
+            buttons_w = (
+                self.btn_run.winfo_reqwidth()
+                + self.btn_pause.winfo_reqwidth()
+                + self.btn_stop.winfo_reqwidth()
+                + 44
+            )
+            avail = max(100, event.width - buttons_w)
+            if int(self.progress_lbl.cget("wraplength") or 0) != avail:
+                self.progress_lbl.configure(wraplength=avail)
+
+        btn_frame.bind("<Configure>", _on_btn_frame_configure, add="+")
+
+        # Log Console Frame (painel inferior redimensionavel com altura minima)
+        log_frame = ttk.LabelFrame(self.paned, text="Progresso / Terminal", padding="6")
+        self.log_frame = log_frame
+
+        log_header = ttk.Frame(log_frame)
+        log_header.pack(fill=tk.X, pady=(0, 4))
+
+        self.btn_clear_log = ttk.Button(
+            log_header, text="Limpar", command=self.clear_log
+        )
+        self.btn_clear_log.pack(side=tk.RIGHT)
+        self.btn_copy_log = ttk.Button(log_header, text="Copiar", command=self.copy_log)
+        self.btn_copy_log.pack(side=tk.RIGHT, padx=(0, 6))
+
+        log_body = ttk.Frame(log_frame)
+        log_body.pack(fill=tk.BOTH, expand=True)
 
         self.log_text = tk.Text(
-            log_frame, wrap=tk.WORD, font=("Consolas", 9), bg="#1e1e1e", fg="#d4d4d4"
+            log_body,
+            wrap=tk.WORD,
+            height=6,
+            font=("Consolas", 9),
+            bg="#1e1e1e",
+            fg="#d4d4d4",
+            state=tk.DISABLED,
         )
         scrollbar = ttk.Scrollbar(
-            log_frame, orient=tk.VERTICAL, command=self.log_text.yview
+            log_body, orient=tk.VERTICAL, command=self.log_text.yview
         )
         self.log_text.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.paned.add(self.upper_container, weight=3)
+        self.paned.add(self.log_frame, weight=1)
+        self.paned.bind("<Configure>", self._clamp_sash, add="+")
+        self.paned.bind("<ButtonRelease-1>", self._clamp_sash, add="+")
 
         self.on_engine_change()
 
@@ -1374,6 +1628,8 @@ class TranslatorApp(tk.Tk):
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
         self.queue_listbox.selection_set(i - 1)
+        self.queue_listbox.activate(i - 1)
+        self.queue_listbox.see(i - 1)
 
     def move_down(self):
         if self.queue_running:
@@ -1389,6 +1645,8 @@ class TranslatorApp(tk.Tk):
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
         self.queue_listbox.selection_set(i + 1)
+        self.queue_listbox.activate(i + 1)
+        self.queue_listbox.see(i + 1)
 
     def _refresh_queue_view(self):
         self.queue_listbox.delete(0, tk.END)
@@ -1576,6 +1834,16 @@ class TranslatorApp(tk.Tk):
         save_completed_state(self.completed_books)
         self.destroy()
 
+    def destroy(self):
+        after_id = getattr(self, "_drain_after_id", None)
+        if after_id is not None:
+            self._drain_after_id = None
+            try:
+                self.after_cancel(after_id)
+            except Exception:
+                pass
+        super().destroy()
+
     def log(self, text):
         # Thread-safe: widgets Tk so podem ser alterados na thread principal
         self.log_queue.put(("log", text))
@@ -1676,12 +1944,9 @@ class TranslatorApp(tk.Tk):
             pass
         finally:
             if log_chunks:
-                self.log_text.insert(tk.END, "".join(log_chunks))
-                total_lines = int(self.log_text.index("end-1c").split(".")[0])
-                if total_lines > 1500:
-                    self.log_text.delete("1.0", f"{total_lines - 1200}.0")
-                self.log_text.see(tk.END)
-        self.after(150, self._drain_log_queue)
+                self._append_log_text("".join(log_chunks))
+        if self.winfo_exists():
+            self._drain_after_id = self.after(150, self._drain_log_queue)
 
     def _on_queue_finished(self, paused):
         self.queue_running = False
@@ -1738,7 +2003,7 @@ class TranslatorApp(tk.Tk):
                 if item["status"] in (STATUS_CANCELADO, STATUS_ERRO):
                     item["status"] = STATUS_PENDENTE
                     item["percent"] = None
-            self.log_text.delete("1.0", tk.END)
+            self.clear_log()
 
         self._refresh_queue_view()
         save_queue_state(self.book_queue)
