@@ -21,4 +21,20 @@ ot = "ot" # test fixture token
 extend-exclude = [
     "LICENSE",
     "tests/test_pdf_render.py", # base64 PDF fixtures: not words
+    # Arquivos em português deste fork (UI Windows, roadmap e docs locais)
+    "README.md",
+    "COMO_USAR.md",
+    "CHANGELOG.md",
+    "ROADMAP.md",
+    "bot/ROADMAP.md",
+    "docs/android/**",
+    "docs/questionario/**",
+    "docs/spec-*.md",
+    "docs/img/architecture.svg",
+    "*.bat",
+    "tradutor_gui.py",
+    "book_maker/pdf_epub_job.py",
+    "tests/test_gui_*.py",
+    "tests/test_pdf_convert.py",
+    "tests/test_windows_translation_launchers.py",
 ]
