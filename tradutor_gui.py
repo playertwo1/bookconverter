@@ -648,32 +648,35 @@ def get_artifacts_to_cleanup(book_path, translated_path):
     return sorted(list(to_delete))
 
 
-GDRIVE_FOLDER_ID = "1OVIEEYK-Gl8xNkkU-4sOo-Rwd09UGLm2"
+GDRIVE_FOLDER_ID_ENV = "BOOKCONVERTER_GDRIVE_FOLDER_ID"
+GDRIVE_BIN_ENV = "BOOKCONVERTER_GDRIVE_BIN"
+GDRIVE_FOLDER_ID = ""
 GDRIVE_UPLOAD_TIMEOUT = 300
 
 
+def get_gdrive_folder_id():
+    env_val = os.environ.get(GDRIVE_FOLDER_ID_ENV, "").strip()
+    if env_val:
+        return env_val
+    return (GDRIVE_FOLDER_ID or "").strip()
+
+
 def find_gdrive_cmd():
-    found = shutil.which("gdrive")
-    if found:
-        return found
-    candidates = [
-        os.path.expanduser(r"~\.gemini\antigravity\bin\gdrive.cmd"),
-        os.path.expanduser(
-            r"~\.gemini\config\plugins\gdrive\skills\gdrive\scripts\gdrive.cmd"
-        ),
-        os.path.expanduser(
-            r"~\.gemini\antigravity\plugin_data\gdrive\bin\gdrive-999922155.exe"
-        ),
-    ]
-    for c in candidates:
-        if os.path.exists(c):
-            return c
-    return "gdrive"
+    env_bin = os.environ.get(GDRIVE_BIN_ENV, "").strip()
+    if env_bin:
+        expanded = os.path.expanduser(env_bin)
+        if os.path.isfile(expanded):
+            return expanded
+        found_env = shutil.which(expanded)
+        if found_env:
+            return found_env
+        return None
+    return shutil.which("gdrive")
 
 
 def upload_to_gdrive(
     file_path,
-    folder_id=GDRIVE_FOLDER_ID,
+    folder_id=None,
     log_callback=None,
     timeout=GDRIVE_UPLOAD_TIMEOUT,
 ):
@@ -689,14 +692,31 @@ def upload_to_gdrive(
         _log(f"[GDRIVE] Arquivo nao encontrado para envio: {file_path}\n")
         return False
 
+    resolved_folder_id = (
+        get_gdrive_folder_id() if folder_id is None else str(folder_id).strip()
+    )
+    if not resolved_folder_id:
+        _log(
+            f"[GDRIVE] Pasta de destino nao configurada. Defina a variavel de ambiente {GDRIVE_FOLDER_ID_ENV} com o ID da pasta do Google Drive.\n"
+        )
+        return False
+
     gdrive_bin = find_gdrive_cmd()
+    if not gdrive_bin:
+        _log(
+            f"[GDRIVE] Executavel 'gdrive' nao encontrado no PATH. Instale o gdrive CLI ou defina a variavel de ambiente {GDRIVE_BIN_ENV}.\n"
+        )
+        return False
+
     filename = os.path.basename(file_path)
-    _log(f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta 'Livros')...\n")
+    _log(
+        f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta '{resolved_folder_id}')...\n"
+    )
 
     try:
         proc = subprocess.run(
-            [gdrive_bin, "mutate", "upload", file_path, "--parent", folder_id],
-            shell=True,
+            [gdrive_bin, "mutate", "upload", file_path, "--parent", resolved_folder_id],
+            shell=False,
             capture_output=True,
             text=True,
             check=False,
@@ -1439,8 +1459,8 @@ class TranslatorApp(tk.Tk):
         self.single_var = tk.BooleanVar(value=True)
         self.resume_var = tk.BooleanVar(value=True)
         self.continue_on_error_var = tk.BooleanVar(value=True)
-        self.cleanup_var = tk.BooleanVar(value=True)
-        self.gdrive_var = tk.BooleanVar(value=True)
+        self.cleanup_var = tk.BooleanVar(value=False)
+        self.gdrive_var = tk.BooleanVar(value=False)
 
         check_specs = [
             (
@@ -2308,22 +2328,19 @@ class TranslatorApp(tk.Tk):
                     )
             elif ok:
                 target_item["status"] = STATUS_CONCLUIDO
-                trans_book = None
+                trans_book = find_translated_book(book_path, saved_book)
                 if self.cleanup_var.get() and saved_book:
-                    cleanup_book = find_translated_book(book_path, saved_book)
-                    if cleanup_book:
+                    if trans_book:
                         self.log(
                             "\n[LIMPEZA] Removendo livro original e arquivos tempor\u00e1rios...\n"
                         )
                         cleanup_translation_artifacts(
-                            book_path, cleanup_book, log_callback=self.log
+                            book_path, trans_book, log_callback=self.log
                         )
                     else:
                         self.log(
                             "\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n"
                         )
-                if not trans_book:
-                    trans_book = find_translated_book(book_path, saved_book)
                 if (
                     getattr(self, "gdrive_var", None)
                     and self.gdrive_var.get()

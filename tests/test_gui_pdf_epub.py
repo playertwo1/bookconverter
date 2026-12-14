@@ -1034,11 +1034,13 @@ def test_upload_to_gdrive_enforces_timeout_and_logs_error(monkeypatch, tmp_path)
         seen_kwargs.update(kwargs)
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs["timeout"])
 
+    monkeypatch.setenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", "folder-timeout-test")
     monkeypatch.setattr(gui.subprocess, "run", fake_run)
     monkeypatch.setattr(gui, "find_gdrive_cmd", lambda: "gdrive")
 
     ok = gui.upload_to_gdrive(str(book), log_callback=logs.append, timeout=12)
     assert ok is False
+    assert seen_kwargs["shell"] is False
     assert seen_kwargs["timeout"] == 12
     assert any("Tempo limite excedido" in line and "12s" in line for line in logs)
 
