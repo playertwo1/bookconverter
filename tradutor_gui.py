@@ -684,32 +684,35 @@ def get_artifacts_to_cleanup(book_path, translated_path):
     return sorted(list(to_delete))
 
 
-GDRIVE_FOLDER_ID = "1OVIEEYK-Gl8xNkkU-4sOo-Rwd09UGLm2"
+GDRIVE_FOLDER_ID_ENV = "BOOKCONVERTER_GDRIVE_FOLDER_ID"
+GDRIVE_BIN_ENV = "BOOKCONVERTER_GDRIVE_BIN"
+GDRIVE_FOLDER_ID = ""
 GDRIVE_UPLOAD_TIMEOUT = 300
 
 
+def get_gdrive_folder_id():
+    env_val = os.environ.get(GDRIVE_FOLDER_ID_ENV, "").strip()
+    if env_val:
+        return env_val
+    return (GDRIVE_FOLDER_ID or "").strip()
+
+
 def find_gdrive_cmd():
-    found = shutil.which("gdrive")
-    if found:
-        return found
-    candidates = [
-        os.path.expanduser(r"~\.gemini\antigravity\bin\gdrive.cmd"),
-        os.path.expanduser(
-            r"~\.gemini\config\plugins\gdrive\skills\gdrive\scripts\gdrive.cmd"
-        ),
-        os.path.expanduser(
-            r"~\.gemini\antigravity\plugin_data\gdrive\bin\gdrive-999922155.exe"
-        ),
-    ]
-    for c in candidates:
-        if os.path.exists(c):
-            return c
-    return "gdrive"
+    env_bin = os.environ.get(GDRIVE_BIN_ENV, "").strip()
+    if env_bin:
+        expanded = os.path.expanduser(env_bin)
+        if os.path.isfile(expanded):
+            return expanded
+        found_env = shutil.which(expanded)
+        if found_env:
+            return found_env
+        return None
+    return shutil.which("gdrive")
 
 
 def upload_to_gdrive(
     file_path,
-    folder_id=GDRIVE_FOLDER_ID,
+    folder_id=None,
     log_callback=None,
     timeout=GDRIVE_UPLOAD_TIMEOUT,
 ):
@@ -725,14 +728,31 @@ def upload_to_gdrive(
         _log(f"[GDRIVE] Arquivo nao encontrado para envio: {file_path}\n")
         return False
 
+    resolved_folder_id = (
+        get_gdrive_folder_id() if folder_id is None else str(folder_id).strip()
+    )
+    if not resolved_folder_id:
+        _log(
+            f"[GDRIVE] Pasta de destino nao configurada. Defina a variavel de ambiente {GDRIVE_FOLDER_ID_ENV} com o ID da pasta do Google Drive.\n"
+        )
+        return False
+
     gdrive_bin = find_gdrive_cmd()
+    if not gdrive_bin:
+        _log(
+            f"[GDRIVE] Executavel 'gdrive' nao encontrado no PATH. Instale o gdrive CLI ou defina a variavel de ambiente {GDRIVE_BIN_ENV}.\n"
+        )
+        return False
+
     filename = os.path.basename(file_path)
-    _log(f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta 'Livros')...\n")
+    _log(
+        f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta '{resolved_folder_id}')...\n"
+    )
 
     try:
         proc = subprocess.run(
-            [gdrive_bin, "mutate", "upload", file_path, "--parent", folder_id],
-            shell=True,
+            [gdrive_bin, "mutate", "upload", file_path, "--parent", resolved_folder_id],
+            shell=False,
             capture_output=True,
             text=True,
             check=False,
@@ -827,7 +847,7 @@ class PdfEpubDialog(tk.Toplevel):
         self.resizable(False, False)
         self.transient(app)
         self.grab_set()
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         current = (
             pej.PdfEpubSettings.from_dict(item.get("pdf_epub")) or pej.PdfEpubSettings()
         )
@@ -933,6 +953,11 @@ class PdfEpubDialog(tk.Toplevel):
 
         self.parser_var.trace_add("write", self._on_parser_change)
         self._on_parser_change()
+
+    def _on_close(self):
+        if getattr(self, "_busy", False) or getattr(self.app, "sample_running", False):
+            return
+        self.destroy()
 
     def destroy(self):
         if getattr(self.app, "_pdf_epub_dialog", None) is self:
@@ -1475,8 +1500,8 @@ class TranslatorApp(tk.Tk):
         self.single_var = tk.BooleanVar(value=True)
         self.resume_var = tk.BooleanVar(value=True)
         self.continue_on_error_var = tk.BooleanVar(value=True)
-        self.cleanup_var = tk.BooleanVar(value=True)
-        self.gdrive_var = tk.BooleanVar(value=True)
+        self.cleanup_var = tk.BooleanVar(value=False)
+        self.gdrive_var = tk.BooleanVar(value=False)
 
         check_specs = [
             (
@@ -1998,6 +2023,19 @@ class TranslatorApp(tk.Tk):
                         proc.terminate()
                 except Exception:
                     pass
+        elif getattr(self, "sample_running", False):
+            if not messagebox.askyesno(
+                "Fechar aplicativo",
+                "Uma amostra de PDF ainda est\u00e1 em andamento.\n\n"
+                "Deseja interromper a amostra e fechar o aplicativo?",
+            ):
+                return
+            proc = getattr(self, "running_proc", None)
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
         save_queue_state(self.book_queue)
         save_completed_state(self.completed_books)
         self.destroy()
@@ -2151,7 +2189,11 @@ class TranslatorApp(tk.Tk):
         return [item for item in self.book_queue if item.get("status") in statuses]
 
     def start_queue(self):
-        if self.queue_running or getattr(self, "queue_checking", False):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        ):
             return
         if not self.book_queue:
             messagebox.showerror(
@@ -2363,22 +2405,19 @@ class TranslatorApp(tk.Tk):
             elif ok:
                 target_item["status"] = STATUS_CONCLUIDO
                 completed_count += 1
-                trans_book = None
+                trans_book = find_translated_book(book_path, saved_book)
                 if self.cleanup_var.get() and saved_book:
-                    cleanup_book = find_translated_book(book_path, saved_book)
-                    if cleanup_book:
+                    if trans_book:
                         self.log(
                             "\n[LIMPEZA] Removendo livro original e arquivos tempor\u00e1rios...\n"
                         )
                         cleanup_translation_artifacts(
-                            book_path, cleanup_book, log_callback=self.log
+                            book_path, trans_book, log_callback=self.log
                         )
                     else:
                         self.log(
                             "\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n"
                         )
-                if not trans_book:
-                    trans_book = find_translated_book(book_path, saved_book)
                 if (
                     getattr(self, "gdrive_var", None)
                     and self.gdrive_var.get()
@@ -2609,7 +2648,11 @@ class TranslatorApp(tk.Tk):
                 "Aviso", "'Transformar em EPUB' vale so para arquivos PDF."
             )
             return
-        if self.queue_running or getattr(self, "queue_checking", False):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        ):
             return
         self._pdf_epub_dialog = PdfEpubDialog(self, item)
 
@@ -2846,9 +2889,10 @@ class TranslatorApp(tk.Tk):
             subprocess, "CREATE_NO_WINDOW", 0
         )
         captured_saved_book = None
+        proc = None
         self.last_error_note = None
         try:
-            self.running_proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 cmd,
                 cwd=BASE_DIR,
                 env=env,
@@ -2861,7 +2905,8 @@ class TranslatorApp(tk.Tk):
                 encoding="utf-8",
                 errors="replace",
             )
-            for line in self.running_proc.stdout:
+            self.running_proc = proc
+            for line in proc.stdout:
                 self.log(line)
                 percent = parse_progress_percent(line)
                 if percent is not None:
@@ -2881,8 +2926,8 @@ class TranslatorApp(tk.Tk):
                     captured_saved_book = converted
                 if line_hook:
                     line_hook(line)
-            self.running_proc.wait()
-            ret = self.running_proc.returncode
+            proc.wait()
+            ret = proc.returncode
             if self.pause_requested:
                 self.log(
                     "\n[PAUSA] Processo interrompido graciosamente para salvar o checkpoint.\n"
@@ -2907,7 +2952,8 @@ class TranslatorApp(tk.Tk):
             self.log(f"\n[ERRO]: {e}\n")
             return False, None
         finally:
-            self.running_proc = None
+            if proc is not None and getattr(self, "running_proc", None) is proc:
+                self.running_proc = None
 
     def pause_queue(self):
         if not self.queue_running or self.pause_requested:
