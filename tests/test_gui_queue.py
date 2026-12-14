@@ -608,3 +608,187 @@ def test_upload_selected_completed_to_gdrive_uses_completed_listbox_and_path(
 
     assert uploaded == [str(translated)]
     assert len(infos) == 1
+
+
+def test_run_config_is_frozen_and_worker_never_reads_live_tk_vars(tmp_path):
+    from dataclasses import FrozenInstanceError
+    from queue import Queue
+    from types import SimpleNamespace
+
+    import pytest
+
+    cfg = gui.RunConfig(
+        engine="OpenAI (API Key)",
+        lang="pt-br",
+        api_key="sk-snap",
+        model="gpt-6-luna",
+        effort="medium",
+        deliver_dir=str(tmp_path),
+        single_mode=True,
+        resume_wanted=True,
+        continue_on_error=True,
+        cleanup=False,
+        gdrive_upload=False,
+    )
+    with pytest.raises(FrozenInstanceError):
+        cfg.lang = "en"
+
+    def forbidden():
+        raise AssertionError("Worker thread must not read live Tk variables")
+
+    book = tmp_path / "livro.epub"
+    book.write_text("orig", encoding="utf-8")
+    seen = []
+    app = SimpleNamespace(
+        book_queue=[
+            {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+        ],
+        stop_requested=False,
+        pause_requested=False,
+        engine_var=SimpleNamespace(get=forbidden),
+        lang_var=SimpleNamespace(get=forbidden),
+        key_var=SimpleNamespace(get=forbidden),
+        model_var=SimpleNamespace(get=forbidden),
+        effort_var=SimpleNamespace(get=forbidden),
+        deliver_dir=SimpleNamespace(get=forbidden),
+        single_var=SimpleNamespace(get=forbidden),
+        resume_var=SimpleNamespace(get=forbidden),
+        continue_on_error_var=SimpleNamespace(get=forbidden),
+        cleanup_var=SimpleNamespace(get=forbidden),
+        gdrive_var=SimpleNamespace(get=forbidden),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
+        ("status", target, status, percent)
+    )
+    app._run_process = lambda cmd, idx: (seen.append(cmd) or True, None)
+    app._run_cli_book = lambda *args: gui.TranslatorApp._run_cli_book(app, *args)
+
+    gui.TranslatorApp._run_queue(app, run_config=cfg)
+
+    assert len(seen) == 1
+    cmd = seen[0]
+    assert "sk-snap" in cmd
+    assert "gpt-6-luna" in cmd
+    assert "--single_translate" in cmd
+    events = list(app.log_queue.queue)
+    assert ("queue_done", False, {"completed": 1, "failed": 0, "canceled": 0}) in events
+
+
+def test_stop_translation_debounces_duplicate_and_idle_clicks():
+    from queue import Queue
+    from types import SimpleNamespace
+
+    terminated = []
+    btn_stop_states = []
+    btn_pause_states = []
+    lbl_texts = []
+    bar_calls = []
+
+    class FakeBar:
+        def configure(self, **kw):
+            bar_calls.append(("configure", kw))
+
+        def start(self, interval=None):
+            bar_calls.append(("start", interval))
+
+        def stop(self):
+            bar_calls.append(("stop", None))
+
+    app = SimpleNamespace(
+        queue_running=False,
+        stop_requested=False,
+        pause_requested=False,
+        running_proc=SimpleNamespace(
+            poll=lambda: None, terminate=lambda: terminated.append(True)
+        ),
+        btn_stop=SimpleNamespace(configure=lambda **kw: btn_stop_states.append(kw)),
+        btn_pause=SimpleNamespace(configure=lambda **kw: btn_pause_states.append(kw)),
+        progress_lbl=SimpleNamespace(configure=lambda **kw: lbl_texts.append(kw)),
+        progress_bar=FakeBar(),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+
+    # Idle click is ignored
+    gui.TranslatorApp.stop_translation(app)
+    assert app.stop_requested is False
+    assert terminated == []
+    assert list(app.log_queue.queue) == []
+
+    # Active click cancels once; duplicate click is ignored
+    app.queue_running = True
+    gui.TranslatorApp.stop_translation(app)
+    gui.TranslatorApp.stop_translation(app)
+
+    assert app.stop_requested is True
+    assert len(terminated) == 1
+    assert btn_stop_states == [{"state": gui.tk.DISABLED}]
+    assert btn_pause_states == [{"state": gui.tk.DISABLED}]
+    assert lbl_texts == [{"text": "Cancelando fila..."}]
+    assert ("configure", {"mode": "indeterminate"}) in bar_calls
+    logs = [ev[1] for ev in list(app.log_queue.queue) if ev[0] == "log"]
+    assert len(logs) == 1 and "[CANCELADO]" in logs[0]
+
+
+def test_upload_selected_completed_sets_busy_summary_and_restores_on_done(
+    monkeypatch, tmp_path
+):
+    import threading
+    from queue import Queue
+    from types import SimpleNamespace
+
+    translated = tmp_path / "obra_traduzida.epub"
+    translated.write_text("ok", encoding="utf-8")
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def fake_upload(path, log_callback=None):
+        started.set()
+        release.wait(timeout=3)
+        return True
+
+    monkeypatch.setattr(gui, "upload_to_gdrive", fake_upload)
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *args: None)
+
+    summary_texts = []
+    refreshed = []
+    btn_states = []
+
+    app = SimpleNamespace(
+        completed_listbox=SimpleNamespace(curselection=lambda: (0,)),
+        completed_books=[{"name": translated.name, "path": str(translated)}],
+        btn_gdrive_upload=SimpleNamespace(
+            configure=lambda **kw: btn_states.append(kw["state"])
+        ),
+        completed_summary_lbl=SimpleNamespace(
+            configure=lambda **kw: summary_texts.append(kw["text"])
+        ),
+        _refresh_completed_view=lambda: refreshed.append(True),
+        gdrive_uploading=False,
+        log_queue=Queue(),
+        _append_log_text=lambda text: None,
+        winfo_exists=lambda: True,
+        after=lambda *args: None,
+        _drain_log_queue=lambda: None,
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+
+    gui.TranslatorApp.upload_selected_completed_to_gdrive(app)
+    assert started.wait(timeout=3)
+    assert summary_texts == [f"Enviando '{translated.name}' para o Google Drive..."]
+    assert btn_states == [gui.tk.DISABLED]
+
+    release.set()
+    import time
+
+    deadline = time.monotonic() + 3
+    while app.log_queue.empty() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    gui.TranslatorApp._drain_log_queue(app)
+
+    assert app.gdrive_uploading is False
+    assert btn_states[-1] == gui.tk.NORMAL
+    assert refreshed == [True]

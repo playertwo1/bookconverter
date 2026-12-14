@@ -65,7 +65,7 @@ def test_provider_stop_shows_paused_not_success_and_keeps_every_file(tmp_path):
     assert book.exists() and checkpoint.exists()  # cleanup never ran
     events = list(app.log_queue.queue)
     assert "book_completed" not in [event[0] for event in events]
-    assert ("queue_done", True) in events
+    assert ("queue_done", True, {"completed": 0, "failed": 0, "canceled": 0}) in events
 
 
 def test_incomplete_block_shows_the_incomplete_label_not_success(tmp_path):
@@ -105,3 +105,46 @@ def test_paused_note_survives_save_and_load_and_is_cleared_on_retry(tmp_path):
     gui.TranslatorApp._run_queue(app)
     assert "note" not in app.book_queue[0]
     assert app.book_queue[0]["status"] == gui.STATUS_CONCLUIDO
+
+
+def test_run_queue_reports_completed_failed_and_canceled_counts(tmp_path):
+    b1 = tmp_path / "ok.epub"
+    b2 = tmp_path / "fail.epub"
+    b3 = tmp_path / "cancel.epub"
+    for b in (b1, b2, b3):
+        b.write_text("orig", encoding="utf-8")
+
+    app = SimpleNamespace(
+        book_queue=[
+            {"path": str(b1), "status": gui.STATUS_PENDENTE, "percent": None},
+            {"path": str(b2), "status": gui.STATUS_PENDENTE, "percent": None},
+            {"path": str(b3), "status": gui.STATUS_PENDENTE, "percent": None},
+        ],
+        stop_requested=False,
+        pause_requested=False,
+        engine_var=SimpleNamespace(get=lambda: "OpenAI (API Key)"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: "sk-x"),
+        cleanup_var=SimpleNamespace(get=lambda: False),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
+        ("status", target, status, percent)
+    )
+
+    def fake_run(book_path, *args):
+        if book_path == str(b1):
+            return True, None
+        if book_path == str(b2):
+            return False, None
+        app.stop_requested = True
+        return False, None
+
+    app._run_cli_book = fake_run
+
+    gui.TranslatorApp._run_queue(app)
+
+    events = list(app.log_queue.queue)
+    assert ("queue_done", False, {"completed": 1, "failed": 1, "canceled": 1}) in events
