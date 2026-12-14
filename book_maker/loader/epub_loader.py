@@ -281,6 +281,8 @@ class EPUBBookLoader(BaseBookLoader):
 
     CHECKPOINT_VERSION = 3
     CHECKPOINT_ORDER = "document"
+    CHECKPOINT_SAVE_INTERVAL = 20
+    CHECKPOINT_SAVE_SECONDS = 10.0
 
     # The `--batch-api` collection copy (`_collect_message_batch`): its
     # translations are stand-ins, so it writes no progress, recovery book
@@ -435,8 +437,11 @@ class EPUBBookLoader(BaseBookLoader):
         self.parallel_workers = 1
         self.enable_parallel = False
         self._progress_lock = Lock()
+        self._checkpoint_io_lock = Lock()
         self._pending_translation_results = {}
         self._last_saved_progress = 0
+        self._scheduled_save_progress = 0
+        self._last_save_monotonic = time.monotonic()
         self._checkpoint_job_ids = []
         self._planned_job_ids = []
         self.set_parallel_workers(parallel_workers)
@@ -2797,13 +2802,7 @@ class EPUBBookLoader(BaseBookLoader):
             )
         index += 1
 
-        if thread_safe:
-            with self._progress_lock:
-                if index % 20 == 0:
-                    self._save_progress()
-        else:
-            if index % 20 == 0:
-                self._save_progress()
+        self._maybe_save_progress()
         return index
 
     def _process_combined_paragraph(
@@ -2906,11 +2905,7 @@ class EPUBBookLoader(BaseBookLoader):
                 # Resumed from cache
                 insert(k, p, cached)
 
-        if thread_safe:
-            with self._progress_lock:
-                self._save_progress()
-        else:
-            self._save_progress()
+        self._maybe_save_progress()
         return index, processed_count
 
     def translate_paragraphs_acc(self, p_list, send_num):
@@ -3513,8 +3508,23 @@ class EPUBBookLoader(BaseBookLoader):
                 f"⚠️  Warning: {workers} workers is quite high. Consider using 2-8 workers for optimal performance."
             )
 
+    def _maybe_save_progress(self):
+        """Save a checkpoint when enough new translations or time have elapsed."""
+        with self._progress_lock:
+            new_count = len(self.p_to_save) - self._last_saved_progress
+            if new_count <= 0:
+                return
+            elapsed = time.monotonic() - self._last_save_monotonic
+            should_save = (
+                new_count >= self.CHECKPOINT_SAVE_INTERVAL
+                or elapsed >= self.CHECKPOINT_SAVE_SECONDS
+            )
+        if should_save:
+            self._save_progress()
+
     def _record_translation_result(self, index, translated_text):
         """Commit completed work as a document-ordered contiguous prefix."""
+        should_save = False
         with self._progress_lock:
             if index < len(self.p_to_save):
                 return
@@ -3523,8 +3533,20 @@ class EPUBBookLoader(BaseBookLoader):
                 self.p_to_save.append(
                     self._pending_translation_results.pop(len(self.p_to_save))
                 )
-            if len(self.p_to_save) // 20 > self._last_saved_progress // 20:
+            target = max(self._last_saved_progress, self._scheduled_save_progress)
+            if (
+                len(self.p_to_save) // self.CHECKPOINT_SAVE_INTERVAL
+                > target // self.CHECKPOINT_SAVE_INTERVAL
+            ):
+                self._scheduled_save_progress = len(self.p_to_save)
+                should_save = True
+        if should_save:
+            try:
                 self._save_progress()
+            except Exception:
+                with self._progress_lock:
+                    self._scheduled_save_progress = self._last_saved_progress
+                raise
 
     def _process_chapter_parallel(self, chapter_data):
         """Process a single chapter in parallel mode with proper accumulated_num handling."""
@@ -3878,7 +3900,10 @@ class EPUBBookLoader(BaseBookLoader):
         through the saved plan file. Returns False when the walk stopped on
         a fatal error and nothing should be submitted.
         """
-        memo = {id(self._progress_lock): self._progress_lock}
+        memo = {
+            id(self._progress_lock): self._progress_lock,
+            id(self._checkpoint_io_lock): self._checkpoint_io_lock,
+        }
         for shared in (self.translate_model, self.classify_translator):
             if shared is not None:
                 memo[id(shared)] = shared
@@ -3983,6 +4008,7 @@ class EPUBBookLoader(BaseBookLoader):
         index = 0
         p_to_save_len = len(self.p_to_save)
         self._pending_translation_results = {}
+        self._last_save_monotonic = time.monotonic()
         try:
             if self.retranslate:
                 self.retranslate_book(
@@ -4060,6 +4086,7 @@ class EPUBBookLoader(BaseBookLoader):
                                 "[bold red]Fatal translation error detected. Stopping book creation.[/bold red]"
                             )
                             chapter_pbar.close()
+                            self._save_progress()
                             return
 
                         item = future_to_item[future]
@@ -4126,6 +4153,7 @@ class EPUBBookLoader(BaseBookLoader):
                         print(
                             "[bold red]Fatal translation error detected. Stopping book creation.[/bold red]"
                         )
+                        self._save_progress()
                         return
 
                     index = self.process_item(
@@ -4144,11 +4172,14 @@ class EPUBBookLoader(BaseBookLoader):
                             "[bold red]Fatal translation error detected. Aborting book creation.[/bold red]"
                         )
                         pbar.close()
+                        self._save_progress()
                         return
 
                 # Close progress bar
                 pbar.close()
                 self._print_usage()
+            if self.accumulated_num == 1 or self.plan_mode:
+                self._save_progress()
             name, _ = os.path.splitext(self.epub_name)
             if self.batch_flag:
                 self.translate_model.batch()
@@ -4227,6 +4258,8 @@ class EPUBBookLoader(BaseBookLoader):
             self.p_to_save = state["translations"]
             self._checkpoint_job_ids = state["job_ids"]
             self._last_saved_progress = len(self.p_to_save)
+            self._scheduled_save_progress = len(self.p_to_save)
+            self._last_save_monotonic = time.monotonic()
             # plan mode (see _save_progress): which plan — overrides and
             # schema version — these slots were written under. Absent from
             # tag-mode checkpoints, and the fingerprint check that consumes
@@ -4316,32 +4349,43 @@ class EPUBBookLoader(BaseBookLoader):
             )
             raise
 
-    def _save_progress(self):
+    def _save_progress(self, force=False):
         if self._dry_run:
             return
-        completed_job_ids = self._planned_job_ids[: len(self.p_to_save)]
-        if len(completed_job_ids) != len(self.p_to_save):
-            raise ValueError(
-                "Cannot save EPUB progress before planning translation jobs"
-            )
-        try:
-            payload = {
-                "version": self.CHECKPOINT_VERSION,
-                "order": self.CHECKPOINT_ORDER,
-                "job_ids": completed_job_ids,
-                "translations": self.p_to_save,
-                # job ids bind a slot to its source text; this binds its
-                # contents to the language, prompt and model that wrote them
-                "run_fingerprint": self._run_fingerprint(),
-            }
-            if self._plan_mode and self._plan_fingerprint:
-                # job ids bind the slots to the book's text; the plan
-                # fingerprint binds them to the decisions that produced the
-                # unit list, which the same text can change between runs
-                payload["plan_fingerprint"] = self._plan_fingerprint
-            # Atomic: a failed write keeps the last valid checkpoint instead
-            # of leaving a truncated pickle that no resume can read.
-            atomic_write_bytes(self.bin_path, pickle.dumps(payload))
-            self._last_saved_progress = len(self.p_to_save)
-        except Exception as e:
-            raise Exception("can not save resume file") from e
+        with self._progress_lock:
+            count = len(self.p_to_save)
+            if not force and count <= self._last_saved_progress:
+                return
+            completed_job_ids = self._planned_job_ids[:count]
+            if len(completed_job_ids) != count:
+                raise ValueError(
+                    "Cannot save EPUB progress before planning translation jobs"
+                )
+            translations_snapshot = list(self.p_to_save)
+        with self._checkpoint_io_lock:
+            if count < self._last_saved_progress or (
+                not force and count <= self._last_saved_progress
+            ):
+                return
+            try:
+                payload = {
+                    "version": self.CHECKPOINT_VERSION,
+                    "order": self.CHECKPOINT_ORDER,
+                    "job_ids": completed_job_ids,
+                    "translations": translations_snapshot,
+                    # job ids bind a slot to its source text; this binds its
+                    # contents to the language, prompt and model that wrote them
+                    "run_fingerprint": self._run_fingerprint(),
+                }
+                if self._plan_mode and self._plan_fingerprint:
+                    # job ids bind the slots to the book's text; the plan
+                    # fingerprint binds them to the decisions that produced the
+                    # unit list, which the same text can change between runs
+                    payload["plan_fingerprint"] = self._plan_fingerprint
+                # Atomic: a failed write keeps the last valid checkpoint instead
+                # of leaving a truncated pickle that no resume can read.
+                atomic_write_bytes(self.bin_path, pickle.dumps(payload))
+                self._last_saved_progress = count
+                self._last_save_monotonic = time.monotonic()
+            except Exception as e:
+                raise Exception("can not save resume file") from e
