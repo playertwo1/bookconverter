@@ -794,3 +794,202 @@ def test_upload_selected_completed_to_gdrive_uses_completed_listbox_and_path(
 
     assert uploaded == [str(translated)]
     assert len(infos) == 1
+
+
+def test_error_and_canceled_notes_persist_and_appear_in_queue_item_label(tmp_path):
+    q_file = tmp_path / ".gui_queue.json"
+    err_book = tmp_path / "falhou.epub"
+    err_book.write_text("err", encoding="utf-8")
+    cancel_book = tmp_path / "cancelado.epub"
+    cancel_book.write_text("cancel", encoding="utf-8")
+
+    items = [
+        {
+            "path": str(err_book),
+            "status": gui.STATUS_ERRO,
+            "percent": 0,
+            "note": "Processo falhou (código 2)",
+        },
+        {
+            "path": str(cancel_book),
+            "status": gui.STATUS_CANCELADO,
+            "percent": 15,
+            "note": "Cancelado pelo usuário",
+        },
+    ]
+
+    gui.save_queue_state(items, filepath=str(q_file))
+    loaded = gui.load_saved_queue(filepath=str(q_file))
+
+    assert loaded[0]["note"] == "Processo falhou (código 2)"
+    assert loaded[1]["note"] == "Cancelado pelo usuário"
+    assert gui.queue_item_label(loaded[0]) == "Processo falhou (código 2)"
+    assert gui.queue_item_label(loaded[1]) == "Cancelado pelo usuário"
+
+
+def test_run_process_captures_nonzero_exit_and_launch_error_notes(monkeypatch):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    class FakeProc:
+        def __init__(self, returncode):
+            self.stdout = iter(["linha de log\n"])
+            self.returncode = returncode
+
+        def wait(self):
+            return self.returncode
+
+    app = SimpleNamespace(
+        pause_requested=False,
+        stop_requested=False,
+        last_stop_status=None,
+        running_proc=None,
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_percent = lambda *args: None
+
+    monkeypatch.setattr(gui.subprocess, "Popen", lambda *a, **k: FakeProc(2))
+    ok, _ = gui.TranslatorApp._run_process(app, ["py", "make_book.py"], "livro.epub")
+    assert ok is False
+    assert app.last_error_note == "Processo falhou (código 2)"
+
+    def boom(*a, **k):
+        raise FileNotFoundError("python nao encontrado")
+
+    monkeypatch.setattr(gui.subprocess, "Popen", boom)
+    ok, _ = gui.TranslatorApp._run_process(app, ["py", "make_book.py"], "livro.epub")
+    assert ok is False
+    assert "Erro ao executar" in app.last_error_note
+    assert "python nao encontrado" in app.last_error_note
+
+
+def test_run_queue_reports_counts_and_on_queue_finished_keeps_summary(
+    tmp_path, monkeypatch
+):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    ok_book = tmp_path / "ok.epub"
+    ok_book.write_text("ok", encoding="utf-8")
+    err_book = tmp_path / "err.epub"
+    err_book.write_text("err", encoding="utf-8")
+    cancel_book = tmp_path / "cancel.epub"
+    cancel_book.write_text("cancel", encoding="utf-8")
+
+    progress = {}
+    app = SimpleNamespace(
+        book_queue=[
+            {"path": str(ok_book), "status": gui.STATUS_PENDENTE, "percent": None},
+            {"path": str(err_book), "status": gui.STATUS_PENDENTE, "percent": None},
+            {"path": str(cancel_book), "status": gui.STATUS_PENDENTE, "percent": None},
+        ],
+        stop_requested=False,
+        pause_requested=False,
+        paused=False,
+        queue_running=True,
+        engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: ""),
+        cleanup_var=SimpleNamespace(get=lambda: False),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        btn_run=SimpleNamespace(configure=lambda **kw: None),
+        btn_pause=SimpleNamespace(configure=lambda **kw: None),
+        btn_stop=SimpleNamespace(configure=lambda **kw: None),
+        progress_lbl=SimpleNamespace(configure=lambda **kw: progress.update(kw)),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
+        ("status", target, status, percent)
+    )
+    app._update_run_button_label = lambda: None
+
+    def run_cli(book_path, *_args):
+        if book_path == str(ok_book):
+            return True, None
+        if book_path == str(err_book):
+            app.last_error_note = "Processo falhou (código 1)"
+            return False, None
+        app.stop_requested = True
+        return False, None
+
+    app._run_cli_book = run_cli
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **k: None)
+
+    gui.TranslatorApp._run_queue(app)
+
+    assert app.book_queue[1]["status"] == gui.STATUS_ERRO
+    assert app.book_queue[1]["note"] == "Processo falhou (código 1)"
+    assert app.book_queue[2]["status"] == gui.STATUS_CANCELADO
+    assert app.book_queue[2]["note"] == "Cancelado pelo usuário"
+
+    done_events = [e for e in list(app.log_queue.queue) if e[0] == "queue_done"]
+    assert done_events == [
+        ("queue_done", False, {"completed": 1, "failed": 1, "canceled": 1})
+    ]
+
+    gui.TranslatorApp._on_queue_finished(app, False, done_events[0][2])
+    assert progress["text"] == "Concluído: 1 sucesso(s), 1 erro(s), 1 cancelado(s)"
+
+
+def test_stop_translation_confirms_locks_buttons_and_guards_reentry(monkeypatch):
+    from types import SimpleNamespace
+
+    terminated = []
+    logs = []
+    stop_cfg = {}
+    pause_cfg = {}
+    progress_cfg = {}
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            assert stop_cfg.get("state") == gui.tk.DISABLED
+            assert pause_cfg.get("state") == gui.tk.DISABLED
+            terminated.append(True)
+
+    app = SimpleNamespace(
+        queue_running=True,
+        stop_requested=False,
+        pause_requested=False,
+        running_proc=FakeProc(),
+        btn_stop=SimpleNamespace(configure=lambda **kw: stop_cfg.update(kw)),
+        btn_pause=SimpleNamespace(configure=lambda **kw: pause_cfg.update(kw)),
+        progress_lbl=SimpleNamespace(configure=lambda **kw: progress_cfg.update(kw)),
+        log=logs.append,
+    )
+
+    asked = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda title, msg: asked.append((title, msg)) or False,
+    )
+    gui.TranslatorApp.stop_translation(app)
+    assert len(asked) == 1
+    assert "Pausar" in asked[0][1]
+    assert app.stop_requested is False
+    assert terminated == []
+    assert stop_cfg == {} and pause_cfg == {}
+
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda title, msg: asked.append((title, msg)) or True,
+    )
+    gui.TranslatorApp.stop_translation(app)
+    assert len(asked) == 2
+    assert app.stop_requested is True
+    assert stop_cfg["state"] == gui.tk.DISABLED
+    assert pause_cfg["state"] == gui.tk.DISABLED
+    assert progress_cfg["text"] == "Cancelando fila..."
+    assert terminated == [True]
+    assert any("CANCELADO" in line for line in logs)
+
+    # Re-entry guard: calling again while stop_requested is True does not prompt again
+    gui.TranslatorApp.stop_translation(app)
+    assert len(asked) == 2
+    assert terminated == [True]

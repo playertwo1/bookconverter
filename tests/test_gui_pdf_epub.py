@@ -1782,3 +1782,54 @@ def test_on_close_prompts_and_terminates_active_sample_without_pause_requested(
     assert len(saved_queue) == 1
     assert len(saved_completed) == 1
     assert destroyed == [True]
+
+def test_missing_epub_sets_persistent_note_and_retry_clears_it(
+    tmp_path, pdfs, monkeypatch
+):
+    a, _ = pdfs
+    app = _app(tmp_path, a, CONVERT, (True, str(a.with_name("nao existe.epub"))))
+    gui.TranslatorApp._run_queue(app)
+
+    item = app.book_queue[0]
+    assert item["status"] == gui.STATUS_ERRO
+    assert item["note"] == "Nenhum EPUB gerado após conversão"
+    assert gui.queue_item_label(item) == "Nenhum EPUB gerado após conversão"
+
+    state = tmp_path / "queue.json"
+    gui.save_queue_state(app.book_queue, str(state))
+    loaded = gui.load_saved_queue(str(state))
+    assert loaded[0]["note"] == "Nenhum EPUB gerado após conversão"
+    assert gui.queue_item_label(loaded[0]) == "Nenhum EPUB gerado após conversão"
+
+    saved, started = _patch_start_queue_side_effects(monkeypatch)
+    retry_app = _start_queue_app(loaded, api_key="")
+    gui.TranslatorApp._begin_queue_execution(retry_app)
+    assert loaded[0]["status"] == gui.STATUS_PENDENTE
+    assert "note" not in loaded[0]
+    assert len(saved) == 1 and len(started) == 1
+
+
+@pytest.mark.parametrize("status", [gui.STATUS_ERRO, gui.STATUS_CANCELADO])
+def test_collect_pdf_epub_parsers_defaults_to_runnable_retry_items(
+    pdfs, monkeypatch, status
+):
+    a, _ = pdfs
+    monkeypatch.setenv("DATALAB_API_KEY", "dl-secret")
+    asked = []
+    monkeypatch.setattr(
+        gui.messagebox, "askyesno", lambda t, m: asked.append(t) or True
+    )
+    item = {
+        "path": str(a),
+        "status": status,
+        "pdf_epub": job.PdfEpubSettings(
+            mode=job.MODE_CONVERT, parser=job.PARSER_DATALAB
+        ).to_dict(),
+    }
+    app = _confirm_app(item)
+
+    parsers = gui.TranslatorApp._collect_pdf_epub_parsers(app)
+
+    assert parsers == {job.PARSER_DATALAB}
+    assert app._datalab_ok == {str(a)}
+    assert len(asked) == 1 and "Datalab" in asked[0]

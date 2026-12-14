@@ -171,10 +171,46 @@ def parse_stop_status(line):
     return word if word in ENGINE_STOP_WORDS else None
 
 
+def runnable_statuses(paused=False):
+    """Status elegiveis para execucao na fila (inclui erro/cancelado fora de pausa)."""
+    if paused:
+        return (STATUS_PENDENTE, STATUS_PAUSADO)
+    return (STATUS_PENDENTE, STATUS_PAUSADO, STATUS_CANCELADO, STATUS_ERRO)
+
+
+def _format_error_note(message, max_len=120):
+    """Normaliza um motivo de erro em uma linha curta para exibir na fila."""
+    text = " ".join(str(message or "").split())
+    if not text:
+        return ""
+    if len(text) > max_len:
+        return text[: max_len - 3].rstrip() + "..."
+    return text
+
+
+def format_queue_summary(summary):
+    """Formata o resumo final da fila para exibicao persistente em progress_lbl."""
+    if not isinstance(summary, dict):
+        return ""
+    completed = int(summary.get("completed", 0) or 0)
+    failed = int(summary.get("failed", 0) or 0)
+    canceled = int(summary.get("canceled", 0) or 0)
+    if completed == 0 and failed == 0 and canceled == 0:
+        return "Fila finalizada."
+    return (
+        f"Conclu\u00eddo: {completed} sucesso(s), "
+        f"{failed} erro(s), {canceled} cancelado(s)"
+    )
+
+
 def queue_item_label(item):
-    """Texto de um item pausado por parada do provedor ou trecho incompleto."""
+    """Texto auxiliar de um item pausado, com erro ou cancelado."""
     note = item.get("note")
-    if note and item.get("status") == STATUS_PAUSADO:
+    if note and item.get("status") in (
+        STATUS_PAUSADO,
+        STATUS_ERRO,
+        STATUS_CANCELADO,
+    ):
         return note
     return None
 
@@ -1779,9 +1815,13 @@ class TranslatorApp(tk.Tk):
                     tk.END, f"{icon}  {trans_name} (conclu\u00eddo)"
                 )
             elif queue_item_label(item):
-                suffix = f" — {percent}%" if percent is not None else ""
+                suffix = (
+                    f" \u2014 {percent}%"
+                    if percent is not None and item.get("status") == STATUS_PAUSADO
+                    else ""
+                )
                 self.queue_listbox.insert(
-                    tk.END, f"{icon}  {name}{suffix} — {queue_item_label(item)}"
+                    tk.END, f"{icon}  {name}{suffix} \u2014 {queue_item_label(item)}"
                 )
             elif percent is not None and item["status"] in (
                 STATUS_TRADUZINDO,
@@ -1793,6 +1833,14 @@ class TranslatorApp(tk.Tk):
                     tk.END,
                     f"{icon}  {name}{pdf_epub_label(pdf_epub_item_settings(item))}",
                 )
+            if hasattr(self.queue_listbox, "itemconfig") and hasattr(
+                self.queue_listbox, "size"
+            ):
+                idx = self.queue_listbox.size() - 1
+                if item.get("status") == STATUS_ERRO:
+                    self.queue_listbox.itemconfig(idx, fg="#ba1a1a")
+                elif item.get("status") == STATUS_CANCELADO:
+                    self.queue_listbox.itemconfig(idx, fg="#5f5e5e")
         total = len(self.book_queue)
         if total == 0:
             self.queue_summary_lbl.configure(text="Fila vazia.")
@@ -2110,7 +2158,10 @@ class TranslatorApp(tk.Tk):
                     _, text = item
                     self.progress_lbl.configure(text=text)
                 elif kind == "queue_done":
-                    self._on_queue_finished(item[1])
+                    if len(item) > 2:
+                        self._on_queue_finished(item[1], item[2])
+                    else:
+                        self._on_queue_finished(item[1])
         except queue.Empty:
             pass
         finally:
@@ -2119,7 +2170,7 @@ class TranslatorApp(tk.Tk):
         if self.winfo_exists():
             self._drain_after_id = self.after(150, self._drain_log_queue)
 
-    def _on_queue_finished(self, paused):
+    def _on_queue_finished(self, paused, summary=None):
         self.queue_running = False
         self.paused = paused
         save_queue_state(self.book_queue)
@@ -2127,21 +2178,14 @@ class TranslatorApp(tk.Tk):
         self.btn_pause.configure(state=tk.DISABLED)
         self.btn_stop.configure(state=tk.DISABLED)
         self._update_run_button_label()
-        if not paused:
-            self.progress_lbl.configure(text="")
+        if not paused and getattr(self, "progress_lbl", None) is not None:
+            self.progress_lbl.configure(text=format_queue_summary(summary))
 
     # ------------------------------------------------------------------
     # Execucao da fila
     # ------------------------------------------------------------------
     def _runnable_queue_items(self):
-        statuses = (STATUS_PENDENTE, STATUS_PAUSADO)
-        if not getattr(self, "paused", False):
-            statuses = (
-                STATUS_PENDENTE,
-                STATUS_PAUSADO,
-                STATUS_CANCELADO,
-                STATUS_ERRO,
-            )
+        statuses = runnable_statuses(getattr(self, "paused", False))
         return [item for item in self.book_queue if item.get("status") in statuses]
 
     def start_queue(self):
@@ -2217,10 +2261,11 @@ class TranslatorApp(tk.Tk):
 
     def _begin_queue_execution(self):
         if not self.paused:
-            for item in self.book_queue:
+            for item in TranslatorApp._runnable_queue_items(self):
                 if item["status"] in (STATUS_CANCELADO, STATUS_ERRO):
                     item["status"] = STATUS_PENDENTE
                     item["percent"] = None
+                    item.pop("note", None)
             self.clear_log()
 
         self._refresh_queue_view()
@@ -2242,6 +2287,9 @@ class TranslatorApp(tk.Tk):
         lang = self.lang_var.get().strip() or "pt-br"
         api_key = self.key_var.get().strip()
         ended_in_pause = False
+        completed_count = 0
+        failed_count = 0
+        canceled_count = 0
 
         while True:
             if self.stop_requested or self.pause_requested:
@@ -2260,6 +2308,7 @@ class TranslatorApp(tk.Tk):
             book_path = target_item["path"]
             target_item.pop("note", None)
             self.last_stop_status = None
+            self.last_error_note = None
             target_item["status"] = STATUS_TRADUZINDO
             total_remaining = len(self.book_queue)
             self.log_queue.put(
@@ -2296,6 +2345,8 @@ class TranslatorApp(tk.Tk):
                 break
             elif self.stop_requested:
                 target_item["status"] = STATUS_CANCELADO
+                target_item["note"] = "Cancelado pelo usu\u00e1rio"
+                canceled_count += 1
                 self._set_item_status(book_path, STATUS_CANCELADO)
                 break
             elif getattr(self, "last_stop_status", None):
@@ -2340,16 +2391,20 @@ class TranslatorApp(tk.Tk):
                             trans_book = candidate
                 if trans_book:
                     target_item["status"] = STATUS_CONCLUIDO
+                    completed_count += 1
                     self._deliver_if_asked(trans_book)
                     self.log_queue.put(("book_completed", book_path, trans_book))
                 else:
                     target_item["status"] = STATUS_ERRO
+                    target_item["note"] = "Nenhum EPUB gerado ap\u00f3s convers\u00e3o"
+                    failed_count += 1
                     self._set_item_status(book_path, STATUS_ERRO)
                     self.log(
                         "\n[ERRO] O processo terminou, mas nenhum EPUB foi encontrado; nada foi marcado como concluido.\n"
                     )
             elif ok:
                 target_item["status"] = STATUS_CONCLUIDO
+                completed_count += 1
                 trans_book = find_translated_book(book_path, saved_book)
                 if self.cleanup_var.get() and saved_book:
                     if trans_book:
@@ -2372,6 +2427,11 @@ class TranslatorApp(tk.Tk):
                 self.log_queue.put(("book_completed", book_path, trans_book))
             else:
                 target_item["status"] = STATUS_ERRO
+                target_item["note"] = (
+                    getattr(self, "last_error_note", None)
+                    or "Falha no processamento (ver log)"
+                )
+                failed_count += 1
                 self._set_item_status(book_path, STATUS_ERRO)
                 if not self.continue_on_error_var.get():
                     self.log(
@@ -2379,11 +2439,21 @@ class TranslatorApp(tk.Tk):
                     )
                     break
 
-        if not ended_in_pause:
+        if ended_in_pause:
+            self.log_queue.put(("queue_done", True))
+        else:
+            summary = {
+                "completed": completed_count,
+                "failed": failed_count,
+                "canceled": canceled_count,
+            }
             self.log(
                 "\n======================== Fila finalizada ========================\n"
             )
-        self.log_queue.put(("queue_done", ended_in_pause))
+            summary_text = format_queue_summary(summary)
+            if summary_text:
+                self.log(f"{summary_text}\n")
+            self.log_queue.put(("queue_done", False, summary))
 
     # ------------------------------------------------------------------
     # PDF -> EPUB
@@ -2674,11 +2744,7 @@ class TranslatorApp(tk.Tk):
         """
         self._datalab_ok = set()
         if items is None:
-            items = [
-                item
-                for item in self.book_queue
-                if item.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO)
-            ]
+            items = TranslatorApp._runnable_queue_items(self)
         confirmed_datalab = set()
         engine = self.engine_var.get()
         parsers = set()
@@ -2750,6 +2816,7 @@ class TranslatorApp(tk.Tk):
         self.log(
             "[INFO] Pausar nao esta disponivel para o motor Antigravity (sessao interativa do agente).\n"
         )
+        self.last_error_note = None
         try:
             cmd = ["agy"]
             model = self.model_var.get().strip()
@@ -2763,8 +2830,15 @@ class TranslatorApp(tk.Tk):
             self.running_proc = proc
             proc.wait()
             self.running_proc = None
+            if proc.returncode != 0 and not getattr(self, "stop_requested", False):
+                self.last_error_note = (
+                    f"Antigravity falhou (c\u00f3digo {proc.returncode})"
+                )
             return proc.returncode == 0
         except Exception as e:
+            self.last_error_note = _format_error_note(
+                f"Falha ao abrir Antigravity CLI: {e}"
+            )
             self.log(f"\n[ERRO] Falha ao abrir Antigravity CLI: {e}\n")
             self.running_proc = None
             return False
@@ -2816,6 +2890,7 @@ class TranslatorApp(tk.Tk):
         )
         captured_saved_book = None
         proc = None
+        self.last_error_note = None
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -2866,11 +2941,14 @@ class TranslatorApp(tk.Tk):
                     "\n[SUCESSO] Tradu\u00e7\u00e3o conclu\u00edda com \u00eaxito!\n"
                 )
             else:
+                if not getattr(self, "stop_requested", False):
+                    self.last_error_note = f"Processo falhou (c\u00f3digo {ret})"
                 self.log(f"\n[FINALIZADO] Processo terminou com c\u00f3digo: {ret}\n")
             return (
                 ret == 0 and not getattr(self, "last_stop_status", None)
             ), captured_saved_book
         except Exception as e:
+            self.last_error_note = _format_error_note(f"Erro ao executar: {e}")
             self.log(f"\n[ERRO]: {e}\n")
             return False, None
         finally:
@@ -2899,10 +2977,35 @@ class TranslatorApp(tk.Tk):
                     pass
 
     def stop_translation(self):
+        if not getattr(self, "queue_running", False) or getattr(
+            self, "stop_requested", False
+        ):
+            return
+        if not messagebox.askyesno(
+            "Cancelar fila",
+            "Cancelar a fila interrompe o livro atual sem salvar checkpoint.\n\n"
+            "Se quiser continuar depois do ponto atual, use 'Pausar'.\n\n"
+            "Deseja cancelar a fila agora?",
+        ):
+            return
+        if not getattr(self, "queue_running", False) or getattr(
+            self, "stop_requested", False
+        ):
+            return
         self.stop_requested = True
         self.pause_requested = False
-        if self.running_proc and self.running_proc.poll() is None:
-            self.running_proc.terminate()
+        if getattr(self, "btn_stop", None) is not None:
+            self.btn_stop.configure(state=tk.DISABLED)
+        if getattr(self, "btn_pause", None) is not None:
+            self.btn_pause.configure(state=tk.DISABLED)
+        if getattr(self, "progress_lbl", None) is not None:
+            self.progress_lbl.configure(text="Cancelando fila...")
+        proc = getattr(self, "running_proc", None)
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
         self.log(
             "\n[CANCELADO] Fila interrompida pelo usu\u00e1rio; livros restantes n\u00e3o ser\u00e3o traduzidos.\n"
         )
