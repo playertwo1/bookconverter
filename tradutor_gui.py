@@ -48,6 +48,16 @@ CONFIG_FILE = os.path.join(BASE_DIR, ".gui_config.txt")
 DIR_CONFIG_FILE = os.path.join(BASE_DIR, ".gui_last_dir.txt")
 QUEUE_FILE = os.path.join(BASE_DIR, ".gui_queue.json")
 COMPLETED_FILE = os.path.join(BASE_DIR, ".gui_completed.json")
+PREFS_FILE = os.path.join(BASE_DIR, ".gui_prefs.json")
+
+DEFAULT_GUI_PREFS = {
+    "single_var": True,
+    "resume_var": True,
+    "continue_on_error_var": True,
+    "cleanup_var": False,
+    "gdrive_var": False,
+    "gdrive_folder_id": "",
+}
 
 # Status possiveis de um item da fila
 STATUS_PENDENTE = "pendente"
@@ -145,6 +155,71 @@ def save_last_dir(directory):
         if directory and os.path.isdir(directory):
             with open(DIR_CONFIG_FILE, "w", encoding="utf-8") as f:
                 f.write(directory.strip())
+    except Exception:
+        pass
+
+
+def load_saved_prefs(filepath=None):
+    """Recupera as preferencias de opcoes da GUI salvas em disco.
+
+    Cai de forma segura nos padroes caso o arquivo nao exista ou esteja corrompido.
+    """
+    prefs = dict(DEFAULT_GUI_PREFS)
+    path = filepath or PREFS_FILE
+    if not os.path.exists(path):
+        return prefs
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return prefs
+        for key in (
+            "single_var",
+            "resume_var",
+            "continue_on_error_var",
+            "cleanup_var",
+            "gdrive_var",
+        ):
+            val = data.get(key)
+            if isinstance(val, bool):
+                prefs[key] = val
+        folder_id = data.get("gdrive_folder_id")
+        if isinstance(folder_id, str):
+            prefs["gdrive_folder_id"] = folder_id.strip()
+        return prefs
+    except Exception:
+        return dict(DEFAULT_GUI_PREFS)
+
+
+def save_prefs(prefs, filepath=None):
+    """Persiste as preferencias da GUI de forma atomica via arquivo temporario."""
+    path = filepath or PREFS_FILE
+    try:
+        payload = {
+            "single_var": bool(
+                prefs.get("single_var", DEFAULT_GUI_PREFS["single_var"])
+            ),
+            "resume_var": bool(
+                prefs.get("resume_var", DEFAULT_GUI_PREFS["resume_var"])
+            ),
+            "continue_on_error_var": bool(
+                prefs.get(
+                    "continue_on_error_var",
+                    DEFAULT_GUI_PREFS["continue_on_error_var"],
+                )
+            ),
+            "cleanup_var": bool(
+                prefs.get("cleanup_var", DEFAULT_GUI_PREFS["cleanup_var"])
+            ),
+            "gdrive_var": bool(
+                prefs.get("gdrive_var", DEFAULT_GUI_PREFS["gdrive_var"])
+            ),
+            "gdrive_folder_id": str(prefs.get("gdrive_folder_id") or "").strip(),
+        }
+        tmp_path = f"{path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, path)
     except Exception:
         pass
 
@@ -648,7 +723,7 @@ def get_artifacts_to_cleanup(book_path, translated_path):
     return sorted(list(to_delete))
 
 
-GDRIVE_FOLDER_ID = "1OVIEEYK-Gl8xNkkU-4sOo-Rwd09UGLm2"
+GDRIVE_FOLDER_ID = ""
 GDRIVE_UPLOAD_TIMEOUT = 300
 
 
@@ -673,7 +748,7 @@ def find_gdrive_cmd():
 
 def upload_to_gdrive(
     file_path,
-    folder_id=GDRIVE_FOLDER_ID,
+    folder_id=None,
     log_callback=None,
     timeout=GDRIVE_UPLOAD_TIMEOUT,
 ):
@@ -685,17 +760,35 @@ def upload_to_gdrive(
         else:
             print(msg, end="")
 
+    resolved_folder_id = folder_id if folder_id is not None else GDRIVE_FOLDER_ID
+    resolved_folder_id = str(resolved_folder_id or "").strip()
+    if not resolved_folder_id:
+        _log(
+            "[AVISO GDRIVE] Pasta do Google Drive nao configurada. "
+            "Informe o ID em 'Pasta Google Drive (ID):' nas opcoes antes de enviar.\n"
+        )
+        return False
+
     if not file_path or not os.path.isfile(file_path):
         _log(f"[GDRIVE] Arquivo nao encontrado para envio: {file_path}\n")
         return False
 
     gdrive_bin = find_gdrive_cmd()
     filename = os.path.basename(file_path)
-    _log(f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta 'Livros')...\n")
+    _log(
+        f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta '{resolved_folder_id}')...\n"
+    )
 
     try:
         proc = subprocess.run(
-            [gdrive_bin, "mutate", "upload", file_path, "--parent", folder_id],
+            [
+                gdrive_bin,
+                "mutate",
+                "upload",
+                file_path,
+                "--parent",
+                resolved_folder_id,
+            ],
             shell=True,
             capture_output=True,
             text=True,
@@ -1436,76 +1529,94 @@ class TranslatorApp(tk.Tk):
         checks_frame.columnconfigure(0, weight=1, uniform="checks")
         checks_frame.columnconfigure(1, weight=1, uniform="checks")
 
+        self._loading_prefs = True
         self.single_var = tk.BooleanVar(value=True)
         self.resume_var = tk.BooleanVar(value=True)
         self.continue_on_error_var = tk.BooleanVar(value=True)
-        self.cleanup_var = tk.BooleanVar(value=True)
-        self.gdrive_var = tk.BooleanVar(value=True)
+        self.cleanup_var = tk.BooleanVar(value=False)
+        self.gdrive_var = tk.BooleanVar(value=False)
+        self.gdrive_folder_id_var = tk.StringVar(value="")
 
-        check_specs = [
-            (
-                0,
-                0,
-                self.single_var,
-                "Apenas tradu\u00e7\u00e3o (n\u00e3o bil\u00edngue)",
-            ),
-            (
-                0,
-                1,
-                self.continue_on_error_var,
-                "Continuar a fila mesmo se um livro falhar",
-            ),
-            (
-                1,
-                0,
-                self.resume_var,
-                "Continuar de onde parou (--resume) quando houver checkpoint salvo",
-            ),
-            (
-                1,
-                1,
-                self.gdrive_var,
-                "Salvar automaticamente no Google Drive (pasta 'Livros')",
-            ),
-            (
-                2,
-                0,
-                self.cleanup_var,
-                "Apagar livro original e arquivos tempor\u00e1rios ao concluir (manter s\u00f3 o traduzido)",
-            ),
-        ]
+        saved_prefs = load_saved_prefs()
+        self.single_var.set(saved_prefs["single_var"])
+        self.resume_var.set(saved_prefs["resume_var"])
+        self.continue_on_error_var.set(saved_prefs["continue_on_error_var"])
+        self.cleanup_var.set(saved_prefs["cleanup_var"])
+        self.gdrive_var.set(saved_prefs["gdrive_var"])
+        self.gdrive_folder_id_var.set(saved_prefs["gdrive_folder_id"])
+        self._cleanup_warning_shown = bool(saved_prefs["cleanup_var"])
+        self._loading_prefs = False
+
+        left_checks = ttk.Frame(checks_frame)
+        left_checks.grid(row=0, column=0, sticky="nwes", padx=(0, 8))
+        right_checks = ttk.Frame(checks_frame)
+        right_checks.grid(row=0, column=1, sticky="nwes", padx=(8, 0))
+
         self._option_checkbuttons = []
-        for r_idx, c_idx, var, label_text in check_specs:
-            cell = ttk.Frame(checks_frame)
-            colspan = 2 if r_idx == 2 else 1
-            padx = (
-                (0, 8)
-                if (c_idx == 0 and colspan == 1)
-                else (8, 0) if c_idx == 1 else (0, 0)
-            )
-            cell.grid(
-                row=r_idx,
-                column=c_idx,
-                columnspan=colspan,
-                sticky="nwes",
-                padx=padx,
-                pady=(0, 3),
-            )
+
+        def _add_option_check(parent, var, label_text, command):
             chk = tk.Checkbutton(
-                cell,
+                parent,
                 text=label_text,
                 variable=var,
+                command=command,
                 anchor="w",
                 justify=tk.LEFT,
-                wraplength=260 if colspan == 1 else 540,
+                wraplength=260,
                 bg=canvas_bg,
                 activebackground=canvas_bg,
                 highlightthickness=0,
                 bd=0,
             )
-            chk.pack(anchor=tk.W, fill=tk.X)
-            self._bind_dynamic_wrap(cell, chk, padding=28, min_wrap=140)
+            chk.pack(anchor=tk.W, fill=tk.X, pady=(0, 3))
+            self._bind_dynamic_wrap(parent, chk, padding=28, min_wrap=140)
             self._option_checkbuttons.append(chk)
+            return chk
+
+        _add_option_check(
+            left_checks,
+            self.single_var,
+            "Apenas tradu\u00e7\u00e3o (n\u00e3o bil\u00edngue)",
+            self._save_prefs,
+        )
+        _add_option_check(
+            left_checks,
+            self.continue_on_error_var,
+            "Continuar a fila mesmo se um livro falhar",
+            self._save_prefs,
+        )
+        _add_option_check(
+            left_checks,
+            self.resume_var,
+            "Continuar de onde parou (--resume)",
+            self._save_prefs,
+        )
+
+        _add_option_check(
+            right_checks,
+            self.gdrive_var,
+            "Salvar automaticamente no Google Drive",
+            self._save_prefs,
+        )
+
+        gdrive_folder_row = ttk.Frame(right_checks)
+        gdrive_folder_row.pack(fill=tk.X, padx=(20, 0), pady=(0, 4))
+        self.gdrive_folder_lbl = ttk.Label(
+            gdrive_folder_row, text="Pasta Google Drive (ID):"
+        )
+        self.gdrive_folder_lbl.pack(side=tk.LEFT, padx=(0, 6))
+        self.gdrive_folder_entry = ttk.Entry(
+            gdrive_folder_row, textvariable=self.gdrive_folder_id_var, width=16
+        )
+        self.gdrive_folder_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.gdrive_folder_id_var.trace_add("write", self._on_gdrive_folder_id_change)
+
+        _add_option_check(
+            right_checks,
+            self.cleanup_var,
+            "Apagar livro original e arquivos tempor\u00e1rios ao concluir (permanente)",
+            self._on_cleanup_toggle,
+        )
 
         # Buttons Frame (fixo no rodape do painel superior para acesso imediato)
         btn_frame = ttk.Frame(self.upper_container)
@@ -1699,8 +1810,58 @@ class TranslatorApp(tk.Tk):
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
 
+    def _get_gdrive_folder_id(self):
+        var = getattr(self, "gdrive_folder_id_var", None)
+        if var is not None and hasattr(var, "get"):
+            return str(var.get() or "").strip()
+        return ""
+
+    def _current_prefs(self):
+        return {
+            "single_var": bool(self.single_var.get()),
+            "resume_var": bool(self.resume_var.get()),
+            "continue_on_error_var": bool(self.continue_on_error_var.get()),
+            "cleanup_var": bool(self.cleanup_var.get()),
+            "gdrive_var": bool(self.gdrive_var.get()),
+            "gdrive_folder_id": TranslatorApp._get_gdrive_folder_id(self),
+        }
+
+    def _save_prefs(self):
+        if getattr(self, "_loading_prefs", False):
+            return
+        save_prefs(TranslatorApp._current_prefs(self))
+
+    def _on_gdrive_folder_id_change(self, *_args):
+        TranslatorApp._save_prefs(self)
+
+    def _on_cleanup_toggle(self):
+        if self.cleanup_var.get() and not getattr(
+            self, "_cleanup_warning_shown", False
+        ):
+            self._cleanup_warning_shown = True
+            messagebox.showwarning(
+                "Aviso — Exclus\u00e3o Permanente",
+                "Aten\u00e7\u00e3o: ao concluir a tradu\u00e7\u00e3o, o livro original e os arquivos "
+                "tempor\u00e1rios ser\u00e3o apagados permanentemente do disco via os.remove "
+                "(sem enviar para a Lixeira).",
+            )
+        TranslatorApp._save_prefs(self)
+
     def clear_queue(self):
-        if self.queue_running:
+        if self.queue_running or not self.book_queue:
+            return
+        total = len(self.book_queue)
+        if total == 1:
+            prompt = (
+                "Deseja limpar 1 livro da fila? "
+                "O progresso pausado e as configura\u00e7\u00f5es de PDF ser\u00e3o descartados."
+            )
+        else:
+            prompt = (
+                f"Deseja limpar todos os {total} livros da fila? "
+                "O progresso pausado e as configura\u00e7\u00f5es de PDF ser\u00e3o descartados."
+            )
+        if not messagebox.askyesno("Confirmar", prompt, default=messagebox.NO):
             return
         self.book_queue = []
         self.paused = False
@@ -1844,6 +2005,15 @@ class TranslatorApp(tk.Tk):
                 "Selecione um livro na lista de concluídos para enviar ao Google Drive.",
             )
             return
+        folder_id = TranslatorApp._get_gdrive_folder_id(self)
+        if not folder_id:
+            msg = (
+                "Configure o ID da pasta em 'Pasta Google Drive (ID):' nas op\u00e7\u00f5es "
+                "antes de enviar arquivos para o Google Drive."
+            )
+            self.log(f"\n[AVISO GDRIVE] {msg}\n")
+            messagebox.showwarning("Google Drive n\u00e3o configurado", msg)
+            return
         idx = int(sel[0])
         if 0 <= idx < len(self.completed_books):
             item = self.completed_books[idx]
@@ -1851,7 +2021,9 @@ class TranslatorApp(tk.Tk):
             if path and os.path.isfile(path):
                 log_queue = getattr(self, "log_queue", None)
                 if log_queue is None:
-                    ok = upload_to_gdrive(path, log_callback=self.log)
+                    ok = upload_to_gdrive(
+                        path, folder_id=folder_id, log_callback=self.log
+                    )
                     TranslatorApp._on_gdrive_upload_done(self, path, ok)
                     return
 
@@ -1863,7 +2035,9 @@ class TranslatorApp(tk.Tk):
                 def work():
                     ok = False
                     try:
-                        ok = upload_to_gdrive(path, log_callback=self.log)
+                        ok = upload_to_gdrive(
+                            path, folder_id=folder_id, log_callback=self.log
+                        )
                     finally:
                         log_queue.put(("gdrive_upload_done", path, ok))
 
@@ -1952,6 +2126,7 @@ class TranslatorApp(tk.Tk):
                     pass
         save_queue_state(self.book_queue)
         save_completed_state(self.completed_books)
+        TranslatorApp._save_prefs(self)
         self.destroy()
 
     def destroy(self):
@@ -2329,7 +2504,16 @@ class TranslatorApp(tk.Tk):
                     and self.gdrive_var.get()
                     and trans_book
                 ):
-                    upload_to_gdrive(trans_book, log_callback=self.log)
+                    folder_id = TranslatorApp._get_gdrive_folder_id(self)
+                    if not folder_id:
+                        self.log(
+                            "\n[AVISO GDRIVE] Upload autom\u00e1tico ignorado: informe o ID em "
+                            "'Pasta Google Drive (ID):' nas op\u00e7\u00f5es para ativar o envio.\n"
+                        )
+                    else:
+                        upload_to_gdrive(
+                            trans_book, folder_id=folder_id, log_callback=self.log
+                        )
                 self.log_queue.put(("book_completed", book_path, trans_book))
             else:
                 target_item["status"] = STATUS_ERRO

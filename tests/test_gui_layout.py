@@ -24,6 +24,7 @@ def gui_app(monkeypatch, tmp_path):
     monkeypatch.setattr(gui, "load_saved_dir", lambda *a, **kw: str(tmp_path))
     monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
     monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "PREFS_FILE", str(tmp_path / ".gui_prefs.json"))
     try:
         app = gui.TranslatorApp()
     except tk.TclError as exc:
@@ -220,3 +221,70 @@ def test_on_engine_change_preserves_state_transitions(gui_app):
     assert str(gui_app.key_entry.cget("state")) == tk.NORMAL
     assert str(gui_app.model_combo.cget("state")) == "normal"
     assert str(gui_app.effort_combo.cget("state")) == "readonly"
+
+
+def test_fresh_launch_defaults_and_prefs_persistence_across_restart(
+    monkeypatch, tmp_path
+):
+    prefs_file = tmp_path / ".gui_prefs.json"
+    monkeypatch.setattr(gui, "load_saved_queue", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_completed", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_key", lambda *a, **kw: "")
+    monkeypatch.setattr(gui, "load_saved_dir", lambda *a, **kw: str(tmp_path))
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "PREFS_FILE", str(prefs_file))
+    monkeypatch.setattr(gui.messagebox, "showwarning", lambda *a, **kw: None)
+
+    try:
+        app1 = gui.TranslatorApp()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+
+    try:
+        app1.geometry("700x580")
+        app1.update()
+
+        # Safe opt-in defaults on fresh launch
+        assert app1.single_var.get() is True
+        assert app1.resume_var.get() is True
+        assert app1.continue_on_error_var.get() is True
+        assert app1.cleanup_var.get() is False
+        assert app1.gdrive_var.get() is False
+        assert app1.gdrive_folder_id_var.get() == ""
+
+        # Drive folder ID field fits inside opts_frame at 700x580
+        opts_right = app1.opts_frame.winfo_rootx() + app1.opts_frame.winfo_width()
+        entry_right = (
+            app1.gdrive_folder_entry.winfo_rootx()
+            + app1.gdrive_folder_entry.winfo_width()
+        )
+        assert entry_right <= opts_right + 2
+
+        # Modify preferences and verify persistence
+        app1.single_var.set(False)
+        app1._save_prefs()
+        app1.cleanup_var.set(True)
+        app1._on_cleanup_toggle()
+        app1.gdrive_var.set(True)
+        app1._save_prefs()
+        app1.gdrive_folder_id_var.set("folder_reloaded_99")
+        app1.update()
+        assert prefs_file.exists()
+    finally:
+        if app1.winfo_exists():
+            app1.destroy()
+
+    # Restart and verify all preferences reload
+    app2 = gui.TranslatorApp()
+    try:
+        app2.update()
+        assert app2.single_var.get() is False
+        assert app2.resume_var.get() is True
+        assert app2.continue_on_error_var.get() is True
+        assert app2.cleanup_var.get() is True
+        assert app2.gdrive_var.get() is True
+        assert app2.gdrive_folder_id_var.get() == "folder_reloaded_99"
+    finally:
+        if app2.winfo_exists():
+            app2.destroy()

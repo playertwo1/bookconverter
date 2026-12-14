@@ -177,6 +177,7 @@ bbm_providers.json
 .gui_queue.json
 .gui_completed.json
 .gui_last_dir.txt
+.gui_prefs.json
 *.tmp
 
 gui_error.log

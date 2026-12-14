@@ -1037,7 +1037,9 @@ def test_upload_to_gdrive_enforces_timeout_and_logs_error(monkeypatch, tmp_path)
     monkeypatch.setattr(gui.subprocess, "run", fake_run)
     monkeypatch.setattr(gui, "find_gdrive_cmd", lambda: "gdrive")
 
-    ok = gui.upload_to_gdrive(str(book), log_callback=logs.append, timeout=12)
+    ok = gui.upload_to_gdrive(
+        str(book), folder_id="folder_timeout_test", log_callback=logs.append, timeout=12
+    )
     assert ok is False
     assert seen_kwargs["timeout"] == 12
     assert any("Tempo limite excedido" in line and "12s" in line for line in logs)
@@ -1057,9 +1059,10 @@ def test_upload_selected_completed_to_gdrive_runs_in_daemon_thread(
     release = threading.Event()
     infos = []
 
-    def fake_upload(path, log_callback=None):
+    def fake_upload(path, folder_id=None, log_callback=None):
         worker_info["tid"] = threading.get_ident()
         worker_info["daemon"] = threading.current_thread().daemon
+        worker_info["folder_id"] = folder_id
         if log_callback:
             log_callback(f"[GDRIVE] Enviando {path}\n")
         started.set()
@@ -1074,6 +1077,7 @@ def test_upload_selected_completed_to_gdrive_runs_in_daemon_thread(
     app = SimpleNamespace(
         completed_listbox=SimpleNamespace(curselection=lambda: (0,)),
         completed_books=[{"name": translated.name, "path": str(translated)}],
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "folder_daemon_test"),
         btn_gdrive_upload=btn,
         gdrive_uploading=False,
         log_queue=Queue(),
