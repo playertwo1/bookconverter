@@ -118,6 +118,11 @@ def default_sample_pages(page_count=None):
     return f"1-{SAMPLE_MAX_PAGES}"
 
 
+_PAGE_OBJECT_RE = re.compile(rb"/Type\s*/Page(?![A-Za-z])")
+_PAGE_SCAN_CHUNK_SIZE = 65536
+_PAGE_SCAN_OVERLAP = 128
+
+
 def pdf_page_count(path):
     """The number of pages, or None when it cannot be told.
 
@@ -135,12 +140,29 @@ def pdf_page_count(path):
             document.close()
     except Exception:
         pass
+    found = 0
+    carry = b""
     try:
         with open(path, "rb") as handle:
-            data = handle.read()
+            while True:
+                chunk = handle.read(_PAGE_SCAN_CHUNK_SIZE)
+                if not chunk:
+                    if carry:
+                        found += len(_PAGE_OBJECT_RE.findall(carry))
+                    break
+                buf = carry + chunk
+                safe_limit = max(0, len(buf) - _PAGE_SCAN_OVERLAP)
+                next_carry_start = safe_limit
+                for match in _PAGE_OBJECT_RE.finditer(buf):
+                    if match.start() >= safe_limit:
+                        break
+                    if match.end() == len(buf):
+                        next_carry_start = match.start()
+                        break
+                    found += 1
+                carry = buf[next_carry_start:]
     except OSError:
         return None
-    found = len(re.findall(rb"/Type\s*/Page(?![A-Za-z])", data))
     return found or None
 
 
