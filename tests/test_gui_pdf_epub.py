@@ -1589,3 +1589,196 @@ def test_find_translated_book_locates_paged_epubs_and_skips_temp(tmp_path):
     paged_converted = tmp_path / "Livro A_pages-2-3_converted.epub"
     paged_converted.write_bytes(b"CONV")
     assert gui.find_translated_book(str(pdf), pages="2-3") == str(paged_converted)
+
+
+def test_pdf_epub_dialog_on_close_blocks_while_busy_or_sample_running():
+    destroyed = []
+    app = SimpleNamespace(sample_running=False)
+    dlg = SimpleNamespace(
+        app=app,
+        _busy=True,
+        destroy=lambda: destroyed.append(True),
+    )
+
+    # Blocked while dialog is busy
+    gui.PdfEpubDialog._on_close(dlg)
+    assert destroyed == []
+
+    # Blocked while a sample is running even if dialog._busy is False
+    dlg._busy = False
+    app.sample_running = True
+    gui.PdfEpubDialog._on_close(dlg)
+    assert destroyed == []
+
+    # Allowed when neither busy nor running a sample
+    app.sample_running = False
+    gui.PdfEpubDialog._on_close(dlg)
+    assert destroyed == [True]
+
+
+def test_start_queue_and_open_pdf_epub_dialog_block_while_sample_running(
+    pdfs, monkeypatch
+):
+    a, _ = pdfs
+    created = []
+
+    class _FakeDialog:
+        def __init__(self, app, item):
+            created.append(item)
+
+    monkeypatch.setattr(gui, "PdfEpubDialog", _FakeDialog)
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showerror",
+        lambda *args, **kwargs: pytest.fail("showerror must not be called"),
+    )
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showinfo",
+        lambda *args, **kwargs: pytest.fail("showinfo must not be called"),
+    )
+
+    app = SimpleNamespace(
+        _pdf_epub_dialog=None,
+        queue_running=False,
+        queue_checking=False,
+        sample_running=True,
+        paused=False,
+        book_queue=[{"path": str(a), "status": gui.STATUS_PENDENTE}],
+        queue_listbox=SimpleNamespace(curselection=lambda: (0,)),
+        _run_queue=lambda: pytest.fail("_run_queue must not start during sample"),
+    )
+
+    gui.TranslatorApp.start_queue(app)
+    assert app.queue_running is False
+    assert app.queue_checking is False
+
+    gui.TranslatorApp.open_pdf_epub_dialog(app)
+    assert created == []
+    assert app._pdf_epub_dialog is None
+
+
+def test_run_process_uses_local_proc_handle_and_preserves_replaced_running_proc(
+    pdfs, monkeypatch
+):
+    a, _ = pdfs
+
+    class FakeProc:
+        def __init__(self, lines, on_read=None):
+            self._lines = lines
+            self._on_read = on_read
+            self.returncode = 0
+            self.waited = False
+
+        @property
+        def stdout(self):
+            for line in self._lines:
+                if self._on_read:
+                    self._on_read()
+                yield line
+
+        def wait(self):
+            self.waited = True
+            return self.returncode
+
+    # Case 1: app.running_proc is cleared to None mid-stream
+    app = SimpleNamespace(
+        running_proc=None,
+        pause_requested=False,
+        last_stop_status=None,
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_percent = lambda *args: None
+
+    proc_cleared = FakeProc(
+        ["line 1\n"],
+        on_read=lambda: setattr(app, "running_proc", None),
+    )
+    monkeypatch.setattr(gui.subprocess, "Popen", lambda *args, **kwargs: proc_cleared)
+
+    ok, _ = gui.TranslatorApp._run_process(app, ["py", "make_book.py"], str(a))
+    assert ok is True
+    assert proc_cleared.waited is True
+    assert app.running_proc is None
+
+    # Case 2: app.running_proc is replaced by another proc mid-stream -> finally preserves it
+    other_proc = object()
+    proc_replaced = FakeProc(
+        ["line 1\n"],
+        on_read=lambda: setattr(app, "running_proc", other_proc),
+    )
+    monkeypatch.setattr(gui.subprocess, "Popen", lambda *args, **kwargs: proc_replaced)
+
+    ok, _ = gui.TranslatorApp._run_process(app, ["py", "make_book.py"], str(a))
+    assert ok is True
+    assert proc_replaced.waited is True
+    assert app.running_proc is other_proc
+
+    # Case 3: normal completion clears app.running_proc
+    app.running_proc = None
+    proc_normal = FakeProc(["line 1\n"])
+    monkeypatch.setattr(gui.subprocess, "Popen", lambda *args, **kwargs: proc_normal)
+
+    ok, _ = gui.TranslatorApp._run_process(app, ["py", "make_book.py"], str(a))
+    assert ok is True
+    assert proc_normal.waited is True
+    assert app.running_proc is None
+
+
+def test_on_close_prompts_and_terminates_active_sample_without_pause_requested(
+    monkeypatch,
+):
+    saved_queue = []
+    saved_completed = []
+    destroyed = []
+    prompts = []
+    answer = {"value": False}
+
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda title, msg: (prompts.append((title, msg)), answer["value"])[1],
+    )
+    monkeypatch.setattr(gui, "save_queue_state", lambda q: saved_queue.append(list(q)))
+    monkeypatch.setattr(
+        gui, "save_completed_state", lambda c: saved_completed.append(list(c))
+    )
+
+    terminated = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            terminated.append(True)
+
+    app = SimpleNamespace(
+        queue_running=False,
+        sample_running=True,
+        pause_requested=False,
+        running_proc=FakeProc(),
+        book_queue=[{"path": "a.pdf"}],
+        completed_books=[],
+        destroy=lambda: destroyed.append(True),
+    )
+
+    # Declining the prompt keeps the window open and leaves the sample running
+    gui.TranslatorApp.on_close(app)
+    assert len(prompts) == 1
+    assert terminated == []
+    assert app.pause_requested is False
+    assert saved_queue == []
+    assert saved_completed == []
+    assert destroyed == []
+
+    # Confirming terminates the sample subprocess without setting pause_requested
+    answer["value"] = True
+    gui.TranslatorApp.on_close(app)
+    assert len(prompts) == 2
+    assert terminated == [True]
+    assert app.pause_requested is False
+    assert len(saved_queue) == 1
+    assert len(saved_completed) == 1
+    assert destroyed == [True]

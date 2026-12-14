@@ -811,7 +811,7 @@ class PdfEpubDialog(tk.Toplevel):
         self.resizable(False, False)
         self.transient(app)
         self.grab_set()
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         current = (
             pej.PdfEpubSettings.from_dict(item.get("pdf_epub")) or pej.PdfEpubSettings()
         )
@@ -917,6 +917,11 @@ class PdfEpubDialog(tk.Toplevel):
 
         self.parser_var.trace_add("write", self._on_parser_change)
         self._on_parser_change()
+
+    def _on_close(self):
+        if getattr(self, "_busy", False) or getattr(self.app, "sample_running", False):
+            return
+        self.destroy()
 
     def destroy(self):
         if getattr(self.app, "_pdf_epub_dialog", None) is self:
@@ -1970,6 +1975,19 @@ class TranslatorApp(tk.Tk):
                         proc.terminate()
                 except Exception:
                     pass
+        elif getattr(self, "sample_running", False):
+            if not messagebox.askyesno(
+                "Fechar aplicativo",
+                "Uma amostra de PDF ainda est\u00e1 em andamento.\n\n"
+                "Deseja interromper a amostra e fechar o aplicativo?",
+            ):
+                return
+            proc = getattr(self, "running_proc", None)
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
         save_queue_state(self.book_queue)
         save_completed_state(self.completed_books)
         self.destroy()
@@ -2127,7 +2145,11 @@ class TranslatorApp(tk.Tk):
         return [item for item in self.book_queue if item.get("status") in statuses]
 
     def start_queue(self):
-        if self.queue_running or getattr(self, "queue_checking", False):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        ):
             return
         if not self.book_queue:
             messagebox.showerror(
@@ -2556,7 +2578,11 @@ class TranslatorApp(tk.Tk):
                 "Aviso", "'Transformar em EPUB' vale so para arquivos PDF."
             )
             return
-        if self.queue_running or getattr(self, "queue_checking", False):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        ):
             return
         self._pdf_epub_dialog = PdfEpubDialog(self, item)
 
@@ -2789,8 +2815,9 @@ class TranslatorApp(tk.Tk):
             subprocess, "CREATE_NO_WINDOW", 0
         )
         captured_saved_book = None
+        proc = None
         try:
-            self.running_proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 cmd,
                 cwd=BASE_DIR,
                 env=env,
@@ -2803,7 +2830,8 @@ class TranslatorApp(tk.Tk):
                 encoding="utf-8",
                 errors="replace",
             )
-            for line in self.running_proc.stdout:
+            self.running_proc = proc
+            for line in proc.stdout:
                 self.log(line)
                 percent = parse_progress_percent(line)
                 if percent is not None:
@@ -2823,8 +2851,8 @@ class TranslatorApp(tk.Tk):
                     captured_saved_book = converted
                 if line_hook:
                     line_hook(line)
-            self.running_proc.wait()
-            ret = self.running_proc.returncode
+            proc.wait()
+            ret = proc.returncode
             if self.pause_requested:
                 self.log(
                     "\n[PAUSA] Processo interrompido graciosamente para salvar o checkpoint.\n"
@@ -2846,7 +2874,8 @@ class TranslatorApp(tk.Tk):
             self.log(f"\n[ERRO]: {e}\n")
             return False, None
         finally:
-            self.running_proc = None
+            if proc is not None and getattr(self, "running_proc", None) is proc:
+                self.running_proc = None
 
     def pause_queue(self):
         if not self.queue_running or self.pause_requested:
