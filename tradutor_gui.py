@@ -2084,6 +2084,7 @@ class TranslatorApp(tk.Tk):
         if not folder_id:
             msg = (
                 "Configure o ID da pasta em 'Pasta Google Drive (ID):' nas op\u00e7\u00f5es "
+                f"ou defina a vari\u00e1vel de ambiente {GDRIVE_FOLDER_ID_ENV} "
                 "antes de enviar arquivos para o Google Drive."
             )
             self.log(f"\n[AVISO GDRIVE] {msg}\n")
@@ -2604,7 +2605,8 @@ class TranslatorApp(tk.Tk):
                     if not folder_id:
                         self.log(
                             "\n[AVISO GDRIVE] Upload autom\u00e1tico ignorado: informe o ID em "
-                            "'Pasta Google Drive (ID):' nas op\u00e7\u00f5es para ativar o envio.\n"
+                            f"'Pasta Google Drive (ID):' nas op\u00e7\u00f5es ou defina {GDRIVE_FOLDER_ID_ENV} "
+                            "para ativar o envio.\n"
                         )
                     else:
                         upload_to_gdrive(

@@ -876,7 +876,28 @@ def test_upload_selected_completed_to_gdrive_blocks_when_folder_id_empty(
 
     assert not uploaded
     assert len(warnings) == 1
-    assert any("Pasta Google Drive (ID):" in line for line in logs)
+    assert any(
+        "Pasta Google Drive (ID):" in line and "BOOKCONVERTER_GDRIVE_FOLDER_ID" in line
+        for line in logs
+    )
+
+
+def test_get_gdrive_folder_id_precedence_gui_then_env(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", "folder_from_env")
+    monkeypatch.setattr(gui, "GDRIVE_FOLDER_ID", "")
+
+    app_override = SimpleNamespace(
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "  folder_from_gui  ")
+    )
+    assert gui.TranslatorApp._get_gdrive_folder_id(app_override) == "folder_from_gui"
+
+    app_empty = SimpleNamespace(gdrive_folder_id_var=SimpleNamespace(get=lambda: "   "))
+    assert gui.TranslatorApp._get_gdrive_folder_id(app_empty) == "folder_from_env"
+
+    monkeypatch.delenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", raising=False)
+    assert gui.TranslatorApp._get_gdrive_folder_id(app_empty) == ""
 
 
 def test_load_saved_prefs_defaults_and_corrupted_fallback(tmp_path):
@@ -1029,7 +1050,10 @@ def test_run_queue_blocks_auto_gdrive_upload_when_folder_id_empty(
         item = app.log_queue.get_nowait()
         if item[0] == "log":
             logged.append(item[1])
-    assert any("Pasta Google Drive (ID):" in msg for msg in logged)
+    assert any(
+        "Pasta Google Drive (ID):" in msg and "BOOKCONVERTER_GDRIVE_FOLDER_ID" in msg
+        for msg in logged
+    )
 
 
 def test_clear_queue_confirms_before_wiping_and_keeps_queue_on_no(
