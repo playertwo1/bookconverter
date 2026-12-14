@@ -142,9 +142,10 @@ if not "!TRANSLATE_EXIT!"=="0" echo [ERRO] Traducao/Codex terminou com codigo !T
 
 if "!TRANSLATE_EXIT!"=="0" (
     echo.
-    echo Deseja enviar o livro traduzido para o Google Drive (pasta 'Livros')?
-    set /p GDRIVE_CHOICE="Enviar para o Google Drive? (S/N, Padrao: S): "
-    if "!GDRIVE_CHOICE!"=="" set "GDRIVE_CHOICE=S"
+    echo Deseja enviar o livro traduzido para o Google Drive?
+    set "GDRIVE_CHOICE="
+    set /p GDRIVE_CHOICE="Enviar para o Google Drive? (S/N, Padrao: N): "
+    if "!GDRIVE_CHOICE!"=="" set "GDRIVE_CHOICE=N"
     if /i "!GDRIVE_CHOICE!"=="S" (
         "%PY%" -c "from tradutor_gui import upload_to_gdrive, find_translated_book; b = find_translated_book(r'!BOOK_FILE!'); upload_to_gdrive(b) if b else print('[AVISO] Livro traduzido nao localizado no disco.')"
     )
