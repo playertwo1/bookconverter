@@ -37,7 +37,6 @@ from pathlib import Path
 
 from .bundle import ASSETS_DIR, sha256_bytes, sha256_file
 from .errors import PipelineError
-from .pdf_common import sanitize_alt_text
 from .messages import (
     FIGURE_CAPPED,
     FIGURE_FALLBACK_MISSING,
@@ -95,10 +94,6 @@ FIGURE_PX_MAX_DPI = 300
 # A name `name_pictures` gives: `p0003-01.png`. Wider numbers are allowed,
 # a page past 9999 or a hundredth picture on one page is still ours.
 STABLE_NAME = re.compile(r"^p\d{4,}-\d{2,}\.png$")
-_PAGE_FROM_NAME = re.compile(r"^p(\d{4,})-\d{2,}\.png$")
-# Docling's default placeholder alt text (and bare equivalents) that should
-# be replaced with caption metadata or a deterministic page-scoped label.
-GENERIC_ALT_TEXT = frozenset({"image", "img"})
 
 
 @dataclass(frozen=True)
@@ -297,32 +292,18 @@ def name_pictures(document, out_dir):
         crop = figure_crop(
             bbox, (size.width, size.height), others.get(prov.page_no) or []
         )
-        record = {
-            "id": ident,
-            "page": prov.page_no,
-            "bbox": bbox,
-            "crop": [round(v, 3) for v in crop],
-            "file": f"{ASSETS_DIR}/{FIGURE_DIR}/{name}",
-            "width": display_width(bbox, size.width),
-            "fallback": f"{DOCLING_IMAGE_DIR}/{source.name}",
-        }
-        caption = _picture_caption(item, document)
-        if caption and caption.lower() not in GENERIC_ALT_TEXT:
-            record["alt"] = caption
-        records.append(record)
+        records.append(
+            {
+                "id": ident,
+                "page": prov.page_no,
+                "bbox": bbox,
+                "crop": [round(v, 3) for v in crop],
+                "file": f"{ASSETS_DIR}/{FIGURE_DIR}/{name}",
+                "width": display_width(bbox, size.width),
+                "fallback": f"{DOCLING_IMAGE_DIR}/{source.name}",
+            }
+        )
     return records
-
-
-def _picture_caption(item, document):
-    """Sanitized caption text linked to a docling `PictureItem`, or `""`."""
-    caption_fn = getattr(item, "caption_text", None)
-    if not callable(caption_fn):
-        return ""
-    try:
-        raw = caption_fn(document)
-    except Exception:
-        return ""
-    return sanitize_alt_text(raw)
 
 
 def page_boxes(document):
@@ -409,54 +390,24 @@ def _reference(record):
     return f"{FIGURE_DIR}/{Path(record['file']).name}"
 
 
-def _figure_page(record):
-    """The 1-based page number of `record`, from `page` or its stable filename."""
-    page = record.get("page")
-    if page is not None:
-        return page
-    match = _PAGE_FROM_NAME.match(Path(record["file"]).name)
-    return int(match.group(1)) if match else None
-
-
-def _figure_alt(existing_alt, record):
-    """Deterministic, non-generic alt text for a named figure.
-
-    Preserves non-empty, non-generic alt text already in Markdown; otherwise
-    uses linked picture caption metadata from `record` when present, or falls
-    back to a page-scoped label (`Figure on page N`).
-    """
-    existing = sanitize_alt_text(existing_alt)
-    if existing and existing.lower() not in GENERIC_ALT_TEXT:
-        return existing
-    recorded = sanitize_alt_text(record.get("alt") or record.get("caption") or "")
-    if recorded and recorded.lower() not in GENERIC_ALT_TEXT:
-        return recorded
-    page = _figure_page(record)
-    if page is not None:
-        return f"Figure on page {page}"
-    return "Figure"
-
-
 def add_widths(markdown, records):
-    """Each named figure's reference, with its width and accessible alt text.
+    """Each named figure's reference, with its width and without alt text.
 
     By name, which is the item's identity: `![Image](figures/p0003-01.png)`
-    becomes `![Figure on page 3](figures/p0003-01.png){width=76%}` (or uses
-    linked caption metadata when present), while non-generic alt text already
-    in the Markdown is preserved. Pandoc's `implicit_figures` extension is
-    disabled in `MARKDOWN_FORMAT`, so non-empty alt text stays on `<img>`
-    without generating unwanted `<figcaption>` elements.
+    becomes `![](figures/p0003-01.png){width=76%}`. So more pixels never
+    change how large the figure is shown, only how sharp. The alt text goes
+    because docling writes the word "Image" for every picture, and Pandoc
+    turns an image with alt text that stands alone in a paragraph into a
+    figure captioned with it (a hidden `<figcaption>Image</figcaption>`
+    under every figure); an empty one is a plain `<img>`, as the formula
+    pictures already are.
     """
     for record in records:
         pattern = re.compile(
-            r"!\[([^\]\n]*)\](\(" + re.escape(_reference(record)) + r"\))(?!\{)"
+            r"!\[[^\]\n]*\](\(" + re.escape(_reference(record)) + r"\))(?!\{)"
         )
         markdown = pattern.sub(
-            lambda match, rec=record: (
-                f"![{_figure_alt(match.group(1), rec)}]"
-                f"{match.group(2)}{{width={rec['width']}%}}"
-            ),
-            markdown,
+            lambda match: f"![]{match.group(1)}{{width={record['width']}%}}", markdown
         )
     return markdown
 

@@ -33,7 +33,6 @@ from .messages import (
     FORMULA_REGION_OVERSIZE,
     FORMULA_UNPLACEABLE,
 )
-from .pdf_common import sanitize_alt_text
 
 # The serializer's placeholder, verbatim: what an undecoded formula leaves
 # when it is not turned into a picture. PIN: docling-core's Markdown
@@ -74,15 +73,14 @@ MAX_PAGE_SHARE = 0.8
 
 
 class Region:
-    """One formula item: where it is, its original text, and whether it can be cropped."""
+    """One formula item: where it is, and whether it can be cropped."""
 
-    def __init__(self, page, box, orig=None):
+    def __init__(self, page, box):
         self.page = page
         self.box = box  # (left, bottom, right, top), PDF points, bottom-left
-        self.orig = orig
 
     def __repr__(self):  # pragma: no cover - debugging only
-        return f"Region(page={self.page}, box={self.box}, orig={self.orig!r})"
+        return f"Region(page={self.page}, box={self.box})"
 
 
 def mark(document):
@@ -101,19 +99,16 @@ def mark(document):
             # docling read this one; leave its $$...$$ alone. Truthiness,
             # not content: the serializer tests `if text:` too.
             continue
-        orig = getattr(item, "orig", None)
         item.text = MARKER.format(index=len(regions))
         prov = list(getattr(item, "prov", None) or [])
         if not prov:
-            regions.append(Region(None, None, orig=orig))
+            regions.append(Region(None, None))
             continue
         first = prov[0]
         box = first.bbox
         regions.append(
             Region(
-                first.page_no,
-                (float(box.l), float(box.b), float(box.r), float(box.t)),
-                orig=orig,
+                first.page_no, (float(box.l), float(box.b), float(box.r), float(box.t))
             )
         )
     return regions
@@ -289,18 +284,6 @@ def rasterize(
     return images, warnings
 
 
-def _formula_alt(regions, members, page):
-    """Deterministic alt text for a rasterized display formula group."""
-    for member in members:
-        if 0 <= member < len(regions):
-            cleaned = sanitize_alt_text(getattr(regions[member], "orig", None))
-            if cleaned:
-                return cleaned
-    if page is not None:
-        return f"Display formula on page {page}"
-    return "Display formula"
-
-
 def replace(markdown, regions, groups, images):
     """Each marker becomes its own group's image, or the placeholder.
 
@@ -315,7 +298,7 @@ def replace(markdown, regions, groups, images):
     """
     present = {int(index) for index in _MARKER_RE.findall(markdown)}
     target, placed, unplaced = {}, 0, []
-    for index, (page, _box, members) in enumerate(groups):
+    for index, (_page, _box, members) in enumerate(groups):
         name = images.get(index)
         if name is None:
             continue
@@ -323,8 +306,10 @@ def replace(markdown, regions, groups, images):
         if not exported:
             unplaced.append(members[0])
             continue
-        alt = _formula_alt(regions, members, page)
-        target[exported[0]] = f"![{alt}]({IMAGE_DIR}/{name})"
+        # No alt text on purpose: Pandoc turns an image with alt text that
+        # stands alone in a paragraph into a figure with the alt as its
+        # caption, and every equation would carry one.
+        target[exported[0]] = f"![]({IMAGE_DIR}/{name})"
         for extra in exported[1:]:
             target[extra] = ""
         placed += 1

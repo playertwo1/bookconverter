@@ -325,14 +325,7 @@ def export_converted_epub(
     return bundle.converted_epub
 
 
-def validate_epub(
-    path,
-    *,
-    expected_images=(),
-    expected_outline=None,
-    bilingual=False,
-    require_figure_alt=False,
-):
+def validate_epub(path, *, expected_images=(), expected_outline=None, bilingual=False):
     """Refuse anything that is not a readable, navigable EPUB3 container.
 
     Cheap structural checks only -- a real EPUBCheck run and a reader pass
@@ -378,12 +371,7 @@ def validate_epub(
                     )
             if not any(n.lower().endswith(".opf") for n in names):
                 raise PipelineError("EPUB has no package document", stage=STAGE)
-            _check_images(
-                archive,
-                documents,
-                expected_images,
-                require_figure_alt=require_figure_alt,
-            )
+            _check_images(archive, documents, expected_images)
             validate_navigation(
                 archive, expected_outline or [], stage=STAGE, bilingual=bilingual
             )
@@ -392,7 +380,7 @@ def validate_epub(
     return path
 
 
-def _check_images(archive, documents, expected_images, *, require_figure_alt=False):
+def _check_images(archive, documents, expected_images):
     """Every `img` in the book points at a resource the book contains.
 
     Pandoc renames embedded media (`plate.png` becomes `EPUB/media/file0.png`),
@@ -400,10 +388,6 @@ def _check_images(archive, documents, expected_images, *, require_figure_alt=Fal
     `src` resolves inside the archive, that the resource has bytes, and that
     the book ends up with as many distinct images as the Markdown named --
     the failure this guards against is one silently left out.
-
-    When `require_figure_alt` is true, every standalone figure/formula `img`
-    (`class="bbm-figure"`) must also carry a non-empty, non-generic `alt`
-    attribute (not `""` or `"Image"`).
     """
     entries = {name: info for name, info in zip(archive.namelist(), archive.infolist())}
     referenced = set()
@@ -430,15 +414,6 @@ def _check_images(archive, documents, expected_images, *, require_figure_alt=Fal
                 )
             if entries[resolved].file_size == 0:
                 raise PipelineError(f"EPUB image {src} is empty", stage=STAGE)
-            if require_figure_alt:
-                classes = (element.get("class") or "").split()
-                if "bbm-figure" in classes:
-                    alt = (element.get("alt") or "").strip()
-                    if not alt or alt.lower() in {"image", "img"}:
-                        raise PipelineError(
-                            f"EPUB figure image {src} has missing or generic alt text",
-                            stage=STAGE,
-                        )
             referenced.add(resolved)
     wanted = len(set(expected_images))
     if len(referenced) != wanted:

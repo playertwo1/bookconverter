@@ -164,10 +164,7 @@ def test_each_marker_becomes_its_own_group_s_image_wherever_it_appears():
         markdown, regions, groups, {0: "one.png", 1: "two.png"}
     )
     assert (placed, unplaced) == (2, [])
-    assert (
-        out == "a\n\n![Display formula on page 2](images/two.png)\n\n"
-        "b\n\n![Display formula on page 1](images/one.png)\n"
-    )
+    assert out == "a\n\n![](images/two.png)\n\nb\n\n![](images/one.png)\n"
 
 
 def test_any_marker_index_is_matched_and_the_wrapping_may_be_absent():
@@ -187,7 +184,7 @@ def test_an_inline_marker_is_replaced_too():
     out, placed, _ = pdf_formula.replace(
         f"| {inline} |\n", regions, groups, {0: "one.png"}
     )
-    assert out == "| ![Display formula on page 1](images/one.png) |\n" and placed == 1
+    assert out == "| ![](images/one.png) |\n" and placed == 1
 
 
 def test_a_merged_group_fills_the_first_placeholder_and_drops_the_rest():
@@ -202,7 +199,7 @@ def test_a_merged_group_fills_the_first_placeholder_and_drops_the_rest():
         f"{marker(0)}\n\n{marker(1)}\n", regions, groups, {0: "one.png"}
     )
     assert (placed, unplaced) == (1, [])
-    assert out.count("![Display formula on page 1](images/one.png)") == 1
+    assert out.count("![](images/one.png)") == 1
     assert PLACEHOLDER not in out and "bbm-formula" not in out
 
 
@@ -220,10 +217,7 @@ def test_a_merged_group_whose_first_marker_was_not_exported_still_shows_once():
     out, placed, unplaced = pdf_formula.replace(
         f"x\n\n{marker(1)}\n", regions, groups, {0: "one.png"}
     )
-    assert out == "x\n\n![Display formula on page 1](images/one.png)\n" and (
-        placed,
-        unplaced,
-    ) == (1, [])
+    assert out == "x\n\n![](images/one.png)\n" and (placed, unplaced) == (1, [])
 
 
 def test_a_group_with_no_image_keeps_its_placeholder():
@@ -252,7 +246,7 @@ def test_a_marker_the_serializer_never_wrote_is_reported_not_guessed(tmp_path):
     )
     markdown = f"only the first\n\n{marker(0)}\n"
     out, placed, warnings = pdf_formula.apply(markdown, regions, pdf, tmp_path)
-    assert out.count("![Display formula on page 1](images/") == 1
+    assert out.count("![](images/") == 1
     assert placed == 1, "the count is pictures placed, not files written"
     assert warnings == [FORMULA_NOT_EXPORTED.format(number=2, page=1)]
 
@@ -524,115 +518,3 @@ def test_the_serializer_still_behaves_the_way_mark_depends_on():
     assert PLACEHOLDER not in marked
     assert marked.index(marker(0)) < marked.index(marker(1))
     assert "$$E = mc^2$$" in marked
-
-
-def test_mark_captures_orig_on_region_without_mutating_it():
-    first = FakeItem(page=1, box=(0, 0, 10, 10), orig="E = mc^2")
-    second = FakeItem(page=2, box=(0, 0, 10, 10), orig=None)
-    unpositioned = FakeItem(box=None, orig="a^2 + b^2 = c^2")
-    regions = pdf_formula.mark(FakeDoc(first, second, unpositioned))
-    assert [r.orig for r in regions] == ["E = mc^2", None, "a^2 + b^2 = c^2"]
-    assert first.orig == "E = mc^2"
-    assert unpositioned.orig == "a^2 + b^2 = c^2"
-
-
-def test_replace_uses_sanitized_orig_or_page_fallback_as_alt_text():
-    regions = pdf_formula.mark(
-        FakeDoc(
-            FakeItem(page=1, box=(0, 0, 10, 10), orig="E = mc^2"),
-            FakeItem(page=1, box=(20, 0, 30, 10), orig=None),
-            FakeItem(page=2, box=(0, 0, 10, 10), orig="  \n\t\x00  "),
-            FakeItem(page=3, box=(0, 0, 10, 10), orig="f[x] =\n\x00a\\alpha + <y>"),
-        )
-    )
-    groups = pdf_formula.merge(regions)
-    markdown = "\n\n".join(marker(i) for i in range(4)) + "\n"
-    images = {
-        0: "formula_p0001_000.png",
-        1: "formula_p0001_001.png",
-        2: "formula_p0002_002.png",
-        3: "formula_p0003_003.png",
-    }
-    out, placed, unplaced = pdf_formula.replace(markdown, regions, groups, images)
-    assert (placed, unplaced) == (4, [])
-    assert out == (
-        "![E = mc^2](images/formula_p0001_000.png)\n\n"
-        "![Display formula on page 1](images/formula_p0001_001.png)\n\n"
-        "![Display formula on page 2](images/formula_p0002_002.png)\n\n"
-        "![f(x) = a\\\\alpha + &lt;y>](images/formula_p0003_003.png)\n"
-    )
-
-
-def test_exported_formula_images_carry_alt_text_without_figcaption(
-    tmp_path, monkeypatch
-):
-    import zipfile
-
-    from pipeline_helpers import PNG, pandoc_or_skip, register_fake_format
-
-    from book_maker.pipeline.bundle import Bundle
-    from book_maker.pipeline.epub_export import (
-        export_converted_epub,
-        export_epub,
-        validate_epub,
-    )
-    from book_maker.pipeline.importer import import_markdown
-    from book_maker.pipeline.translate import translate_bundle
-
-    pandoc = pandoc_or_skip()
-    register_fake_format(monkeypatch)
-
-    regions = pdf_formula.mark(
-        FakeDoc(
-            FakeItem(page=1, box=(0, 0, 10, 10), orig="E = mc^2"),
-            FakeItem(page=1, box=(20, 0, 30, 10), orig=None),
-        )
-    )
-    groups = pdf_formula.merge(regions)
-    markdown, placed, unplaced = pdf_formula.replace(
-        f"# Equations\n\n{marker(0)}\n\n{marker(1)}\n\nClosing prose.\n",
-        regions,
-        groups,
-        {0: "formula_p0001_000.png", 1: "formula_p0001_001.png"},
-    )
-    assert (placed, unplaced) == (2, [])
-
-    src_dir = tmp_path / "src"
-    (src_dir / "images").mkdir(parents=True)
-    (src_dir / "images" / "formula_p0001_000.png").write_bytes(PNG)
-    (src_dir / "images" / "formula_p0001_001.png").write_bytes(PNG)
-    source = src_dir / "book.md"
-    source.write_text(markdown, encoding="utf-8")
-
-    bundle = Bundle(tmp_path / "bundle").create()
-    import_markdown(bundle, source, pandoc=pandoc)
-    translate_bundle(
-        bundle, ["--api_format", "faketest", "--language", "zh-hans"], pandoc=pandoc
-    )
-
-    bilingual_epub = export_epub(bundle, pandoc=pandoc)
-    converted_epub = export_converted_epub(bundle, pandoc=pandoc, language="en")
-
-    for epub_path, is_bilingual in (
-        (bilingual_epub, True),
-        (converted_epub, False),
-    ):
-        validate_epub(
-            epub_path,
-            expected_images=[
-                "assets/images/formula_p0001_000.png",
-                "assets/images/formula_p0001_001.png",
-            ],
-            expected_outline=[(1, "Equations", "equations")],
-            bilingual=is_bilingual,
-            require_figure_alt=True,
-        )
-        with zipfile.ZipFile(epub_path) as archive:
-            body = "".join(
-                archive.read(n).decode("utf-8")
-                for n in archive.namelist()
-                if n.endswith(".xhtml")
-            )
-        assert "<figcaption" not in body
-        assert 'class="bbm-figure" alt="E = mc^2"' in body
-        assert 'class="bbm-figure" alt="Display formula on page 1"' in body

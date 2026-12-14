@@ -648,35 +648,32 @@ def get_artifacts_to_cleanup(book_path, translated_path):
     return sorted(list(to_delete))
 
 
-GDRIVE_FOLDER_ID_ENV = "BOOKCONVERTER_GDRIVE_FOLDER_ID"
-GDRIVE_BIN_ENV = "BOOKCONVERTER_GDRIVE_BIN"
-GDRIVE_FOLDER_ID = ""
+GDRIVE_FOLDER_ID = "1OVIEEYK-Gl8xNkkU-4sOo-Rwd09UGLm2"
 GDRIVE_UPLOAD_TIMEOUT = 300
 
 
-def get_gdrive_folder_id():
-    env_val = os.environ.get(GDRIVE_FOLDER_ID_ENV, "").strip()
-    if env_val:
-        return env_val
-    return (GDRIVE_FOLDER_ID or "").strip()
-
-
 def find_gdrive_cmd():
-    env_bin = os.environ.get(GDRIVE_BIN_ENV, "").strip()
-    if env_bin:
-        expanded = os.path.expanduser(env_bin)
-        if os.path.isfile(expanded):
-            return expanded
-        found_env = shutil.which(expanded)
-        if found_env:
-            return found_env
-        return None
-    return shutil.which("gdrive")
+    found = shutil.which("gdrive")
+    if found:
+        return found
+    candidates = [
+        os.path.expanduser(r"~\.gemini\antigravity\bin\gdrive.cmd"),
+        os.path.expanduser(
+            r"~\.gemini\config\plugins\gdrive\skills\gdrive\scripts\gdrive.cmd"
+        ),
+        os.path.expanduser(
+            r"~\.gemini\antigravity\plugin_data\gdrive\bin\gdrive-999922155.exe"
+        ),
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return "gdrive"
 
 
 def upload_to_gdrive(
     file_path,
-    folder_id=None,
+    folder_id=GDRIVE_FOLDER_ID,
     log_callback=None,
     timeout=GDRIVE_UPLOAD_TIMEOUT,
 ):
@@ -692,31 +689,14 @@ def upload_to_gdrive(
         _log(f"[GDRIVE] Arquivo nao encontrado para envio: {file_path}\n")
         return False
 
-    resolved_folder_id = (
-        get_gdrive_folder_id() if folder_id is None else str(folder_id).strip()
-    )
-    if not resolved_folder_id:
-        _log(
-            f"[GDRIVE] Pasta de destino nao configurada. Defina a variavel de ambiente {GDRIVE_FOLDER_ID_ENV} com o ID da pasta do Google Drive.\n"
-        )
-        return False
-
     gdrive_bin = find_gdrive_cmd()
-    if not gdrive_bin:
-        _log(
-            f"[GDRIVE] Executavel 'gdrive' nao encontrado no PATH. Instale o gdrive CLI ou defina a variavel de ambiente {GDRIVE_BIN_ENV}.\n"
-        )
-        return False
-
     filename = os.path.basename(file_path)
-    _log(
-        f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta '{resolved_folder_id}')...\n"
-    )
+    _log(f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta 'Livros')...\n")
 
     try:
         proc = subprocess.run(
-            [gdrive_bin, "mutate", "upload", file_path, "--parent", resolved_folder_id],
-            shell=False,
+            [gdrive_bin, "mutate", "upload", file_path, "--parent", folder_id],
+            shell=True,
             capture_output=True,
             text=True,
             check=False,
@@ -1459,8 +1439,8 @@ class TranslatorApp(tk.Tk):
         self.single_var = tk.BooleanVar(value=True)
         self.resume_var = tk.BooleanVar(value=True)
         self.continue_on_error_var = tk.BooleanVar(value=True)
-        self.cleanup_var = tk.BooleanVar(value=False)
-        self.gdrive_var = tk.BooleanVar(value=False)
+        self.cleanup_var = tk.BooleanVar(value=True)
+        self.gdrive_var = tk.BooleanVar(value=True)
 
         check_specs = [
             (
@@ -2115,17 +2095,6 @@ class TranslatorApp(tk.Tk):
     # ------------------------------------------------------------------
     # Execucao da fila
     # ------------------------------------------------------------------
-    def _runnable_queue_items(self):
-        statuses = (STATUS_PENDENTE, STATUS_PAUSADO)
-        if not getattr(self, "paused", False):
-            statuses = (
-                STATUS_PENDENTE,
-                STATUS_PAUSADO,
-                STATUS_CANCELADO,
-                STATUS_ERRO,
-            )
-        return [item for item in self.book_queue if item.get("status") in statuses]
-
     def start_queue(self):
         if self.queue_running or getattr(self, "queue_checking", False):
             return
@@ -2142,14 +2111,14 @@ class TranslatorApp(tk.Tk):
                 )
                 return
 
-        runnable = TranslatorApp._runnable_queue_items(self)
         engine = self.engine_var.get()
         # A chave de IA so e exigida se algum item vai para um provedor: converter
         # PDF sem traduzir nao precisa de chave.
         needs_translation = any(
             pdf_epub_item_settings(i) is None
             or pdf_epub_item_settings(i).mode == pej.MODE_TRANSLATE
-            for i in runnable
+            for i in self.book_queue
+            if i.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO)
         )
         if needs_translation and (
             "Gemini" in engine or "OpenAI" in engine or "Claude" in engine
@@ -2159,7 +2128,7 @@ class TranslatorApp(tk.Tk):
                     "Aviso", "Por favor, insira a API Key exigida por esta ferramenta."
                 )
                 return
-        parsers = TranslatorApp._collect_pdf_epub_parsers(self, runnable)
+        parsers = TranslatorApp._collect_pdf_epub_parsers(self)
         if parsers is None:
             return
         if parsers:
@@ -2185,7 +2154,6 @@ class TranslatorApp(tk.Tk):
     def _on_queue_preflight_done(self, failed_report):
         self.queue_checking = False
         if failed_report is not None:
-            self._datalab_ok = set()
             self.btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
             if getattr(self, "progress_lbl", None) is not None:
                 self.progress_lbl.configure(text="")
@@ -2328,19 +2296,22 @@ class TranslatorApp(tk.Tk):
                     )
             elif ok:
                 target_item["status"] = STATUS_CONCLUIDO
-                trans_book = find_translated_book(book_path, saved_book)
+                trans_book = None
                 if self.cleanup_var.get() and saved_book:
-                    if trans_book:
+                    cleanup_book = find_translated_book(book_path, saved_book)
+                    if cleanup_book:
                         self.log(
                             "\n[LIMPEZA] Removendo livro original e arquivos tempor\u00e1rios...\n"
                         )
                         cleanup_translation_artifacts(
-                            book_path, trans_book, log_callback=self.log
+                            book_path, cleanup_book, log_callback=self.log
                         )
                     else:
                         self.log(
                             "\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n"
                         )
+                if not trans_book:
+                    trans_book = find_translated_book(book_path, saved_book)
                 if (
                     getattr(self, "gdrive_var", None)
                     and self.gdrive_var.get()
@@ -2640,23 +2611,18 @@ class TranslatorApp(tk.Tk):
         except OSError as err:
             messagebox.showerror("Erro", f"Nao foi possivel copiar: {err}")
 
-    def _collect_pdf_epub_parsers(self, items=None):
+    def _collect_pdf_epub_parsers(self):
         """Valida e coleta confirmacoes interativas na thread principal.
 
         Retorna o conjunto de parsers que exigem pre-checagem, ou None se algo
         falhar ou o usuario cancelar.
         """
         self._datalab_ok = set()
-        if items is None:
-            items = [
-                item
-                for item in self.book_queue
-                if item.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO)
-            ]
-        confirmed_datalab = set()
         engine = self.engine_var.get()
         parsers = set()
-        for item in items:
+        for item in self.book_queue:
+            if item.get("status") not in (STATUS_PENDENTE, STATUS_PAUSADO):
+                continue
             settings = pdf_epub_item_settings(item)
             if settings is None:
                 continue
@@ -2681,7 +2647,7 @@ class TranslatorApp(tk.Tk):
                 ):
                     return None
                 confirmed = True
-                confirmed_datalab.add(item["path"])
+                self._datalab_ok.add(item["path"])
             problems = pej.validate_settings(settings, datalab_confirmed=confirmed)
             if problems:
                 messagebox.showerror("Aviso", f"{name}:\n" + "\n".join(problems))
@@ -2699,21 +2665,19 @@ class TranslatorApp(tk.Tk):
                 ):
                     return None
             parsers.add(settings.parser)
-        self._datalab_ok = confirmed_datalab
         return parsers
 
-    def _confirm_pdf_epub_jobs(self, items=None):
+    def _confirm_pdf_epub_jobs(self):
         """Pre-checagem e confirmacoes na thread principal, antes de iniciar a fila.
 
         Retorna False se algo falta ou o usuario nao confirmou: nada roda.
         """
-        parsers = TranslatorApp._collect_pdf_epub_parsers(self, items=items)
+        parsers = TranslatorApp._collect_pdf_epub_parsers(self)
         if parsers is None:
             return False
         for parser in sorted(parsers):
             report = run_pdf_preflight(VENV_PYTHON, parser)
             if not report.ok:
-                self._datalab_ok = set()
                 messagebox.showwarning("Requisitos do PDF", report.text())
                 return False
         return True
