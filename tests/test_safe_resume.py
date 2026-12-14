@@ -205,6 +205,238 @@ def _auth_error():
     )
 
 
+def test_epub_resume_skips_checkpoint_writes_until_new_translation(
+    tmp_path, monkeypatch
+):
+    import pickle
+    from ebooklib import ITEM_DOCUMENT
+
+    from book_maker import atomic as atomic_module
+    from book_maker.loader import epub_loader as epub_loader_module
+
+    paragraphs = [f"para-{i}" for i in range(30)]
+    chapters = [("ch1.xhtml", paragraphs)]
+
+    seed, _ = _make_loader(tmp_path, monkeypatch, chapters)
+    plans = seed._build_translation_plan(
+        list(seed.origin_book.get_items_of_type(ITEM_DOCUMENT)), ["p"]
+    )
+    seed._planned_job_ids = [job.job_id for plan in plans for job in plan.jobs]
+    seed.p_to_save = [f"<T>{p}</T>" for p in paragraphs[:25]]
+    seed._save_progress()
+
+    real_write = atomic_module.atomic_write_bytes
+    writes_seen = []
+
+    def tracking_write(path, data):
+        writes_seen.append(len(pickle.loads(data)["translations"]))
+        return real_write(path, data)
+
+    monkeypatch.setattr(epub_loader_module, "atomic_write_bytes", tracking_write)
+
+    writes_before_first_new = []
+
+    class ObservingModel(RecordingModel):
+        def translate(self, text):
+            if not writes_before_first_new:
+                writes_before_first_new.append(list(writes_seen))
+            return super().translate(text)
+
+    resumed, _ = _make_loader(
+        tmp_path, monkeypatch, chapters, model=ObservingModel, resume=True
+    )
+    resumed.make_bilingual_book()
+
+    # Zero checkpoint writes occurred while replaying all 25 cached paragraphs.
+    assert writes_before_first_new == [[]]
+    assert resumed.translate_model.calls == paragraphs[25:]
+    # Only the terminal flush for the 5 newly translated paragraphs wrote to disk.
+    assert writes_seen == [30]
+
+
+def test_epub_sequential_batches_checkpoint_writes_and_respects_time_threshold(
+    tmp_path, monkeypatch
+):
+    import pickle
+
+    from book_maker import atomic as atomic_module
+    from book_maker.loader import epub_loader as epub_loader_module
+
+    paragraphs = [f"para-{i}" for i in range(45)]
+    chapters = [("ch1.xhtml", paragraphs)]
+
+    real_write = atomic_module.atomic_write_bytes
+    writes_seen = []
+
+    def tracking_write(path, data):
+        writes_seen.append(len(pickle.loads(data)["translations"]))
+        return real_write(path, data)
+
+    monkeypatch.setattr(epub_loader_module, "atomic_write_bytes", tracking_write)
+
+    loader, _ = _make_loader(tmp_path, monkeypatch, chapters)
+    assert loader.block_size == 1
+    loader.make_bilingual_book()
+
+    # Batched at 20 and 40, then flushed at completion for the remaining 5.
+    assert writes_seen == [20, 40, 45]
+
+    # Time-based flush triggers after >=10s when dirty, but never when clean.
+    writes_seen.clear()
+    now = [100.0]
+    monkeypatch.setattr(epub_loader_module.time, "monotonic", lambda: now[0])
+
+    slow_loader, _ = _make_loader(
+        tmp_path, monkeypatch, [("ch1.xhtml", ["a", "b", "c"])]
+    )
+    slow_loader._planned_job_ids = ["j0", "j1", "j2"]
+    slow_loader._last_save_monotonic = 100.0
+    now[0] = 111.0
+    slow_loader._maybe_save_progress()  # clean -> 0 writes
+    assert writes_seen == []
+
+    slow_loader.p_to_save.append("<T>a</T>")
+    slow_loader._maybe_save_progress()  # dirty + 11s elapsed -> writes
+    assert writes_seen == [1]
+
+
+@pytest.mark.parametrize("failure_kind", ["interrupt", "auth", "incomplete", "fatal"])
+def test_epub_sequential_flushes_unsaved_tail_on_stop_paths(
+    tmp_path, monkeypatch, failure_kind
+):
+    paragraphs = [f"para-{i}" for i in range(30)]
+    chapters = [("ch1.xhtml", paragraphs)]
+
+    class StoppingModel(RecordingModel):
+        def translate(self, text):
+            if len(self.calls) == 25:
+                if failure_kind == "interrupt":
+                    raise KeyboardInterrupt
+                if failure_kind == "auth":
+                    raise _auth_error()
+                if failure_kind == "incomplete":
+                    raise IncompleteTranslation("cut off")
+                if failure_kind == "fatal":
+                    self._fatal_error_detected = True
+            return super().translate(text)
+
+    loader, _ = _make_loader(tmp_path, monkeypatch, chapters, model=StoppingModel)
+    if failure_kind == "fatal":
+        loader.make_bilingual_book()
+    else:
+        with pytest.raises(SystemExit):
+            loader.make_bilingual_book()
+
+    assert len(loader.p_to_save) == 25
+    reloaded, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
+    assert len(reloaded.p_to_save) == 25
+
+
+def test_epub_parallel_record_releases_progress_lock_during_disk_io(
+    tmp_path, monkeypatch
+):
+    from ebooklib import ITEM_DOCUMENT
+
+    from book_maker import atomic as atomic_module
+    from book_maker.loader import epub_loader as epub_loader_module
+
+    paragraphs = [f"para-{i}" for i in range(25)]
+    chapters = [("ch1.xhtml", paragraphs)]
+    loader, _ = _make_loader(tmp_path, monkeypatch, chapters, parallel_workers=2)
+    plans = loader._build_translation_plan(
+        list(loader.origin_book.get_items_of_type(ITEM_DOCUMENT)), ["p"]
+    )
+    loader._planned_job_ids = [job.job_id for plan in plans for job in plan.jobs]
+
+    real_write = atomic_module.atomic_write_bytes
+    lock_free_during_write = []
+
+    def check_lock_free(path, data):
+        acquired = loader._progress_lock.acquire(blocking=False)
+        if acquired:
+            loader._progress_lock.release()
+        lock_free_during_write.append(acquired)
+        return real_write(path, data)
+
+    monkeypatch.setattr(epub_loader_module, "atomic_write_bytes", check_lock_free)
+
+    for i in range(20):
+        loader._record_translation_result(i, f"<T>para-{i}</T>")
+
+    assert lock_free_during_write == [True]
+
+
+def test_epub_out_of_order_disk_writers_never_overwrite_newer_checkpoint(
+    tmp_path, monkeypatch
+):
+    import pickle
+    import threading
+    from ebooklib import ITEM_DOCUMENT
+
+    from book_maker import atomic as atomic_module
+    from book_maker.loader import epub_loader as epub_loader_module
+
+    paragraphs = [f"para-{i}" for i in range(40)]
+    chapters = [("ch1.xhtml", paragraphs)]
+    loader, _ = _make_loader(tmp_path, monkeypatch, chapters, parallel_workers=2)
+    plans = loader._build_translation_plan(
+        list(loader.origin_book.get_items_of_type(ITEM_DOCUMENT)), ["p"]
+    )
+    loader._planned_job_ids = [job.job_id for plan in plans for job in plan.jobs]
+
+    real_io_lock = loader._checkpoint_io_lock
+    older_paused = threading.Event()
+    allow_older = threading.Event()
+    older_thread_id = [None]
+
+    class StallingLock:
+        def __enter__(self):
+            if threading.get_ident() == older_thread_id[0]:
+                older_paused.set()
+                allow_older.wait(timeout=5)
+            real_io_lock.acquire()
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            real_io_lock.release()
+
+    loader._checkpoint_io_lock = StallingLock()
+
+    real_write = atomic_module.atomic_write_bytes
+    written_counts = []
+
+    def tracking_write(path, data):
+        written_counts.append(len(pickle.loads(data)["translations"]))
+        return real_write(path, data)
+
+    monkeypatch.setattr(epub_loader_module, "atomic_write_bytes", tracking_write)
+
+    loader.p_to_save = [f"<T>para-{i}</T>" for i in range(20)]
+
+    def older_writer():
+        older_thread_id[0] = threading.get_ident()
+        loader._save_progress()
+
+    t_older = threading.Thread(target=older_writer)
+    t_older.start()
+    assert older_paused.wait(timeout=5)
+
+    # While older_writer is paused after snapshotting 20 items, newer writer
+    # advances progress to 40 items and persists it.
+    loader.p_to_save.extend(f"<T>para-{i}</T>" for i in range(20, 40))
+    loader._save_progress()
+    assert written_counts == [40]
+
+    # Resume older_writer; it must see 20 < 40 and skip writing.
+    allow_older.set()
+    t_older.join(timeout=5)
+    assert not t_older.is_alive()
+
+    assert written_counts == [40]
+    reloaded, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
+    assert len(reloaded.p_to_save) == 40
+
+
 # --------------------------------------------------------------------------
 # run_status
 # --------------------------------------------------------------------------

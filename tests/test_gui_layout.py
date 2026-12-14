@@ -313,7 +313,10 @@ def test_progressbar_and_listbox_preserve_selection_and_scroll_on_percent(gui_ap
     assert abs(gui_app.queue_listbox.yview()[0] - yview_before[0]) < 0.01
 
 
-def test_stop_translation_debounces_and_queue_finished_persists_summary(gui_app):
+def test_stop_translation_debounces_and_queue_finished_persists_summary(
+    gui_app, monkeypatch
+):
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args: True)
     gui_app.queue_running = True
     gui_app.stop_requested = False
     gui_app.btn_pause.configure(state=tk.NORMAL)
@@ -337,8 +340,11 @@ def test_stop_translation_debounces_and_queue_finished_persists_summary(gui_app)
     )
     gui_app.update()
     summary_text = gui_app.progress_lbl.cget("text")
-    assert "2 concluído(s)" in summary_text
-    assert "1 com erro" in summary_text
-    assert "1 cancelado(s)" in summary_text
+    assert summary_text == "Concluído: 2 sucesso(s), 1 erro(s), 1 cancelado(s)"
     assert str(gui_app.progress_bar.cget("mode")) == "determinate"
     assert str(gui_app.btn_add_files.cget("state")) == tk.NORMAL
+
+
+def test_cleanup_and_gdrive_default_to_opt_in_false(gui_app):
+    assert gui_app.cleanup_var.get() is False
+    assert gui_app.gdrive_var.get() is False

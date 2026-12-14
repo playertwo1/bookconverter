@@ -148,3 +148,70 @@ def test_run_queue_reports_completed_failed_and_canceled_counts(tmp_path):
 
     events = list(app.log_queue.queue)
     assert ("queue_done", False, {"completed": 1, "failed": 1, "canceled": 1}) in events
+
+
+def test_queue_item_label_and_refresh_view_display_error_and_canceled_notes():
+    inserted = []
+    styled = []
+
+    class FakeListbox:
+        def delete(self, *_args):
+            inserted.clear()
+
+        def insert(self, _end, text):
+            inserted.append(text)
+
+        def size(self):
+            return len(inserted)
+
+        def itemconfig(self, idx, **kw):
+            styled.append((idx, kw))
+
+    summary_cfg = {}
+    app = SimpleNamespace(
+        book_queue=[
+            {
+                "path": "C:/livros/pausado.epub",
+                "status": gui.STATUS_PAUSADO,
+                "percent": 40,
+                "note": gui.STOP_NOTES["paused"],
+            },
+            {
+                "path": "C:/livros/fisica.pdf",
+                "status": gui.STATUS_ERRO,
+                "percent": 0,
+                "note": "Nenhum EPUB gerado após conversão",
+            },
+            {
+                "path": "C:/livros/ensaios.epub",
+                "status": gui.STATUS_CANCELADO,
+                "percent": 20,
+                "note": "Cancelado pelo usuário",
+            },
+        ],
+        queue_listbox=FakeListbox(),
+        queue_summary_lbl=SimpleNamespace(
+            configure=lambda **kw: summary_cfg.update(kw)
+        ),
+        notebook=SimpleNamespace(tab=lambda *_a, **_k: None),
+        tab_queue=object(),
+    )
+
+    assert (
+        gui.queue_item_label(app.book_queue[1]) == "Nenhum EPUB gerado após conversão"
+    )
+    assert gui.queue_item_label(app.book_queue[2]) == "Cancelado pelo usuário"
+
+    gui.TranslatorApp._refresh_queue_view(app)
+
+    assert "40% — Pausado: reconecte ou ajuste o provedor" in inserted[0]
+    assert (
+        inserted[1]
+        == f"{gui.STATUS_ICON[gui.STATUS_ERRO]}  fisica.pdf — Nenhum EPUB gerado após conversão"
+    )
+    assert (
+        inserted[2]
+        == f"{gui.STATUS_ICON[gui.STATUS_CANCELADO]}  ensaios.epub — Cancelado pelo usuário"
+    )
+    assert (1, {"fg": "#ba1a1a"}) in styled
+    assert (2, {"fg": "#5f5e5e"}) in styled
