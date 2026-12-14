@@ -288,3 +288,8 @@ def test_fresh_launch_defaults_and_prefs_persistence_across_restart(
     finally:
         if app2.winfo_exists():
             app2.destroy()
+
+
+def test_cleanup_and_gdrive_default_to_opt_in_false(gui_app):
+    assert gui_app.cleanup_var.get() is False
+    assert gui_app.gdrive_var.get() is False
