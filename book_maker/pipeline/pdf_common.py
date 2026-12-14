@@ -42,6 +42,29 @@ def numbered_pages(markdown_text):
 
 COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_ALT_HTML_TAG_START = re.compile(r"<(?=[A-Za-z/!?])")
+
+
+def sanitize_alt_text(text):
+    """Sanitize raw text for safe use inside Markdown `![...]` alt brackets.
+
+    Strips XML-forbidden C0 control characters and DEL, collapses newlines and
+    whitespace runs to single spaces, replaces square brackets with
+    parentheses so downstream `[^\\]\\n]*` matchers and Pandoc image syntax
+    stay intact, and neutralizes backslashes and HTML-like `<tag` sequences
+    that Pandoc would otherwise parse as raw TeX/HTML inlines.
+    """
+    if not text:
+        return ""
+    cleaned = CONTROL_CHARACTER.sub("", str(text)).replace("\x7f", "")
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return ""
+    cleaned = cleaned.replace("[", "(").replace("]", ")")
+    cleaned = cleaned.replace("\\", "\\\\")
+    cleaned = _ALT_HTML_TAG_START.sub("&lt;", cleaned)
+    return cleaned.strip()
+
 
 # More prose than a printed page can show. A dense two-column page at nine
 # points holds six or seven thousand characters; the measured failure

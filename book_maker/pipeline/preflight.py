@@ -46,7 +46,11 @@ from .messages import (
 # `<table>...</table>` comes back as one raw block per line, because the
 # cell text is read as Markdown; the pipeline needs the table to be one
 # opaque block, which is also how the Markdown loader carries it.
-MARKDOWN_FORMAT = "markdown-markdown_in_html_blocks"
+#
+# `implicit_figures` is off so standalone images with non-empty alt text
+# remain `<p><img class="bbm-figure" ... alt="..." /></p>` instead of
+# turning into `<figure>` blocks with visible `<figcaption>` elements.
+MARKDOWN_FORMAT = "markdown-markdown_in_html_blocks-implicit_figures"
 
 REMOTE_SCHEMES = {"http", "https", "ftp", "ftps", "data"}
 
