@@ -621,6 +621,545 @@ def test_sample_runs_through_the_local_command_only(pdfs, monkeypatch):
     )
 
 
+# -------------------------------------------- tarefas assincronas e dialogo
+class _FakeVar:
+    def __init__(self, value):
+        self._value = value
+
+    def get(self):
+        return self._value
+
+    def set(self, value):
+        self._value = value
+
+
+class _FakeWidget:
+    def __init__(self):
+        self.config = {}
+        self.states = []
+
+    def configure(self, **kwargs):
+        self.config.update(kwargs)
+        if "state" in kwargs:
+            self.states.append(kwargs["state"])
+
+
+class _FakeText:
+    def __init__(self):
+        self.chunks = []
+
+    def insert(self, _index, text):
+        self.chunks.append(text)
+
+    def index(self, _spec):
+        return f"{len(''.join(self.chunks).splitlines()) + 1}.0"
+
+    def delete(self, *_args):
+        self.chunks.clear()
+
+    def see(self, *_args):
+        pass
+
+
+def _drain_until_empty(app, timeout=3.0):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while app.log_queue.empty() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    gui.TranslatorApp._drain_log_queue(app)
+
+
+def test_pdf_page_count_fallback_scans_in_bounded_chunks_across_boundaries(
+    tmp_path, monkeypatch
+):
+    import builtins
+
+    monkeypatch.setitem(sys.modules, "pypdfium2", None)
+    chunk_size = 256
+    monkeypatch.setattr(job, "_PAGE_SCAN_CHUNK_SIZE", chunk_size)
+    monkeypatch.setattr(job, "_PAGE_SCAN_OVERLAP", 64)
+
+    # Construct a file where:
+    # 1) /Type /Page spans chunk 1 -> chunk 2 boundary
+    # 2) /Type /Pages spans chunk 2 -> chunk 3 boundary (must NOT be counted)
+    # 3) /Type /Page sits at the very end of the file
+    part1 = b"x" * (chunk_size - 5) + b"/Type /Page\n"
+    pad2 = b"y" * (chunk_size * 2 - len(part1) - len(b"/Type /Page"))
+    part2 = pad2 + b"/Type /Pages\n"
+    part3 = b"z" * 40 + b"/Type /Page"
+    pdf_path = tmp_path / "chunked.pdf"
+    pdf_path.write_bytes(part1 + part2 + part3)
+
+    read_sizes = []
+    real_open = builtins.open
+
+    class _TrackingFile:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def read(self, size=-1):
+            read_sizes.append(size)
+            return self._inner.read(size)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self._inner.close()
+
+    def tracking_open(file, mode="r", *args, **kwargs):
+        handle = real_open(file, mode, *args, **kwargs)
+        if Path(file) == pdf_path and "b" in mode:
+            return _TrackingFile(handle)
+        return handle
+
+    monkeypatch.setattr(builtins, "open", tracking_open)
+
+    assert job.pdf_page_count(pdf_path) == 2
+    assert read_sizes and all(s == chunk_size for s in read_sizes)
+
+
+def test_upload_to_gdrive_enforces_timeout_and_logs_error(monkeypatch, tmp_path):
+    import subprocess
+
+    book = tmp_path / "livro.epub"
+    book.write_text("ok", encoding="utf-8")
+    seen_kwargs = {}
+    logs = []
+
+    def fake_run(cmd, **kwargs):
+        seen_kwargs.update(kwargs)
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs["timeout"])
+
+    monkeypatch.setattr(gui.subprocess, "run", fake_run)
+    monkeypatch.setattr(gui, "find_gdrive_cmd", lambda: "gdrive")
+
+    ok = gui.upload_to_gdrive(str(book), log_callback=logs.append, timeout=12)
+    assert ok is False
+    assert seen_kwargs["timeout"] == 12
+    assert any("Tempo limite excedido" in line and "12s" in line for line in logs)
+
+
+def test_upload_selected_completed_to_gdrive_runs_in_daemon_thread(
+    monkeypatch, tmp_path
+):
+    import threading
+
+    translated = tmp_path / "livro_bilingual.epub"
+    translated.write_text("ok", encoding="utf-8")
+
+    main_tid = threading.get_ident()
+    worker_info = {}
+    started = threading.Event()
+    release = threading.Event()
+    infos = []
+
+    def fake_upload(path, log_callback=None):
+        worker_info["tid"] = threading.get_ident()
+        worker_info["daemon"] = threading.current_thread().daemon
+        if log_callback:
+            log_callback(f"[GDRIVE] Enviando {path}\n")
+        started.set()
+        release.wait(timeout=3)
+        return True
+
+    monkeypatch.setattr(gui, "upload_to_gdrive", fake_upload)
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *args: infos.append(args))
+
+    btn = _FakeWidget()
+    log_text = _FakeText()
+    app = SimpleNamespace(
+        completed_listbox=SimpleNamespace(curselection=lambda: (0,)),
+        completed_books=[{"name": translated.name, "path": str(translated)}],
+        btn_gdrive_upload=btn,
+        gdrive_uploading=False,
+        log_queue=Queue(),
+        log_text=log_text,
+        _append_log_text=lambda text: log_text.insert("end", text),
+        winfo_exists=lambda: True,
+        after=lambda *args: None,
+        _drain_log_queue=lambda: None,
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+
+    gui.TranslatorApp.upload_selected_completed_to_gdrive(app)
+    assert started.wait(timeout=3)
+    assert app.gdrive_uploading is True
+    assert btn.config["state"] == gui.tk.DISABLED
+    assert worker_info["tid"] != main_tid
+    assert worker_info["daemon"] is True
+
+    # Log line renders while upload is still running
+    gui.TranslatorApp._drain_log_queue(app)
+    assert any("[GDRIVE]" in chunk for chunk in log_text.chunks)
+    assert infos == []
+
+    release.set()
+    _drain_until_empty(app)
+    assert app.gdrive_uploading is False
+    assert btn.config["state"] == gui.tk.NORMAL
+    assert len(infos) == 1
+
+
+def test_run_sample_counts_pages_once_off_ui_thread_and_surfaces_error(
+    pdfs, monkeypatch
+):
+    import threading
+
+    a, _ = pdfs
+    main_tid = threading.get_ident()
+    page_count_threads = []
+    preflight_threads = []
+    busy_calls = []
+    errors = []
+    done_event = threading.Event()
+
+    def fake_page_count(path):
+        page_count_threads.append(threading.get_ident())
+        return 3
+
+    def fake_preflight(*args, **kwargs):
+        preflight_threads.append(threading.get_ident())
+        return job.PreflightReport()
+
+    monkeypatch.setattr(job, "pdf_page_count", fake_page_count)
+    monkeypatch.setattr(gui, "run_pdf_preflight", fake_preflight)
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+    )
+
+    dialog = SimpleNamespace(
+        winfo_exists=lambda: True,
+        set_busy=lambda busy, text="": busy_calls.append((busy, text)),
+    )
+    progress_lbl = _FakeWidget()
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        _pdf_epub_dialog=dialog,
+        progress_lbl=progress_lbl,
+        log_queue=Queue(),
+        log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        winfo_exists=lambda: True,
+        after=lambda *args: None,
+        _drain_log_queue=lambda: None,
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+
+    def fake_run_process(cmd, book_path, env=None, line_hook=None):
+        done_event.set()
+        return False, None
+
+    app._run_process = fake_run_process
+
+    gui.TranslatorApp.run_sample(
+        app, str(a), job.PdfEpubSettings(mode=job.MODE_SAMPLE, pages="")
+    )
+    assert busy_calls[0][0] is True
+    assert done_event.wait(timeout=3)
+
+    # Wait until sample_error is queued, then drain on main thread
+    import time
+
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        if any(
+            isinstance(ev, tuple) and ev[0] == "sample_error"
+            for ev in list(app.log_queue.queue)
+        ):
+            break
+        time.sleep(0.01)
+
+    gui.TranslatorApp._drain_log_queue(app)
+    assert len(page_count_threads) == 1
+    assert page_count_threads[0] != main_tid
+    assert len(preflight_threads) == 1
+    assert preflight_threads[0] != main_tid
+    assert busy_calls[-1] == (False, "")
+    assert app.sample_running is False
+    assert len(errors) == 1
+    assert "amostra" in errors[0][1].lower()
+
+
+def test_start_queue_disables_run_button_runs_preflight_async_and_restores_on_failure(
+    pdfs, monkeypatch
+):
+    import threading
+
+    a, _ = pdfs
+    main_tid = threading.get_ident()
+    preflight_info = {}
+    started = threading.Event()
+    release = threading.Event()
+    warnings = []
+
+    def fake_preflight(py, parser):
+        preflight_info["tid"] = threading.get_ident()
+        preflight_info["daemon"] = threading.current_thread().daemon
+        started.set()
+        release.wait(timeout=3)
+        return job.PreflightReport(missing=[job.Missing("Pandoc", "instale")])
+
+    monkeypatch.setattr(gui, "run_pdf_preflight", fake_preflight)
+    monkeypatch.setattr(
+        gui.messagebox, "showwarning", lambda t, m: warnings.append((t, m))
+    )
+
+    btn_run = _FakeWidget()
+    progress_lbl = _FakeWidget()
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        paused=False,
+        book_queue=[
+            {
+                "path": str(a),
+                "status": gui.STATUS_PENDENTE,
+                "percent": None,
+                "pdf_epub": CONVERT.to_dict(),
+            }
+        ],
+        engine_var=_FakeVar(CODEX),
+        lang_var=_FakeVar("pt-br"),
+        model_var=_FakeVar(""),
+        key_var=_FakeVar(""),
+        btn_run=btn_run,
+        btn_pause=_FakeWidget(),
+        btn_stop=_FakeWidget(),
+        progress_lbl=progress_lbl,
+        log_queue=Queue(),
+        log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        clear_log=lambda: None,
+        winfo_exists=lambda: True,
+        after=lambda *args: None,
+        _drain_log_queue=lambda: None,
+        _refresh_queue_view=lambda: None,
+        _run_queue=lambda: pytest.fail(
+            "_run_queue must not start after failed preflight"
+        ),
+    )
+
+    gui.TranslatorApp.start_queue(app)
+    assert started.wait(timeout=3)
+    assert app.queue_checking is True
+    assert btn_run.config["state"] == gui.tk.DISABLED
+    assert "Verificando" in progress_lbl.config["text"]
+    assert preflight_info["tid"] != main_tid
+    assert preflight_info["daemon"] is True
+
+    release.set()
+    _drain_until_empty(app)
+    assert app.queue_checking is False
+    assert app.queue_running is False
+    assert btn_run.config["state"] == gui.tk.NORMAL
+    assert progress_lbl.config["text"] == ""
+    assert len(warnings) == 1 and "Pandoc" in warnings[0][1]
+
+
+def test_start_queue_runs_queue_after_async_preflight_succeeds(pdfs, monkeypatch):
+    import threading
+
+    a, _ = pdfs
+    ran = threading.Event()
+    monkeypatch.setattr(
+        gui, "run_pdf_preflight", lambda py, parser: job.PreflightReport()
+    )
+    monkeypatch.setattr(gui, "save_queue_state", lambda *args, **kwargs: None)
+
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        paused=False,
+        book_queue=[
+            {
+                "path": str(a),
+                "status": gui.STATUS_PENDENTE,
+                "percent": None,
+                "pdf_epub": CONVERT.to_dict(),
+            }
+        ],
+        engine_var=_FakeVar(CODEX),
+        lang_var=_FakeVar("pt-br"),
+        model_var=_FakeVar(""),
+        key_var=_FakeVar(""),
+        btn_run=_FakeWidget(),
+        btn_pause=_FakeWidget(),
+        btn_stop=_FakeWidget(),
+        progress_lbl=_FakeWidget(),
+        log_queue=Queue(),
+        log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        clear_log=lambda: None,
+        winfo_exists=lambda: True,
+        after=lambda *args: None,
+        _drain_log_queue=lambda: None,
+        _refresh_queue_view=lambda: None,
+        _run_queue=lambda: ran.set(),
+    )
+
+    gui.TranslatorApp.start_queue(app)
+    _drain_until_empty(app)
+    assert ran.wait(timeout=3)
+    assert app.queue_checking is False
+    assert app.queue_running is True
+
+
+def test_open_pdf_epub_dialog_focuses_existing_dialog_instead_of_duplicating(
+    pdfs, monkeypatch
+):
+    a, _ = pdfs
+    created = []
+    lifted = []
+    focused = []
+
+    class _FakeDialog:
+        def __init__(self, app, item):
+            created.append(item)
+
+        def winfo_exists(self):
+            return True
+
+        def lift(self):
+            lifted.append(True)
+
+        def focus_force(self):
+            focused.append(True)
+
+    monkeypatch.setattr(gui, "PdfEpubDialog", _FakeDialog)
+    app = SimpleNamespace(
+        _pdf_epub_dialog=None,
+        queue_running=False,
+        queue_checking=False,
+        queue_listbox=SimpleNamespace(curselection=lambda: (0,)),
+        book_queue=[{"path": str(a), "status": gui.STATUS_PENDENTE}],
+    )
+
+    gui.TranslatorApp.open_pdf_epub_dialog(app)
+    gui.TranslatorApp.open_pdf_epub_dialog(app)
+
+    assert len(created) == 1
+    assert lifted == [True]
+    assert focused == [True]
+
+
+def test_pdf_epub_dialog_datalab_disables_ocr_and_save_checks_real_env(
+    pdfs, monkeypatch
+):
+    a, _ = pdfs
+    monkeypatch.delenv("DATALAB_API_KEY", raising=False)
+    errors = []
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda t, m, parent=None: errors.append(m)
+    )
+
+    dlg = SimpleNamespace(
+        app=SimpleNamespace(book_queue=[], _refresh_queue_view=lambda: None),
+        item={"path": str(a)},
+        mode_var=_FakeVar(job.MODE_CONVERT),
+        parser_var=_FakeVar(job.PARSER_DOCLING),
+        pages_var=_FakeVar(""),
+        ocr_var=_FakeVar(True),
+        ocr_lang_var=_FakeVar("por"),
+        src_lang_var=_FakeVar(""),
+        ocr_check=_FakeWidget(),
+        ocr_lang_entry=_FakeWidget(),
+        destroy=lambda: None,
+    )
+    dlg._settings = lambda mode=None: gui.PdfEpubDialog._settings(dlg, mode=mode)
+
+    dlg.parser_var.set(job.PARSER_DATALAB)
+    gui.PdfEpubDialog._on_parser_change(dlg)
+    assert dlg.ocr_var.get() is False
+    assert dlg.ocr_lang_var.get() == ""
+    assert dlg.ocr_check.config["state"] == gui.tk.DISABLED
+    assert dlg.ocr_lang_entry.config["state"] == gui.tk.DISABLED
+
+    gui.PdfEpubDialog._save(dlg)
+    assert len(errors) == 1 and "DATALAB_API_KEY" in errors[0]
+    assert "pdf_epub" not in dlg.item
+
+    dlg.parser_var.set(job.PARSER_DOCLING)
+    gui.PdfEpubDialog._on_parser_change(dlg)
+    assert dlg.ocr_check.config["state"] == gui.tk.NORMAL
+    assert dlg.ocr_lang_entry.config["state"] == gui.tk.NORMAL
+
+
+def test_pdf_epub_dialog_check_runs_async_and_guards_destroyed_dialog(monkeypatch):
+    import threading
+
+    main_tid = threading.get_ident()
+    preflight_info = {}
+    started = threading.Event()
+    release = threading.Event()
+    shown = []
+
+    def fake_preflight(py, parser):
+        preflight_info["tid"] = threading.get_ident()
+        preflight_info["daemon"] = threading.current_thread().daemon
+        started.set()
+        release.wait(timeout=3)
+        return job.PreflightReport(notes=["Tudo pronto"])
+
+    monkeypatch.setattr(gui, "run_pdf_preflight", fake_preflight)
+    monkeypatch.setattr(
+        gui.messagebox, "showinfo", lambda t, m, parent=None: shown.append(m)
+    )
+
+    alive = {"value": True}
+    btn = _FakeWidget()
+    status_lbl = _FakeWidget()
+    app = SimpleNamespace(
+        log_queue=Queue(),
+        log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        winfo_exists=lambda: True,
+        after=lambda *args: None,
+        _drain_log_queue=lambda: None,
+    )
+    dlg = SimpleNamespace(
+        app=app,
+        _busy=False,
+        parser_var=_FakeVar(job.PARSER_DOCLING),
+        _action_buttons=[btn],
+        status_lbl=status_lbl,
+        winfo_exists=lambda: alive["value"],
+    )
+    dlg.set_busy = lambda busy, text="": gui.PdfEpubDialog.set_busy(dlg, busy, text)
+    dlg._on_preflight_done = lambda report: gui.PdfEpubDialog._on_preflight_done(
+        dlg, report
+    )
+
+    # First run: dialog stays open -> re-enables buttons and shows info
+    gui.PdfEpubDialog._check(dlg)
+    assert started.wait(timeout=3)
+    assert dlg._busy is True
+    assert btn.config["state"] == gui.tk.DISABLED
+    assert "Verificando" in status_lbl.config["text"]
+    assert preflight_info["tid"] != main_tid
+    assert preflight_info["daemon"] is True
+
+    release.set()
+    _drain_until_empty(app)
+    assert dlg._busy is False
+    assert btn.config["state"] == gui.tk.NORMAL
+    assert status_lbl.config["text"] == ""
+    assert len(shown) == 1 and "Tudo pronto" in shown[0]
+
+    # Second run: dialog is closed before preflight finishes -> safely ignored
+    started.clear()
+    release.clear()
+    gui.PdfEpubDialog._check(dlg)
+    assert started.wait(timeout=3)
+    alive["value"] = False
+    release.set()
+    _drain_until_empty(app)
+    assert len(shown) == 1
+
+
 # ------------------------------------------- captura de EPUB bilingue e paginas
 def test_parse_saved_line_accepts_to_epub_copy_message():
     from book_maker.pipeline.messages import TO_EPUB_COPY
