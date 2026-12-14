@@ -600,6 +600,308 @@ def test_a_sample_job_cannot_be_queued_as_a_book(pdfs, monkeypatch):
     assert "amostra" in errors[0]
 
 
+def _start_queue_app(
+    items,
+    *,
+    engine="OpenAI (API Key)",
+    api_key="sk-test",
+    paused=False,
+    lang="pt-br",
+    model="gpt-6-luna",
+):
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        paused=paused,
+        stop_requested=False,
+        pause_requested=False,
+        book_queue=items,
+        engine_var=SimpleNamespace(get=lambda: engine),
+        key_var=SimpleNamespace(get=lambda: api_key),
+        lang_var=SimpleNamespace(get=lambda: lang),
+        model_var=SimpleNamespace(get=lambda: model),
+        btn_run=SimpleNamespace(configure=lambda **kw: None),
+        btn_pause=SimpleNamespace(configure=lambda **kw: None),
+        btn_stop=SimpleNamespace(configure=lambda **kw: None),
+        progress_lbl=SimpleNamespace(configure=lambda **kw: None),
+        log_queue=Queue(),
+        log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        winfo_exists=lambda: True,
+        after=lambda *args: None,
+        _drain_log_queue=lambda: None,
+        log_cleared=False,
+        refreshed=False,
+    )
+    app.clear_log = lambda: setattr(app, "log_cleared", True)
+    app._refresh_queue_view = lambda: setattr(app, "refreshed", True)
+    app._run_queue = lambda: None
+    return app
+
+
+def _patch_start_queue_side_effects(monkeypatch):
+    saved = []
+    started = []
+
+    class FakeThread:
+        def __init__(self, target=None, daemon=None):
+            self.target = target
+            self.daemon = daemon
+
+        def start(self):
+            if getattr(self.target, "__name__", "") == "check_preflight":
+                self.target()
+            else:
+                started.append(self.target)
+
+    monkeypatch.setattr(gui, "save_queue_state", lambda q: saved.append(list(q)))
+    monkeypatch.setattr(gui.threading, "Thread", FakeThread)
+    return saved, started
+
+
+@pytest.mark.parametrize("status", [gui.STATUS_ERRO, gui.STATUS_CANCELADO])
+def test_start_queue_retries_datalab_convert_with_consent_and_flag(
+    pdfs, monkeypatch, status
+):
+    a, _ = pdfs
+    monkeypatch.setenv("DATALAB_API_KEY", "dl-secret")
+    saved, started = _patch_start_queue_side_effects(monkeypatch)
+    asked = []
+    monkeypatch.setattr(
+        gui.messagebox, "askyesno", lambda t, m: asked.append((t, m)) or True
+    )
+    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
+
+    settings = job.PdfEpubSettings(mode=job.MODE_CONVERT, parser=job.PARSER_DATALAB)
+    item = {
+        "path": str(a),
+        "status": status,
+        "percent": 35,
+        "pdf_epub": settings.to_dict(),
+    }
+    app = _start_queue_app([item], api_key="")
+
+    gui.TranslatorApp.start_queue(app)
+    assert item["status"] == status and saved == [] and started == []
+    gui.TranslatorApp._drain_log_queue(app)
+
+    assert len(asked) == 1 and "Datalab" in asked[0][0]
+    assert app._datalab_ok == {str(a)}
+    assert item["status"] == gui.STATUS_PENDENTE and item["percent"] is None
+    assert len(saved) == 1 and len(started) == 1
+
+    calls = []
+    runner = _runner_app(item, calls)
+    runner._datalab_ok = app._datalab_ok
+    gui.TranslatorApp._run_pdf_epub_book(runner, item, settings, CODEX, "pt-br", "")
+    assert "--confirm-datalab" in calls[0][0]
+
+
+@pytest.mark.parametrize("status", [gui.STATUS_ERRO, gui.STATUS_CANCELADO])
+def test_start_queue_retries_datalab_translate_with_both_prompts(
+    pdfs, monkeypatch, status
+):
+    a, _ = pdfs
+    monkeypatch.setenv("DATALAB_API_KEY", "dl-secret")
+    saved, started = _patch_start_queue_side_effects(monkeypatch)
+    asked = []
+    monkeypatch.setattr(
+        gui.messagebox, "askyesno", lambda t, m: asked.append((t, m)) or True
+    )
+    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
+
+    settings = job.PdfEpubSettings(mode=job.MODE_TRANSLATE, parser=job.PARSER_DATALAB)
+    item = {
+        "path": str(a),
+        "status": status,
+        "percent": 50,
+        "pdf_epub": settings.to_dict(),
+    }
+    app = _start_queue_app([item], api_key="sk-test")
+
+    gui.TranslatorApp.start_queue(app)
+    gui.TranslatorApp._drain_log_queue(app)
+
+    assert len(asked) == 2
+    assert "Datalab" in asked[0][0]
+    assert "traducao" in asked[1][0].lower()
+    assert app._datalab_ok == {str(a)}
+    assert item["status"] == gui.STATUS_PENDENTE and item["percent"] is None
+    assert len(saved) == 1 and len(started) == 1
+
+
+@pytest.mark.parametrize("status", [gui.STATUS_ERRO, gui.STATUS_CANCELADO])
+@pytest.mark.parametrize("is_pdf_translate", [True, False])
+def test_start_queue_missing_api_key_preserves_retry_status(
+    pdfs, monkeypatch, status, is_pdf_translate
+):
+    a, _ = pdfs
+    saved, started = _patch_start_queue_side_effects(monkeypatch)
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda t, m: errors.append(m))
+    monkeypatch.setattr(
+        gui.messagebox, "askyesno", lambda *x: pytest.fail("no dialog expected")
+    )
+    monkeypatch.setattr(
+        gui, "run_pdf_preflight", lambda *a, **k: pytest.fail("no preflight expected")
+    )
+
+    item = {"path": str(a), "status": status, "percent": 60}
+    if is_pdf_translate:
+        item["pdf_epub"] = job.PdfEpubSettings(mode=job.MODE_TRANSLATE).to_dict()
+    app = _start_queue_app([item], engine="OpenAI (API Key)", api_key="   ")
+
+    gui.TranslatorApp.start_queue(app)
+
+    assert errors and "API Key" in errors[0]
+    assert item["status"] == status and item["percent"] == 60
+    assert saved == [] and started == [] and app.queue_running is False
+
+
+@pytest.mark.parametrize("status", [gui.STATUS_ERRO, gui.STATUS_CANCELADO])
+def test_start_queue_declined_second_prompt_clears_datalab_ok_and_preserves_state(
+    pdfs, monkeypatch, status
+):
+    a, b = pdfs
+    monkeypatch.setenv("DATALAB_API_KEY", "dl-secret")
+    saved, started = _patch_start_queue_side_effects(monkeypatch)
+    answers = iter([True, False])
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda t, m: next(answers))
+    monkeypatch.setattr(
+        gui, "run_pdf_preflight", lambda *a, **k: pytest.fail("no preflight after no")
+    )
+
+    first = {
+        "path": str(a),
+        "status": status,
+        "percent": 20,
+        "pdf_epub": job.PdfEpubSettings(
+            mode=job.MODE_CONVERT, parser=job.PARSER_DATALAB
+        ).to_dict(),
+    }
+    second = {
+        "path": str(b),
+        "status": gui.STATUS_CANCELADO,
+        "percent": 80,
+        "pdf_epub": job.PdfEpubSettings(mode=job.MODE_TRANSLATE).to_dict(),
+    }
+    app = _start_queue_app([first, second], api_key="sk-test")
+
+    gui.TranslatorApp.start_queue(app)
+
+    assert app._datalab_ok == set()
+    assert first["status"] == status and first["percent"] == 20
+    assert second["status"] == gui.STATUS_CANCELADO and second["percent"] == 80
+    assert saved == [] and started == [] and app.queue_running is False
+
+
+@pytest.mark.parametrize("status", [gui.STATUS_ERRO, gui.STATUS_CANCELADO])
+def test_start_queue_failed_preflight_clears_datalab_ok_and_preserves_state(
+    pdfs, monkeypatch, status
+):
+    a, _ = pdfs
+    monkeypatch.setenv("DATALAB_API_KEY", "dl-secret")
+    saved, started = _patch_start_queue_side_effects(monkeypatch)
+    warnings = []
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda t, m: True)
+    monkeypatch.setattr(gui.messagebox, "showwarning", lambda t, m: warnings.append(m))
+    missing = job.PreflightReport(missing=[job.Missing("Pandoc", "instale")])
+    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: missing)
+
+    item = {
+        "path": str(a),
+        "status": status,
+        "percent": 45,
+        "pdf_epub": job.PdfEpubSettings(
+            mode=job.MODE_CONVERT, parser=job.PARSER_DATALAB
+        ).to_dict(),
+    }
+    app = _start_queue_app([item], api_key="")
+
+    gui.TranslatorApp.start_queue(app)
+    gui.TranslatorApp._drain_log_queue(app)
+
+    assert warnings and "Pandoc" in warnings[0]
+    assert app._datalab_ok == set()
+    assert item["status"] == status and item["percent"] == 45
+    assert (
+        saved == []
+        and started == []
+        and app.queue_running is False
+        and app.queue_checking is False
+    )
+
+
+def test_start_queue_paused_resume_ignores_error_canceled_and_completed_items(
+    pdfs, monkeypatch
+):
+    a, b = pdfs
+    saved, started = _patch_start_queue_side_effects(monkeypatch)
+    preflight_parsers = []
+    monkeypatch.setattr(
+        gui.messagebox, "askyesno", lambda *x: pytest.fail("no dialog expected")
+    )
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda *x: pytest.fail("no error expected")
+    )
+    monkeypatch.setattr(
+        gui,
+        "run_pdf_preflight",
+        lambda py, parser: preflight_parsers.append(parser) or job.PreflightReport(),
+    )
+
+    paused_item = {
+        "path": str(a),
+        "status": gui.STATUS_PAUSADO,
+        "percent": 55,
+        "pdf_epub": CONVERT.to_dict(),
+    }
+    error_item = {
+        "path": str(b),
+        "status": gui.STATUS_ERRO,
+        "percent": 40,
+        "pdf_epub": job.PdfEpubSettings(
+            mode=job.MODE_TRANSLATE, parser=job.PARSER_DATALAB
+        ).to_dict(),
+    }
+    canceled_item = {
+        "path": str(b),
+        "status": gui.STATUS_CANCELADO,
+        "percent": 15,
+        "pdf_epub": job.PdfEpubSettings(
+            mode=job.MODE_CONVERT, parser=job.PARSER_DATALAB
+        ).to_dict(),
+    }
+    done_item = {
+        "path": str(b),
+        "status": gui.STATUS_CONCLUIDO,
+        "percent": 100,
+        "pdf_epub": job.PdfEpubSettings(
+            mode=job.MODE_TRANSLATE, parser=job.PARSER_DATALAB
+        ).to_dict(),
+    }
+    app = _start_queue_app(
+        [paused_item, error_item, canceled_item, done_item],
+        engine="OpenAI (API Key)",
+        api_key="",
+        paused=True,
+    )
+
+    gui.TranslatorApp.start_queue(app)
+    gui.TranslatorApp._drain_log_queue(app)
+
+    assert preflight_parsers == [job.PARSER_DOCLING]
+    assert app._datalab_ok == set()
+    assert paused_item["status"] == gui.STATUS_PAUSADO and paused_item["percent"] == 55
+    assert error_item["status"] == gui.STATUS_ERRO and error_item["percent"] == 40
+    assert (
+        canceled_item["status"] == gui.STATUS_CANCELADO
+        and canceled_item["percent"] == 15
+    )
+    assert done_item["status"] == gui.STATUS_CONCLUIDO
+    assert len(saved) == 1 and len(started) == 1 and app.queue_running is True
+
+
 def test_sample_runs_through_the_local_command_only(pdfs, monkeypatch):
     sample = job.PdfEpubSettings(mode=job.MODE_SAMPLE, pages="1-2")
     cmd = job.build_pdf_epub_command("py", pdfs[0], sample)
@@ -732,11 +1034,13 @@ def test_upload_to_gdrive_enforces_timeout_and_logs_error(monkeypatch, tmp_path)
         seen_kwargs.update(kwargs)
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs["timeout"])
 
+    monkeypatch.setenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", "folder-timeout-test")
     monkeypatch.setattr(gui.subprocess, "run", fake_run)
     monkeypatch.setattr(gui, "find_gdrive_cmd", lambda: "gdrive")
 
     ok = gui.upload_to_gdrive(str(book), log_callback=logs.append, timeout=12)
     assert ok is False
+    assert seen_kwargs["shell"] is False
     assert seen_kwargs["timeout"] == 12
     assert any("Tempo limite excedido" in line and "12s" in line for line in logs)
 

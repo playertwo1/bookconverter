@@ -366,9 +366,8 @@ def test_each_picture_is_named_by_its_page_and_order_with_its_width(
 
     bundle, _pdf = extracted(tmp_path, pandoc)
     source = bundle.source.read_text(encoding="utf-8")
-    # No alt text: docling's "Image" would become a caption (see below).
-    first = "![](assets/figures/p0002-01.png){width=49%}"
-    second = "![](assets/figures/p0002-02.png){width=25%}"
+    first = "![Figure on page 2](assets/figures/p0002-01.png){width=49%}"
+    second = "![Figure on page 2](assets/figures/p0002-02.png){width=25%}"
     assert first in source and second in source
     assert source.index(first) < source.index(second)
     # No hash-named docling picture reaches the Markdown or the assets.
@@ -756,11 +755,15 @@ def test_another_policy_redraws_the_figures_and_nothing_else(
     # Pandoc writes the width into the book; epub.css only caps it at 100%.
     assert body.count('style="width:49.0%"') == 1
     assert body.count('style="width:25.0%"') == 1
-    # PIN (packet Q, 260925): with an empty alt text Pandoc writes a plain
-    # <img alt=""> in a paragraph -- docling's "Image" had become a hidden
-    # <figcaption>Image</figcaption> under every figure.
+    # With implicit_figures disabled, Pandoc writes a plain <img class="bbm-figure">
+    # carrying deterministic alt text and zero unwanted <figcaption> elements.
     assert "<figcaption" not in body and 'alt="Image"' not in body
-    assert body.count('class="bbm-figure" style="width:49.0%" alt=""') == 1
+    assert (
+        body.count('class="bbm-figure" style="width:49.0%" alt="Figure on page 2"') == 1
+    )
+    assert (
+        body.count('class="bbm-figure" style="width:25.0%" alt="Figure on page 2"') == 1
+    )
 
     book, out = run(FigurePolicy("dpi", 216))
     assert convert.calls == 1  # the extraction was reused
@@ -838,7 +841,10 @@ def test_a_real_conversion_names_its_figures_whatever_the_policy(
         refs = [line for line in source.splitlines() if "](assets/figures/" in line]
         assert len(refs) == len(figures)
         for record, ref in zip(figures, refs):
-            assert ref == (f"![]({record['file']}){{width={record['width']}%}}")
+            expected_alt = record.get("alt") or f"Figure on page {record['page']}"
+            assert ref == (
+                f"![{expected_alt}]({record['file']}){{width={record['width']}%}}"
+            )
         sources[policy] = bundle.source.read_bytes()
         with Image.open(bundle.root / figures[0]["file"]) as image:
             widths[policy] = image.width
@@ -1482,3 +1488,154 @@ def test_a_figure_the_book_does_not_show_is_not_drawn(tmp_path, capsys, hide):
 def test_shown_markdown_keeps_prose_and_drops_comments_and_fences():
     text = "a\n<!-- ![](x) -->\nb\n```\n![](y)\n```\nc ![](z)\n"
     assert pdf_figures.shown_markdown(text) == "a\n\nb\n\nc ![](z)\n"
+
+
+# --------------------------------------------------------------------------
+# Accessible figure alt text (WCAG 2.2 SC 1.1.1 / implicit_figures disabled)
+# --------------------------------------------------------------------------
+def test_add_widths_preserves_non_generic_alt_and_replaces_generic_or_empty():
+    record = {
+        "id": "p0003-01",
+        "page": 3,
+        "file": "assets/figures/p0003-01.png",
+        "width": 76,
+    }
+    assert (
+        pdf_figures.add_widths(
+            "![System architecture diagram](figures/p0003-01.png)\n", [record]
+        )
+        == "![System architecture diagram](figures/p0003-01.png){width=76%}\n"
+    )
+    assert (
+        pdf_figures.add_widths("![Image](figures/p0003-01.png)\n", [record])
+        == "![Figure on page 3](figures/p0003-01.png){width=76%}\n"
+    )
+    assert (
+        pdf_figures.add_widths("![](figures/p0003-01.png)\n", [record])
+        == "![Figure on page 3](figures/p0003-01.png){width=76%}\n"
+    )
+    # Page number also falls back to the stable filename when omitted from record.
+    minimal = {"file": "assets/figures/p0003-01.png", "width": 76}
+    assert (
+        pdf_figures.add_widths("![Image](figures/p0003-01.png)\n", [minimal])
+        == "![Figure on page 3](figures/p0003-01.png){width=76%}\n"
+    )
+    # Linked caption metadata on the record replaces Docling's generic "Image",
+    # sanitized against newlines, square brackets, and control characters.
+    captioned = {
+        **record,
+        "alt": "Figure 1:\n\x00System [v2] overview",
+    }
+    assert (
+        pdf_figures.add_widths("![Image](figures/p0003-01.png)\n", [captioned])
+        == "![Figure 1: System (v2) overview](figures/p0003-01.png){width=76%}\n"
+    )
+
+
+def test_name_pictures_uses_linked_caption_metadata_for_alt_text(
+    tmp_path, pandoc, device
+):
+    pytest.importorskip("docling_core")
+    _render_or_skip()
+    from docling_core.types.doc import document as d
+    from PIL import Image
+
+    def make():
+        doc = d.DoclingDocument(name="captioned")
+        doc.add_page(page_no=1, size=d.Size(width=612.0, height=792.0))
+        prose_box = d.BoundingBox(l=72, t=720, r=540, b=700, coord_origin="BOTTOMLEFT")
+        doc.add_text(
+            label=d.DocItemLabel.TEXT,
+            text="Prose on page 1.",
+            prov=d.ProvenanceItem(page_no=1, bbox=prose_box, charspan=(0, 16)),
+        )
+        cap_box = d.BoundingBox(l=72, t=390, r=400, b=370, coord_origin="BOTTOMLEFT")
+        cap = doc.add_text(
+            label=d.DocItemLabel.CAPTION,
+            text="Figure 1: Voltage vs. current curve.",
+            prov=d.ProvenanceItem(page_no=1, bbox=cap_box, charspan=(0, 36)),
+        )
+        pic_box = d.BoundingBox(l=72, t=650, r=372, b=400, coord_origin="BOTTOMLEFT")
+        doc.add_picture(
+            image=d.ImageRef.from_pil(Image.new("RGB", (300, 250), "red"), dpi=72),
+            caption=cap,
+            prov=d.ProvenanceItem(page_no=1, bbox=pic_box, charspan=(0, 0)),
+        )
+        return doc
+
+    pdf = write_pdf(tmp_path / "captioned.pdf", ["Prose on page 1."])
+    bundle = Bundle(tmp_path / "bundle").create()
+    docling_parser.extract_pdf(bundle, pdf, pandoc=pandoc, convert=exporting(make))
+    figs = records(bundle)
+    assert figs[0]["alt"] == "Figure 1: Voltage vs. current curve."
+    source = bundle.source.read_text(encoding="utf-8")
+    assert (
+        "![Figure 1: Voltage vs. current curve.](assets/figures/p0001-01.png){width=49%}"
+        in source
+    )
+
+
+def test_export_epub_and_converted_epub_preserve_figure_alt_without_figcaption(
+    tmp_path, monkeypatch
+):
+    from pipeline_helpers import write_fixture
+
+    from book_maker.pipeline.epub_export import (
+        export_converted_epub,
+        export_epub,
+        validate_epub,
+    )
+    from book_maker.pipeline.importer import import_markdown
+    from book_maker.pipeline.translate import translate_bundle
+
+    pandoc = pandoc_or_skip()
+    register_fake_format(monkeypatch)
+    book = write_fixture(
+        tmp_path / "src",
+        "# Chapter\n\n"
+        "![System architecture diagram](assets/plate.png){width=76%}\n\n"
+        "![Figure on page 3](assets/plate.png){width=49%}\n\n"
+        "Body prose.\n",
+    )
+    bundle = Bundle(tmp_path / "bundle").create()
+    import_markdown(bundle, book, pandoc=pandoc)
+    translate_bundle(bundle, list(OPTIONS), pandoc=pandoc)
+
+    bilingual_epub = export_epub(bundle, pandoc=pandoc)
+    converted_epub = export_converted_epub(bundle, pandoc=pandoc, language="en")
+
+    for epub_path, is_bilingual in (
+        (bilingual_epub, True),
+        (converted_epub, False),
+    ):
+        validate_epub(
+            epub_path,
+            expected_images=["assets/plate.png"],
+            expected_outline=[(1, "Chapter", "chapter")],
+            bilingual=is_bilingual,
+            require_figure_alt=True,
+        )
+        _media, body = _epub_images(epub_path)
+        assert "<figcaption" not in body
+        assert (
+            'class="bbm-figure" style="width:76.0%" alt="System architecture diagram"'
+            in body
+        )
+        assert 'class="bbm-figure" style="width:49.0%" alt="Figure on page 3"' in body
+
+    # Validation refuses regressions to empty or generic "Image" alt text.
+    for bad_alt in ("", "Image"):
+        bad_src = write_fixture(
+            tmp_path / f"bad_{bad_alt or 'empty'}",
+            f"# Chapter\n\n![{bad_alt}](assets/plate.png){{width=50%}}\n",
+        )
+        bad_bundle = Bundle(tmp_path / f"bundle_{bad_alt or 'empty'}").create()
+        import_markdown(bad_bundle, bad_src, pandoc=pandoc)
+        bad_epub = export_converted_epub(bad_bundle, pandoc=pandoc, language="en")
+        with pytest.raises(PipelineError, match="missing or generic alt text"):
+            validate_epub(
+                bad_epub,
+                expected_images=["assets/plate.png"],
+                expected_outline=[(1, "Chapter", "chapter")],
+                require_figure_alt=True,
+            )

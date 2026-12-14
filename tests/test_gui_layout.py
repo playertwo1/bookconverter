@@ -220,3 +220,8 @@ def test_on_engine_change_preserves_state_transitions(gui_app):
     assert str(gui_app.key_entry.cget("state")) == tk.NORMAL
     assert str(gui_app.model_combo.cget("state")) == "normal"
     assert str(gui_app.effort_combo.cget("state")) == "readonly"
+
+
+def test_cleanup_and_gdrive_default_to_opt_in_false(gui_app):
+    assert gui_app.cleanup_var.get() is False
+    assert gui_app.gdrive_var.get() is False
