@@ -83,6 +83,10 @@ class RunConfig:
     continue_on_error: bool
     cleanup: bool
     gdrive_upload: bool
+    gdrive_folder_id: str = ""
+
+
+_UNSET = object()
 
 
 def format_queue_item(item):
@@ -1885,7 +1889,12 @@ class TranslatorApp(tk.Tk):
         engine_combo = getattr(self, "engine_combo", None)
         if engine_combo is not None:
             engine_combo.configure(state=tk.DISABLED if locked else "readonly")
-        for attr in ("lang_entry", "deliver_entry", "btn_deliver_dir"):
+        for attr in (
+            "lang_entry",
+            "deliver_entry",
+            "btn_deliver_dir",
+            "gdrive_folder_entry",
+        ):
             widget = getattr(self, attr, None)
             if widget is not None:
                 widget.configure(state=state)
@@ -1949,6 +1958,7 @@ class TranslatorApp(tk.Tk):
             continue_on_error=_get_bool("continue_on_error_var", True),
             cleanup=_get_bool("cleanup_var", False),
             gdrive_upload=_get_bool("gdrive_var", False),
+            gdrive_folder_id=TranslatorApp._get_gdrive_folder_id(self),
         )
 
     # ------------------------------------------------------------------
@@ -2406,8 +2416,10 @@ class TranslatorApp(tk.Tk):
         # Thread-safe: widgets Tk so podem ser alterados na thread principal
         self.log_queue.put(("log", text))
 
-    def _set_item_status(self, target, status, percent=None):
-        self.log_queue.put(("status", target, status, percent))
+    def _set_item_status(
+        self, target, status, percent=None, *, note=_UNSET, clear_temp_flags=False
+    ):
+        self.log_queue.put(("status", target, status, percent, note, clear_temp_flags))
 
     def _set_item_percent(self, target, percent):
         self.log_queue.put(("percent", target, percent))
@@ -2440,20 +2452,31 @@ class TranslatorApp(tk.Tk):
                     self._refresh_queue_view()
                     self._refresh_completed_view()
                 elif kind == "status":
-                    _, target, status, percent = item
+                    _, target, status, percent = item[:4]
+                    note = item[4] if len(item) > 4 else _UNSET
+                    clear_temp_flags = bool(item[5]) if len(item) > 5 else False
+
+                    def _apply_status(entry):
+                        entry["status"] = status
+                        if percent is not None:
+                            entry["percent"] = percent
+                        if note is None:
+                            entry.pop("note", None)
+                        elif note is not _UNSET:
+                            entry["note"] = note
+                        if clear_temp_flags:
+                            entry.pop("_new_bundle", None)
+                            entry.pop("_keep_edited", None)
+
                     updated = False
                     if isinstance(target, int):
                         if 0 <= target < len(self.book_queue):
-                            self.book_queue[target]["status"] = status
-                            if percent is not None:
-                                self.book_queue[target]["percent"] = percent
+                            _apply_status(self.book_queue[target])
                             updated = True
                     elif isinstance(target, str):
                         for b in self.book_queue:
                             if b["path"] == target:
-                                b["status"] = status
-                                if percent is not None:
-                                    b["percent"] = percent
+                                _apply_status(b)
                                 updated = True
                                 break
                     if updated:
@@ -2669,6 +2692,11 @@ class TranslatorApp(tk.Tk):
 
         run_config = TranslatorApp._build_run_config(self)
         self._active_run_config = run_config
+        work_items = [
+            dict(item)
+            for item in self.book_queue
+            if item.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO)
+        ]
 
         self.stop_requested = False
         self.pause_requested = False
@@ -2684,7 +2712,13 @@ class TranslatorApp(tk.Tk):
 
         def _start_worker():
             sig = inspect.signature(self._run_queue)
-            if sig.parameters:
+            params = list(sig.parameters.values())
+            has_varargs = any(
+                p.kind == inspect.Parameter.VAR_POSITIONAL for p in params
+            )
+            if has_varargs or len(params) >= 2:
+                self._run_queue(run_config, work_items)
+            elif len(params) == 1:
                 self._run_queue(run_config)
             else:
                 self._run_queue()
@@ -2692,9 +2726,15 @@ class TranslatorApp(tk.Tk):
         thread = threading.Thread(target=_start_worker, daemon=True)
         thread.start()
 
-    def _run_queue(self, run_config=None):
+    def _run_queue(self, run_config=None, work_items=None):
         if run_config is None:
             run_config = TranslatorApp._build_run_config(self)
+        if work_items is None:
+            work_items = [
+                dict(item)
+                for item in self.book_queue
+                if item.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO)
+            ]
         engine = run_config.engine
         lang = run_config.lang
         api_key = run_config.api_key
@@ -2703,165 +2743,161 @@ class TranslatorApp(tk.Tk):
         failed_count = 0
         canceled_count = 0
 
-        while True:
-            if self.stop_requested or self.pause_requested:
-                ended_in_pause = self.pause_requested
-                break
-
-            target_item = None
-            for item in self.book_queue:
-                if item.get("status") in (STATUS_PENDENTE, STATUS_PAUSADO):
-                    target_item = item
+        if self.stop_requested or self.pause_requested:
+            ended_in_pause = self.pause_requested
+        else:
+            for idx, target_item in enumerate(work_items):
+                if self.stop_requested or self.pause_requested:
+                    ended_in_pause = self.pause_requested
                     break
 
-            if not target_item:
-                break
-
-            book_path = target_item["path"]
-            target_item.pop("note", None)
-            self.last_stop_status = None
-            self.last_error_note = None
-            target_item["status"] = STATUS_TRADUZINDO
-            total_remaining = len(self.book_queue)
-            self.log_queue.put(
-                (
-                    "progress_label",
-                    f"Processando: {os.path.basename(book_path)} ({total_remaining} na fila)",
-                )
-            )
-            self._set_item_status(book_path, STATUS_TRADUZINDO, percent=0)
-            self.log(
-                f"\n======================== {os.path.basename(book_path)} ({total_remaining} na fila) ========================\n"
-            )
-
-            pdf_settings = pdf_epub_item_settings(target_item)
-            if pdf_settings is not None:
-                ok, saved_book = self._run_pdf_epub_book(
-                    target_item, pdf_settings, engine, lang, api_key, run_config
-                )
-            elif "Antigravity" in engine:
-                ok = self._run_antigravity_book(book_path, lang, run_config)
-                saved_book = None
-            else:
-                ok, saved_book = self._run_cli_book(
-                    book_path, engine, lang, api_key, book_path, run_config
-                )
-
-            if self.pause_requested:
-                target_item["status"] = STATUS_PAUSADO
-                self._set_item_status(book_path, STATUS_PAUSADO)
-                self.log(
-                    "\n[PAUSADO] Progresso salvo. Use 'Continuar Fila' para retomar deste ponto.\n"
-                )
-                ended_in_pause = True
-                break
-            elif self.stop_requested:
-                target_item["status"] = STATUS_CANCELADO
-                target_item["note"] = "Cancelado pelo usu\u00e1rio"
-                canceled_count += 1
-                self._set_item_status(book_path, STATUS_CANCELADO)
-                break
-            elif getattr(self, "last_stop_status", None):
-                # O motor parou por causa do provedor ou de um trecho que nao
-                # voltou inteiro. Nao e sucesso nem erro final: o checkpoint
-                # fica (nada e apagado) e o item aguarda "Continuar fila"
-                # depois que o usuario reconectar ou ajustar o provedor.
-                note = STOP_NOTES[self.last_stop_status]
-                target_item["status"] = STATUS_PAUSADO
-                target_item["note"] = note
-                self._set_item_status(book_path, STATUS_PAUSADO)
-                self.log(
-                    f"\n[{note.upper()}] Progresso e checkpoint preservados; nenhum arquivo foi apagado.\n"
-                )
-                ended_in_pause = True
-                break
-            elif ok and pdf_settings is not None:
-                # PDF -> EPUB: o PDF, o bundle e o source.md nunca sao apagados e
-                # nada sobe sozinho para a nuvem. A entrega em pasta e opcional.
-                trans_book = None
-                if saved_book:
-                    clean_saved = saved_book.strip().strip("'\"")
-                    if not os.path.isabs(clean_saved):
-                        clean_saved = os.path.join(
-                            os.path.dirname(book_path), clean_saved
-                        )
-                    if _is_valid_epub(clean_saved):
-                        trans_book = os.path.abspath(clean_saved)
-                if not trans_book:
-                    expected_epub = (
-                        pej.converted_epub_path(book_path, pdf_settings.pages)
-                        if pdf_settings.mode == pej.MODE_CONVERT
-                        else pej.bilingual_epub_path(book_path, pdf_settings.pages)
+                book_path = target_item["path"]
+                self.last_stop_status = None
+                self.last_error_note = None
+                total_remaining = len(work_items) - idx
+                self.log_queue.put(
+                    (
+                        "progress_label",
+                        f"Processando: {os.path.basename(book_path)} ({total_remaining} na fila)",
                     )
-                    if _is_valid_epub(expected_epub):
-                        trans_book = os.path.abspath(expected_epub)
-                    else:
-                        candidate = find_translated_book(
-                            book_path, pages=pdf_settings.pages
+                )
+                self._set_item_status(
+                    book_path,
+                    STATUS_TRADUZINDO,
+                    percent=0,
+                    note=None,
+                    clear_temp_flags=True,
+                )
+                self.log(
+                    f"\n======================== {os.path.basename(book_path)} ({total_remaining} na fila) ========================\n"
+                )
+
+                pdf_settings = pdf_epub_item_settings(target_item)
+                if pdf_settings is not None:
+                    ok, saved_book = self._run_pdf_epub_book(
+                        target_item, pdf_settings, engine, lang, api_key, run_config
+                    )
+                elif "Antigravity" in engine:
+                    ok = self._run_antigravity_book(book_path, lang, run_config)
+                    saved_book = None
+                else:
+                    ok, saved_book = self._run_cli_book(
+                        book_path, engine, lang, api_key, book_path, run_config
+                    )
+
+                if self.pause_requested:
+                    self._set_item_status(book_path, STATUS_PAUSADO)
+                    self.log(
+                        "\n[PAUSADO] Progresso salvo. Use 'Continuar Fila' para retomar deste ponto.\n"
+                    )
+                    ended_in_pause = True
+                    break
+                elif self.stop_requested:
+                    canceled_count += 1
+                    self._set_item_status(
+                        book_path,
+                        STATUS_CANCELADO,
+                        note="Cancelado pelo usu\u00e1rio",
+                    )
+                    break
+                elif getattr(self, "last_stop_status", None):
+                    # O motor parou por causa do provedor ou de um trecho que nao
+                    # voltou inteiro. Nao e sucesso nem erro final: o checkpoint
+                    # fica (nada e apagado) e o item aguarda "Continuar fila"
+                    # depois que o usuario reconectar ou ajustar o provedor.
+                    note = STOP_NOTES[self.last_stop_status]
+                    self._set_item_status(book_path, STATUS_PAUSADO, note=note)
+                    self.log(
+                        f"\n[{note.upper()}] Progresso e checkpoint preservados; nenhum arquivo foi apagado.\n"
+                    )
+                    ended_in_pause = True
+                    break
+                elif ok and pdf_settings is not None:
+                    # PDF -> EPUB: o PDF, o bundle e o source.md nunca sao apagados e
+                    # nada sobe sozinho para a nuvem. A entrega em pasta e opcional.
+                    trans_book = None
+                    if saved_book:
+                        clean_saved = saved_book.strip().strip("'\"")
+                        if not os.path.isabs(clean_saved):
+                            clean_saved = os.path.join(
+                                os.path.dirname(book_path), clean_saved
+                            )
+                        if _is_valid_epub(clean_saved):
+                            trans_book = os.path.abspath(clean_saved)
+                    if not trans_book:
+                        expected_epub = (
+                            pej.converted_epub_path(book_path, pdf_settings.pages)
+                            if pdf_settings.mode == pej.MODE_CONVERT
+                            else pej.bilingual_epub_path(book_path, pdf_settings.pages)
                         )
-                        if _is_valid_epub(candidate):
-                            trans_book = candidate
-                if trans_book:
-                    target_item["status"] = STATUS_CONCLUIDO
+                        if _is_valid_epub(expected_epub):
+                            trans_book = os.path.abspath(expected_epub)
+                        else:
+                            candidate = find_translated_book(
+                                book_path, pages=pdf_settings.pages
+                            )
+                            if _is_valid_epub(candidate):
+                                trans_book = candidate
+                    if trans_book:
+                        completed_count += 1
+                        deliver_sig = inspect.signature(self._deliver_if_asked)
+                        if len(deliver_sig.parameters) >= 2:
+                            self._deliver_if_asked(
+                                trans_book, deliver_dir=run_config.deliver_dir
+                            )
+                        else:
+                            self._deliver_if_asked(trans_book)
+                        self.log_queue.put(("book_completed", book_path, trans_book))
+                    else:
+                        failed_count += 1
+                        self._set_item_status(
+                            book_path,
+                            STATUS_ERRO,
+                            note="Nenhum EPUB gerado ap\u00f3s convers\u00e3o",
+                        )
+                        self.log(
+                            "\n[ERRO] O processo terminou, mas nenhum EPUB foi encontrado; nada foi marcado como concluido.\n"
+                        )
+                elif ok:
                     completed_count += 1
-                    deliver_sig = inspect.signature(self._deliver_if_asked)
-                    if len(deliver_sig.parameters) >= 2:
-                        self._deliver_if_asked(
-                            trans_book, deliver_dir=run_config.deliver_dir
-                        )
-                    else:
-                        self._deliver_if_asked(trans_book)
+                    trans_book = find_translated_book(book_path, saved_book)
+                    if run_config.cleanup and saved_book:
+                        if trans_book:
+                            self.log(
+                                "\n[LIMPEZA] Removendo livro original e arquivos tempor\u00e1rios...\n"
+                            )
+                            cleanup_translation_artifacts(
+                                book_path, trans_book, log_callback=self.log
+                            )
+                        else:
+                            self.log(
+                                "\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n"
+                            )
+                    if run_config.gdrive_upload and trans_book:
+                        folder_id = run_config.gdrive_folder_id
+                        if not folder_id:
+                            self.log(
+                                "\n[AVISO GDRIVE] Upload autom\u00e1tico ignorado: informe o ID em "
+                                f"'Pasta Google Drive (ID):' nas op\u00e7\u00f5es ou defina {GDRIVE_FOLDER_ID_ENV} "
+                                "para ativar o envio.\n"
+                            )
+                        else:
+                            upload_to_gdrive(
+                                trans_book, folder_id=folder_id, log_callback=self.log
+                            )
                     self.log_queue.put(("book_completed", book_path, trans_book))
                 else:
-                    target_item["status"] = STATUS_ERRO
-                    target_item["note"] = "Nenhum EPUB gerado ap\u00f3s convers\u00e3o"
+                    note = (
+                        getattr(self, "last_error_note", None)
+                        or "Falha no processamento (ver log)"
+                    )
                     failed_count += 1
-                    self._set_item_status(book_path, STATUS_ERRO)
-                    self.log(
-                        "\n[ERRO] O processo terminou, mas nenhum EPUB foi encontrado; nada foi marcado como concluido.\n"
-                    )
-            elif ok:
-                target_item["status"] = STATUS_CONCLUIDO
-                completed_count += 1
-                trans_book = find_translated_book(book_path, saved_book)
-                if run_config.cleanup and saved_book:
-                    if trans_book:
+                    self._set_item_status(book_path, STATUS_ERRO, note=note)
+                    if not run_config.continue_on_error:
                         self.log(
-                            "\n[LIMPEZA] Removendo livro original e arquivos tempor\u00e1rios...\n"
+                            "\n[FILA INTERROMPIDA] Um livro falhou e 'Continuar mesmo se falhar' est\u00e1 desmarcado.\n"
                         )
-                        cleanup_translation_artifacts(
-                            book_path, trans_book, log_callback=self.log
-                        )
-                    else:
-                        self.log(
-                            "\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n"
-                        )
-                if run_config.gdrive_upload and trans_book:
-                    folder_id = TranslatorApp._get_gdrive_folder_id(self)
-                    if not folder_id:
-                        self.log(
-                            "\n[AVISO GDRIVE] Upload autom\u00e1tico ignorado: informe o ID em "
-                            f"'Pasta Google Drive (ID):' nas op\u00e7\u00f5es ou defina {GDRIVE_FOLDER_ID_ENV} "
-                            "para ativar o envio.\n"
-                        )
-                    else:
-                        upload_to_gdrive(
-                            trans_book, folder_id=folder_id, log_callback=self.log
-                        )
-                self.log_queue.put(("book_completed", book_path, trans_book))
-            else:
-                target_item["status"] = STATUS_ERRO
-                target_item["note"] = (
-                    getattr(self, "last_error_note", None)
-                    or "Falha no processamento (ver log)"
-                )
-                failed_count += 1
-                self._set_item_status(book_path, STATUS_ERRO)
-                if not run_config.continue_on_error:
-                    self.log(
-                        "\n[FILA INTERROMPIDA] Um livro falhou e 'Continuar mesmo se falhar' est\u00e1 desmarcado.\n"
-                    )
-                    break
+                        break
 
         summary = {
             "completed": completed_count,
@@ -3008,6 +3044,7 @@ class TranslatorApp(tk.Tk):
             progress_lbl.configure(text="Preparando amostra do PDF...")
 
         def work():
+            finished_queued = False
             try:
                 page_count = pej.pdf_page_count(book_path)
                 sample = pej.PdfEpubSettings(
@@ -3022,6 +3059,7 @@ class TranslatorApp(tk.Tk):
                     self.log_queue.put(
                         ("sample_error", "Amostra", "\n".join(problems), "error")
                     )
+                    finished_queued = True
                     return
                 self.log_queue.put(
                     ("progress_label", "Verificando requisitos do PDF...")
@@ -3036,6 +3074,7 @@ class TranslatorApp(tk.Tk):
                             "warning",
                         )
                     )
+                    finished_queued = True
                     return
                 self.log_queue.put(
                     (
@@ -3062,16 +3101,27 @@ class TranslatorApp(tk.Tk):
                     self.log_queue.put(
                         ("sample_done", found["source"], found.get("summary") or {})
                     )
+                    finished_queued = True
                 else:
                     msg = "Nao foi possivel gerar a amostra; veja o log acima."
                     self.log(f"\n[AMOSTRA] {msg}\n")
                     self.log_queue.put(("sample_error", "Amostra", msg, "error"))
+                    finished_queued = True
             except Exception as err:
                 msg = f"Falha ao executar a amostra: {err}"
                 self.log(f"\n[AMOSTRA] {msg}\n")
                 self.log_queue.put(("sample_error", "Amostra", msg, "error"))
+                finished_queued = True
             finally:
-                self.sample_running = False
+                if not finished_queued:
+                    self.log_queue.put(
+                        (
+                            "sample_error",
+                            "Amostra",
+                            "Amostra interrompida inesperadamente.",
+                            "error",
+                        )
+                    )
 
         threading.Thread(target=work, daemon=True).start()
 

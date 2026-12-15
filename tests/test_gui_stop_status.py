@@ -22,18 +22,30 @@ def _queue_app(tmp_path, status_after_run, run_result=(False, None)):
         book_queue=[
             {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
         ],
+        completed_books=[],
         stop_requested=False,
         pause_requested=False,
+        paused=False,
+        queue_running=True,
         engine_var=SimpleNamespace(get=lambda: "OpenAI (API Key)"),
         lang_var=SimpleNamespace(get=lambda: "pt-br"),
         key_var=SimpleNamespace(get=lambda: "sk-x"),
         cleanup_var=SimpleNamespace(get=lambda: True),
         continue_on_error_var=SimpleNamespace(get=lambda: True),
+        btn_run=SimpleNamespace(configure=lambda **kw: None),
+        btn_pause=SimpleNamespace(configure=lambda **kw: None),
+        btn_stop=SimpleNamespace(configure=lambda **kw: None),
+        progress_lbl=SimpleNamespace(configure=lambda **kw: None),
+        _refresh_queue_view=lambda: None,
+        _refresh_completed_view=lambda: None,
+        _update_run_button_label=lambda: None,
+        _append_log_text=lambda _text: None,
+        winfo_exists=lambda: False,
         log_queue=Queue(),
     )
     app.log = lambda text: app.log_queue.put(("log", text))
-    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
-        ("status", target, status, percent)
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
     )
 
     def run_book(*args):
@@ -42,6 +54,13 @@ def _queue_app(tmp_path, status_after_run, run_result=(False, None)):
 
     app._run_cli_book = run_book
     return app, book, checkpoint
+
+
+def _drain(app, monkeypatch):
+    with monkeypatch.context() as mp:
+        mp.setattr(gui, "save_queue_state", lambda *a, **k: None)
+        mp.setattr(gui, "save_completed_state", lambda *a, **k: None)
+        gui.TranslatorApp._drain_log_queue(app)
 
 
 def test_stop_status_lines_match_the_engine_contract():
@@ -54,24 +73,28 @@ def test_stop_status_lines_match_the_engine_contract():
     assert gui.parse_stop_status("") is None
 
 
-def test_provider_stop_shows_paused_not_success_and_keeps_every_file(tmp_path):
+def test_provider_stop_shows_paused_not_success_and_keeps_every_file(
+    tmp_path, monkeypatch
+):
     app, book, checkpoint = _queue_app(tmp_path, "paused")
 
     gui.TranslatorApp._run_queue(app)
+    events = list(app.log_queue.queue)
+    _drain(app, monkeypatch)
 
     item = app.book_queue[0]
     assert item["status"] == gui.STATUS_PAUSADO
     assert gui.queue_item_label(item) == "Pausado: reconecte ou ajuste o provedor"
     assert book.exists() and checkpoint.exists()  # cleanup never ran
-    events = list(app.log_queue.queue)
     assert "book_completed" not in [event[0] for event in events]
     assert ("queue_done", True, {"completed": 0, "failed": 0, "canceled": 0}) in events
 
 
-def test_incomplete_block_shows_the_incomplete_label_not_success(tmp_path):
+def test_incomplete_block_shows_the_incomplete_label_not_success(tmp_path, monkeypatch):
     app, book, checkpoint = _queue_app(tmp_path, "incomplete")
 
     gui.TranslatorApp._run_queue(app)
+    _drain(app, monkeypatch)
 
     item = app.book_queue[0]
     assert item["status"] == gui.STATUS_PAUSADO
@@ -79,7 +102,9 @@ def test_incomplete_block_shows_the_incomplete_label_not_success(tmp_path):
     assert book.exists() and checkpoint.exists()
 
 
-def test_paused_note_survives_save_and_load_and_is_cleared_on_retry(tmp_path):
+def test_paused_note_survives_save_and_load_and_is_cleared_on_retry(
+    tmp_path, monkeypatch
+):
     book = tmp_path / "livro.epub"
     book.write_text("orig", encoding="utf-8")
     state = tmp_path / "queue.json"
@@ -103,8 +128,15 @@ def test_paused_note_survives_save_and_load_and_is_cleared_on_retry(tmp_path):
     app.book_queue = loaded
     app.cleanup_var = SimpleNamespace(get=lambda: False)
     gui.TranslatorApp._run_queue(app)
-    assert "note" not in app.book_queue[0]
-    assert app.book_queue[0]["status"] == gui.STATUS_CONCLUIDO
+    status_events = [
+        ev
+        for ev in list(app.log_queue.queue)
+        if ev[0] == "status" and ev[2] == gui.STATUS_TRADUZINDO
+    ]
+    assert status_events and status_events[0][4] is None
+    _drain(app, monkeypatch)
+    assert app.book_queue == []
+    assert len(app.completed_books) == 1
 
 
 def test_run_queue_reports_completed_failed_and_canceled_counts(tmp_path):
@@ -130,8 +162,8 @@ def test_run_queue_reports_completed_failed_and_canceled_counts(tmp_path):
         log_queue=Queue(),
     )
     app.log = lambda text: app.log_queue.put(("log", text))
-    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
-        ("status", target, status, percent)
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
     )
 
     def fake_run(book_path, *args):
