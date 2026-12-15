@@ -597,7 +597,7 @@ def _decode(text):
     try:
         value, _end = decoder.raw_decode(text, start)
     except json.JSONDecodeError as err:
-        raise ReplyRejected(f"the reply is not JSON: {err}")
+        raise ReplyRejected(f"the reply is not JSON: {err}") from err
     return value
 
 
@@ -731,7 +731,7 @@ def decide_roles(
     deadline = started + budget.max_seconds if budget.max_seconds is not None else None
     calls = prompt_tokens = 0
     exhausted = None
-    for position, page_no in enumerate(pages):
+    for _position, page_no in enumerate(pages):
         candidates, drawn = _page_regions(document, page_no)
         entry = {"status": "asked", "decisions": [], "calls": []}
         overlay.pages[page_no] = entry
@@ -931,7 +931,7 @@ def apply(document, overlay):
             entry["error"] = f"{type(err).__name__}: {err}"
             result.failed_pages.append(page_no)
             continue
-        for slot, item, target, _decision in patches:
+        for _, item, target, _decision in patches:
             result.count += 1
             result.refs.append(item.self_ref)
             key = f"{_label(item)}->{target}"

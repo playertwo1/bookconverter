@@ -165,14 +165,6 @@ def load_saved_key():
     return ""
 
 
-def save_key(key):
-    try:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            f.write(key.strip())
-    except Exception:
-        pass
-
-
 def load_saved_dir():
     """Recupera o ultimo diretorio utilizado para abrir livros."""
     if os.path.exists(DIR_CONFIG_FILE):
@@ -2420,9 +2412,6 @@ class TranslatorApp(tk.Tk):
     def _set_item_percent(self, target, percent):
         self.log_queue.put(("percent", target, percent))
 
-    def _set_item_translated_path(self, target, trans_path):
-        self.log_queue.put(("translated_path", target, trans_path))
-
     def _drain_log_queue(self):
         log_chunks = []
         try:
@@ -3247,22 +3236,6 @@ class TranslatorApp(tk.Tk):
             parsers.add(settings.parser)
         self._datalab_ok = confirmed_datalab
         return parsers
-
-    def _confirm_pdf_epub_jobs(self, items=None):
-        """Pre-checagem e confirmacoes na thread principal, antes de iniciar a fila.
-
-        Retorna False se algo falta ou o usuario nao confirmou: nada roda.
-        """
-        parsers = TranslatorApp._collect_pdf_epub_parsers(self, items=items)
-        if parsers is None:
-            return False
-        for parser in sorted(parsers):
-            report = run_pdf_preflight(VENV_PYTHON, parser)
-            if not report.ok:
-                self._datalab_ok = set()
-                messagebox.showwarning("Requisitos do PDF", report.text())
-                return False
-        return True
 
     def _run_antigravity_book(self, book_path, lang, run_config=None):
         prompt = f"Por favor, use a skill bbm-plan para traduzir o livro '{book_path}' para o idioma '{lang}'."

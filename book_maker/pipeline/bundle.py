@@ -207,10 +207,10 @@ class Bundle:
     def read_manifest(self):
         try:
             data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            raise PipelineError(f"no bundle manifest at {self.manifest_path}")
+        except FileNotFoundError as err:
+            raise PipelineError(f"no bundle manifest at {self.manifest_path}") from err
         except (OSError, json.JSONDecodeError) as err:
-            raise PipelineError(f"unreadable bundle manifest: {err}")
+            raise PipelineError(f"unreadable bundle manifest: {err}") from err
         if not isinstance(data, dict):
             raise PipelineError("bundle manifest is not an object")
         version = data.get("schema_version")

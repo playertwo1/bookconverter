@@ -541,12 +541,13 @@ def test_translate_needs_an_explicit_yes_and_a_no_runs_nothing(pdfs, monkeypatch
         "pdf_epub": job.PdfEpubSettings(mode=job.MODE_TRANSLATE).to_dict(),
     }
     app = _confirm_app(item)
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    assert gui.TranslatorApp._collect_pdf_epub_parsers(app) is None
     assert "pt-br" in asked[0] and "gpt-6-luna" in asked[0] and "OpenAI" in asked[0]
 
 
 def test_convert_needs_no_confirmation_but_checks_requirements(pdfs, monkeypatch):
     a, _ = pdfs
+    saved, started = _patch_start_queue_side_effects(monkeypatch)
     monkeypatch.setattr(
         gui.messagebox, "askyesno", lambda *x: pytest.fail("no dialog expected")
     )
@@ -559,11 +560,16 @@ def test_convert_needs_no_confirmation_but_checks_requirements(pdfs, monkeypatch
         "status": gui.STATUS_PENDENTE,
         "pdf_epub": CONVERT.to_dict(),
     }
-    app = _confirm_app(item)
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    app = _start_queue_app([item], api_key="")
+    gui.TranslatorApp.start_queue(app)
+    gui.TranslatorApp._drain_log_queue(app)
     assert "Pandoc" in shown[0] and "nada foi instalado" in shown[0]
+    assert saved == [] and started == [] and app.queue_running is False
+
     monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is True
+    gui.TranslatorApp.start_queue(app)
+    gui.TranslatorApp._drain_log_queue(app)
+    assert len(saved) == 1 and len(started) == 1 and app.queue_running is True
 
 
 def test_datalab_item_is_blocked_by_a_refusal_and_by_a_missing_key(pdfs, monkeypatch):
@@ -575,15 +581,14 @@ def test_datalab_item_is_blocked_by_a_refusal_and_by_a_missing_key(pdfs, monkeyp
     monkeypatch.setattr(
         gui.messagebox, "askyesno", lambda t, m: asked.append(m) or False
     )
-    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
     app = _confirm_app(item)
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    assert gui.TranslatorApp._collect_pdf_epub_parsers(app) is None
     assert "ENVIADO" in asked[0] and "cobra por pagina" in asked[0]
     # confirmed, but there is no key: still blocked, nothing sent
     errors = []
     monkeypatch.setattr(gui.messagebox, "askyesno", lambda t, m: True)
     monkeypatch.setattr(gui.messagebox, "showerror", lambda t, m: errors.append(m))
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    assert gui.TranslatorApp._collect_pdf_epub_parsers(app) is None
     assert "DATALAB_API_KEY" in errors[0]
 
 
@@ -596,7 +601,7 @@ def test_a_sample_job_cannot_be_queued_as_a_book(pdfs, monkeypatch):
         "status": gui.STATUS_PENDENTE,
         "pdf_epub": job.PdfEpubSettings(mode=job.MODE_SAMPLE).to_dict(),
     }
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(_confirm_app(item)) is False
+    assert gui.TranslatorApp._collect_pdf_epub_parsers(_confirm_app(item)) is None
     assert "amostra" in errors[0]
 
 

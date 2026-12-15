@@ -289,14 +289,6 @@ def _rewrite_opf_languages(root, target_language, source_language):
     return True
 
 
-def _declare_mathml(data, package, nav_path):
-    """The package with `mathml` on the nav item, or None if it has it."""
-    root = etree.fromstring(data)
-    if _add_mathml_property(root, package, nav_path):
-        return _serialize(root)
-    return None
-
-
 def _serialize(root):
     return etree.tostring(
         root.getroottree(),

@@ -154,7 +154,7 @@ def _requests_session():
         raise PipelineError(
             f"the requests package is required for Datalab extraction: {err}",
             stage=STAGE,
-        )
+        ) from err
     # A plain session on purpose. A transparent retry adapter would repeat
     # the POST for us, which is the one thing that must never happen here.
     return requests.Session()
@@ -174,7 +174,9 @@ def _existing_job(bundle, fingerprint, data):
     try:
         job = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as err:
-        raise PipelineError(f"unreadable extraction job handle: {err}", stage=STAGE)
+        raise PipelineError(
+            f"unreadable extraction job handle: {err}", stage=STAGE
+        ) from err
     if job.get("parser", PARSER) != PARSER:
         # docling's record of a local extraction it finished: no job is in
         # flight, and this run is switching engines.
@@ -226,7 +228,7 @@ def _submit(bundle, pdf, fingerprint, session, api_key, api_url, data):
         # No answer came back, so the provider may or may not have taken
         # the job -- and may or may not have charged for it.
         _mark_unknown(bundle, pdf, fingerprint, f"{type(err).__name__}: {err}")
-        raise PipelineError(SUBMISSION_UNKNOWN, stage=STAGE)
+        raise PipelineError(SUBMISSION_UNKNOWN, stage=STAGE) from err
 
     status = getattr(response, "status_code", 0)
     # 4xx is the provider saying it refused this request: the key is wrong,
@@ -256,7 +258,7 @@ def _submit(bundle, pdf, fingerprint, session, api_key, api_url, data):
         accepted = response.json()
     except Exception as err:
         _mark_unknown(bundle, pdf, fingerprint, f"unparseable submission reply: {err}")
-        raise PipelineError(SUBMISSION_UNKNOWN, stage=STAGE)
+        raise PipelineError(SUBMISSION_UNKNOWN, stage=STAGE) from err
     check_url = (accepted or {}).get("request_check_url")
     if not check_url:
         if accepted and accepted.get("success") is False:
@@ -365,7 +367,9 @@ def _poll(session, api_key, job, *, poll_interval, wait_timeout, sleep, monotoni
         try:
             last = response.json()
         except Exception as err:
-            raise PipelineError(f"unreadable Datalab poll reply: {err}", stage=STAGE)
+            raise PipelineError(
+                f"unreadable Datalab poll reply: {err}", stage=STAGE
+            ) from err
         status = last.get("status")
         if status == "complete":
             if last.get("success") is False:
@@ -402,7 +406,9 @@ def _with_result_body(session, payload):
         response = session.get(result_url, timeout=180)
         body = response.json()
     except Exception as err:
-        raise PipelineError(f"could not read the Datalab result: {err}", stage=STAGE)
+        raise PipelineError(
+            f"could not read the Datalab result: {err}", stage=STAGE
+        ) from err
     if not isinstance(body, dict):
         raise PipelineError("Datalab result URL returned a non-object", stage=STAGE)
     merged = dict(payload)
@@ -497,7 +503,9 @@ def _decode(name, data):
     try:
         return base64.b64decode(data, validate=True)
     except (binascii.Error, ValueError) as err:
-        raise PipelineError(f"image {name} is not valid base64: {err}", stage=STAGE)
+        raise PipelineError(
+            f"image {name} is not valid base64: {err}", stage=STAGE
+        ) from err
 
 
 def _verify_links(markdown, directory):

@@ -155,7 +155,7 @@ def _math(blocks):
             continue
         in_table = block.lstrip().startswith("|")
 
-        def replace(match):
+        def replace(match, in_table=in_table):
             nonlocal count
             tex = html.unescape(match.group("tex")).strip()
             if not tex:

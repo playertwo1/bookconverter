@@ -550,7 +550,7 @@ class Gemini(Base):
         if result:
             # Put each translation back at its original index; empty paragraphs stay as-is.
             merged = list(text_list)
-            for idx, value in zip(non_empty_indices, result):
+            for idx, value in zip(non_empty_indices, result, strict=True):
                 merged[idx] = value
             # count is not alignment — an empty slot for a non-empty source
             # is the one symptom of a shifted batch

@@ -164,11 +164,13 @@ def resolve_device(requested):
             decide_device,
         )
     except ImportError as err:
-        raise PipelineError(PDF_ROUTE_NOT_INSTALLED.format(err=err), stage=STAGE)
+        raise PipelineError(
+            PDF_ROUTE_NOT_INSTALLED.format(err=err), stage=STAGE
+        ) from err
     try:
         resolved = decide_device(requested)
-    except AcceleratorDeviceNotAvailableError:
-        raise PipelineError(_unavailable(requested), stage=STAGE)
+    except AcceleratorDeviceNotAvailableError as err:
+        raise PipelineError(_unavailable(requested), stage=STAGE) from err
     # docling answers `cuda:0`; everything downstream takes the family.
     resolved = resolved.split(":", 1)[0]
     if requested == "auto" and resolved == "cpu":
@@ -211,7 +213,9 @@ def _converter(device, settings, pdfium_page_images=False):
         from docling.datamodel import pipeline_options as po
         from docling.document_converter import DocumentConverter, PdfFormatOption
     except ImportError as err:
-        raise PipelineError(PDF_ROUTE_NOT_INSTALLED.format(err=err), stage=STAGE)
+        raise PipelineError(
+            PDF_ROUTE_NOT_INSTALLED.format(err=err), stage=STAGE
+        ) from err
 
     options = po.PdfPipelineOptions()
     # Layout and table structure run on every page: they are what this
@@ -677,7 +681,7 @@ def _structure_ask(choice, options=None, *, translator=None):
         try:
             answer = classifier.ask(question)
         except soft as err:
-            raise decisions.AskFailed(f"{type(err).__name__}: {err}")
+            raise decisions.AskFailed(f"{type(err).__name__}: {err}") from err
         except Exception as err:
             # Weather the translator waited out until the pass's deadline:
             # this question is lost, the run is not. A fatal error (auth,
@@ -749,7 +753,7 @@ def image_request(image_options, translation_options):
         run = run_choice(names[0] if names else "", options.api_base, key, api_format)
         choice = resolve_image_endpoint(image_options, run, provider)
     except SystemExit as err:
-        raise PipelineError(str(err), stage=STAGE)
+        raise PipelineError(str(err), stage=STAGE) from err
     return _structure_ask(choice, options)
 
 
@@ -888,7 +892,7 @@ def _selected_only(markdown, ranges):
     """The Markdown with the pages outside a gapped selection removed."""
     parts = PAGE_MARKER.split(markdown)
     kept = [parts[0].strip("\n")] if parts[0].strip() else []
-    for number, body in zip(parts[1::2], parts[2::2]):
+    for number, body in zip(parts[1::2], parts[2::2], strict=True):
         page = int(number)
         if any(start <= page <= end for start, end in ranges):
             kept.append(f"<!-- page {page} -->\n{body.strip(chr(10))}")
@@ -1017,7 +1021,7 @@ def extract_pdf(
                     model=structure.model, detail=f"{type(err).__name__}: {err}"
                 ),
                 stage=STAGE,
-            )
+            ) from err
         if verdict == "verified":
             active = structure
             if len(ranges or ()) > 1:
@@ -1121,7 +1125,7 @@ def extract_pdf(
                 raise PipelineError(
                     BACKEND_FAILED.format(detail=_failure_detail(err, transcript)),
                     stage=STAGE,
-                )
+                ) from err
     except (PipelineError, KeyboardInterrupt):
         if found.get("structure_status") is not None:
             bundle.update_manifest(

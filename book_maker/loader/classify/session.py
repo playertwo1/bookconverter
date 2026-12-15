@@ -358,7 +358,7 @@ def _decisions_for(candidates, verdicts):
     }
     return {
         candidate["key"]: named.get(verdict, (verdict, NAMED_BY_SESSION))
-        for candidate, verdict in zip(candidates, verdicts)
+        for candidate, verdict in zip(candidates, verdicts, strict=True)
     }
 
 

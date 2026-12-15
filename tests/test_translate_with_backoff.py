@@ -47,9 +47,9 @@ class RateLimitError(Exception):
 class Flaky:
     """Fails `failures` times, then answers."""
 
-    def __init__(self, failures, error=RateLimitError("slow down")):
+    def __init__(self, failures, error=None):
         self.failures = failures
-        self.error = error
+        self.error = RateLimitError("slow down") if error is None else error
         self.calls = 0
 
     def translate(self, text, context_flag=False):

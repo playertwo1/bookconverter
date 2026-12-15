@@ -214,7 +214,7 @@ class TestStructuredIdEcho:
             parsed=SimpleNamespace(paragraphs=None), refusal=None, content=None
         )
         # the container field is language-slugged; set dynamically
-        setattr(message.parsed, "zh_hant_paragraphs", items)
+        message.parsed.zh_hant_paragraphs = items
         return SimpleNamespace(
             choices=[SimpleNamespace(message=message, finish_reason="stop")]
         )

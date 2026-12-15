@@ -112,7 +112,7 @@ def _load_json_file(path):
     except (OSError, json.JSONDecodeError) as e:
         # Falling through to the other file would silently run the book
         # against a different endpoint than this one configures.
-        raise ValueError(f"{path} could not be read: {e}")
+        raise ValueError(f"{path} could not be read: {e}") from e
 
 
 def _merge_configs(*configs):
