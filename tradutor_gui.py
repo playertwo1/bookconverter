@@ -21,6 +21,18 @@ if BASE_DIR not in sys.path:
 # Logica pura (sem Tk, sem docling) do fluxo PDF -> EPUB; ver book_maker/pdf_epub_job.py
 from book_maker import pdf_epub_job as pej  # noqa: E402
 
+_FALLBACK_FORMAT_ENV_KEYS = {
+    "openai": ("BBM_API_KEY", "OPENAI_API_KEY", "BBM_OPENAI_API_KEY"),
+    "anthropic": ("BBM_API_KEY", "ANTHROPIC_API_KEY", "BBM_CLAUDE_API_KEY"),
+    "gemini": ("BBM_API_KEY", "BBM_GOOGLE_GEMINI_KEY", "GEMINI_API_KEY"),
+}
+try:
+    from book_maker.cli import FORMAT_ENV_KEYS as _CLI_FORMAT_ENV_KEYS  # noqa: E402
+except Exception:
+    _CLI_FORMAT_ENV_KEYS = None
+
+FORMAT_ENV_KEYS = _CLI_FORMAT_ENV_KEYS or _FALLBACK_FORMAT_ENV_KEYS
+
 ERROR_LOG = os.path.join(BASE_DIR, "gui_error.log")
 
 # Casa com a barra de progresso padrao do tqdm, com ou sem "desc:" na
@@ -47,12 +59,33 @@ def find_python():
 VENV_PYTHON = find_python()
 
 CONFIG_FILE = os.path.join(BASE_DIR, ".gui_config.txt")
+KEYS_FILE = os.path.join(BASE_DIR, ".gui_keys.json")
 DIR_CONFIG_FILE = os.path.join(BASE_DIR, ".gui_last_dir.txt")
 QUEUE_FILE = os.path.join(BASE_DIR, ".gui_queue.json")
 COMPLETED_FILE = os.path.join(BASE_DIR, ".gui_completed.json")
 PREFS_FILE = os.path.join(BASE_DIR, ".gui_prefs.json")
 
+API_KEY_PROVIDERS = ("gemini", "openai", "anthropic")
+PROVIDER_PRIMARY_ENV = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+VALID_EFFORTS = (
+    "medium",
+    "low",
+    "high",
+    "max",
+    "none (--no-thinking)",
+    "(Padrão)",
+)
+
 DEFAULT_GUI_PREFS = {
+    "engine": "Codex CLI (ChatGPT Plus)",
+    "model": "gpt-6.2-sol",
+    "effort": "medium",
+    "lang": "pt-br",
+    "deliver_dir": "",
     "single_var": True,
     "resume_var": True,
     "continue_on_error_var": True,
@@ -155,6 +188,40 @@ STATUS_ICON = {
 }
 
 
+def engine_to_api_format(engine):
+    """Mapeia o rotulo da ferramenta na GUI para o formato de API que usa chave."""
+    text = str(engine or "")
+    if "Gemini" in text:
+        return "gemini"
+    if "OpenAI" in text:
+        return "openai"
+    if "Claude" in text:
+        return "anthropic"
+    return None
+
+
+def active_env_key_name(api_format, environ=None):
+    """Retorna o nome da primeira variavel de ambiente ativa para o provedor."""
+    if not api_format:
+        return None
+    env_map = os.environ if environ is None else environ
+    for name in FORMAT_ENV_KEYS.get(api_format, ()):
+        if str(env_map.get(name) or "").strip():
+            return name
+    return None
+
+
+def _infer_provider_from_key(key, default_provider="gemini"):
+    cleaned = str(key or "").strip()
+    if cleaned.startswith("sk-ant-"):
+        return "anthropic"
+    if cleaned.startswith("sk-"):
+        return "openai"
+    if cleaned.startswith("AIza"):
+        return "gemini"
+    return default_provider if default_provider in API_KEY_PROVIDERS else "gemini"
+
+
 def load_saved_key():
     if os.path.exists(CONFIG_FILE):
         try:
@@ -171,6 +238,81 @@ def save_key(key):
             f.write(key.strip())
     except Exception:
         pass
+
+
+def save_saved_keys(keys, filepath=None):
+    """Persiste chaves por provedor de forma atomica com permissao 0o600 no POSIX."""
+    path = filepath or KEYS_FILE
+    try:
+        payload = {}
+        if isinstance(keys, dict):
+            for provider in API_KEY_PROVIDERS:
+                val = keys.get(provider)
+                if isinstance(val, str):
+                    cleaned = val.strip()
+                    if cleaned:
+                        payload[provider] = cleaned
+        tmp_path = f"{path}.tmp"
+        if os.name == "posix":
+            fd = os.open(
+                tmp_path,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                0o600,
+            )
+            try:
+                os.chmod(tmp_path, 0o600)
+            except Exception:
+                pass
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+        else:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, path)
+        if os.name == "posix":
+            try:
+                os.chmod(path, 0o600)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def load_saved_keys(filepath=None, legacy_filepath=None, default_provider="gemini"):
+    """Carrega chaves por provedor de .gui_keys.json, migrando .gui_config.txt uma vez."""
+    path = filepath or KEYS_FILE
+    legacy_path = CONFIG_FILE if legacy_filepath is None else legacy_filepath
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return {}
+            result = {}
+            for provider in API_KEY_PROVIDERS:
+                val = data.get(provider)
+                if isinstance(val, str):
+                    cleaned = val.strip()
+                    if cleaned:
+                        result[provider] = cleaned
+            return result
+        except Exception:
+            return {}
+
+    if legacy_path and os.path.exists(legacy_path):
+        try:
+            with open(legacy_path, "r", encoding="utf-8") as f:
+                legacy_key = f.read().strip()
+        except Exception:
+            legacy_key = ""
+        if legacy_key:
+            provider = _infer_provider_from_key(
+                legacy_key, default_provider=default_provider
+            )
+            migrated = {provider: legacy_key}
+            save_saved_keys(migrated, filepath=path)
+            return migrated
+    return {}
 
 
 def load_saved_dir():
@@ -213,6 +355,27 @@ def load_saved_prefs(filepath=None):
             data = json.load(f)
         if not isinstance(data, dict):
             return prefs
+        engine = data.get("engine")
+        if isinstance(engine, str):
+            engine_clean = engine.strip()
+            if engine_clean in ENGINE_MODELS:
+                prefs["engine"] = engine_clean
+        model = data.get("model")
+        if isinstance(model, str):
+            prefs["model"] = model.strip()
+        effort = data.get("effort")
+        if isinstance(effort, str):
+            effort_clean = effort.strip()
+            if effort_clean in VALID_EFFORTS:
+                prefs["effort"] = effort_clean
+        lang = data.get("lang")
+        if isinstance(lang, str):
+            lang_clean = lang.strip()
+            if lang_clean:
+                prefs["lang"] = lang_clean
+        deliver_dir = data.get("deliver_dir")
+        if isinstance(deliver_dir, str):
+            prefs["deliver_dir"] = deliver_dir.strip()
         for key in (
             "single_var",
             "resume_var",
@@ -235,7 +398,34 @@ def save_prefs(prefs, filepath=None):
     """Persiste as preferencias da GUI de forma atomica via arquivo temporario."""
     path = filepath or PREFS_FILE
     try:
+        engine = prefs.get("engine", DEFAULT_GUI_PREFS["engine"])
+        engine = (
+            engine.strip()
+            if isinstance(engine, str) and engine.strip() in ENGINE_MODELS
+            else DEFAULT_GUI_PREFS["engine"]
+        )
+        model = prefs.get("model", DEFAULT_GUI_PREFS["model"])
+        model = model.strip() if isinstance(model, str) else DEFAULT_GUI_PREFS["model"]
+        effort = prefs.get("effort", DEFAULT_GUI_PREFS["effort"])
+        effort = (
+            effort.strip()
+            if isinstance(effort, str) and effort.strip() in VALID_EFFORTS
+            else DEFAULT_GUI_PREFS["effort"]
+        )
+        lang = prefs.get("lang", DEFAULT_GUI_PREFS["lang"])
+        lang = (
+            lang.strip()
+            if isinstance(lang, str) and lang.strip()
+            else DEFAULT_GUI_PREFS["lang"]
+        )
+        deliver_dir = prefs.get("deliver_dir", DEFAULT_GUI_PREFS["deliver_dir"])
+        deliver_dir = deliver_dir.strip() if isinstance(deliver_dir, str) else ""
         payload = {
+            "engine": engine,
+            "model": model,
+            "effort": effort,
+            "lang": lang,
+            "deliver_dir": deliver_dir,
             "single_var": bool(
                 prefs.get("single_var", DEFAULT_GUI_PREFS["single_var"])
             ),
@@ -490,16 +680,24 @@ def build_translate_command(
 
     use_resume = has_checkpoint and resume_wanted
 
+    key_value = str(api_key or "").strip()
+
     if "Codex" in engine:
         cmd.extend(["--api_format", "codex"])
     elif "Gemini" in engine:
-        cmd.extend(["--api_format", "gemini", "--key", api_key or ""])
+        cmd.extend(["--api_format", "gemini"])
+        if key_value:
+            cmd.extend(["--key", key_value])
     elif "Grátis" in engine or "Gratis" in engine:
         cmd.extend(["--api_format", "google"])
     elif "OpenAI" in engine:
-        cmd.extend(["--api_format", "openai", "--key", api_key or ""])
+        cmd.extend(["--api_format", "openai"])
+        if key_value:
+            cmd.extend(["--key", key_value])
     elif "Claude" in engine:
-        cmd.extend(["--api_format", "anthropic", "--key", api_key or ""])
+        cmd.extend(["--api_format", "anthropic"])
+        if key_value:
+            cmd.extend(["--key", key_value])
         if not model:
             model = "claude-sonnet-5"
 
@@ -1522,11 +1720,23 @@ class TranslatorApp(tk.Tk):
         opts_frame.columnconfigure(0, weight=1, uniform="opts")
         opts_frame.columnconfigure(1, weight=1, uniform="opts")
 
+        self._loading_prefs = True
+        self._swapping_key = False
+        self._key_visible = False
+        self._active_key_provider = None
+        saved_prefs = load_saved_prefs()
+        saved_engine = saved_prefs["engine"]
+        if saved_engine not in ENGINE_MODELS:
+            saved_engine = DEFAULT_GUI_PREFS["engine"]
+        self._provider_keys = load_saved_keys(
+            default_provider=engine_to_api_format(saved_engine) or "gemini"
+        )
+
         # Coluna esquerda: Ferramenta de IA, Modelo de IA, Esforco (Reasoning)
         row1 = ttk.Frame(opts_frame)
         row1.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
         ttk.Label(row1, text="Ferramenta de IA:").pack(anchor=tk.W)
-        self.engine_var = tk.StringVar(value="Codex CLI (ChatGPT Plus)")
+        self.engine_var = tk.StringVar(value=saved_engine)
         self.engine_combo = ttk.Combobox(
             row1,
             textvariable=self.engine_var,
@@ -1547,29 +1757,33 @@ class TranslatorApp(tk.Tk):
         self.model_frame = ttk.Frame(opts_frame)
         self.model_frame.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
         ttk.Label(self.model_frame, text="Modelo de IA:").pack(anchor=tk.W)
-        self.model_var = tk.StringVar(
-            value=ENGINE_MODELS["Codex CLI (ChatGPT Plus)"][0]
+        initial_models = ENGINE_MODELS.get(saved_engine, [])
+        initial_model = saved_prefs["model"] or (
+            initial_models[0] if initial_models else ""
         )
+        self.model_var = tk.StringVar(value=initial_model)
         self.model_combo = ttk.Combobox(
             self.model_frame,
             textvariable=self.model_var,
-            values=ENGINE_MODELS["Codex CLI (ChatGPT Plus)"],
+            values=initial_models,
             width=28,
         )
         self.model_combo.pack(fill=tk.X, pady=(2, 0))
+        self.model_var.trace_add("write", self._on_pref_var_change)
 
         self.effort_frame = ttk.Frame(opts_frame)
         self.effort_frame.grid(row=2, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
         ttk.Label(self.effort_frame, text="Esforço (Reasoning):").pack(anchor=tk.W)
-        self.effort_var = tk.StringVar(value="medium")
+        self.effort_var = tk.StringVar(value=saved_prefs["effort"])
         self.effort_combo = ttk.Combobox(
             self.effort_frame,
             textvariable=self.effort_var,
-            values=["medium", "low", "high", "max", "none (--no-thinking)", "(Padrão)"],
+            values=list(VALID_EFFORTS),
             state="readonly",
             width=22,
         )
         self.effort_combo.pack(fill=tk.X, pady=(2, 0))
+        self.effort_var.trace_add("write", self._on_pref_var_change)
         self.effort_hint_lbl = ttk.Label(
             self.effort_frame,
             text="(medium = equilibrado, low/none = rápido, high/max = profundo)",
@@ -1584,18 +1798,35 @@ class TranslatorApp(tk.Tk):
         self.key_frame = ttk.Frame(opts_frame)
         self.key_frame.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 6))
         ttk.Label(self.key_frame, text="Chave de API (Key):").pack(anchor=tk.W)
-        self.key_var = tk.StringVar(value=load_saved_key())
+        key_input_row = ttk.Frame(self.key_frame)
+        key_input_row.pack(fill=tk.X, pady=(2, 0))
+        self.key_var = tk.StringVar(value="")
         self.key_entry = ttk.Entry(
-            self.key_frame, textvariable=self.key_var, show="*", width=28
+            key_input_row, textvariable=self.key_var, show="*", width=18
         )
-        self.key_entry.pack(fill=tk.X, pady=(2, 0))
+        self.key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.btn_toggle_key = ttk.Button(
+            key_input_row, text="Mostrar", command=self._toggle_key_visibility
+        )
+        self.btn_toggle_key.pack(side=tk.LEFT, padx=(4, 0))
+        self.key_status_lbl = ttk.Label(
+            self.key_frame,
+            text="",
+            foreground="gray",
+            wraplength=260,
+            justify=tk.LEFT,
+        )
+        self.key_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(self.key_frame, self.key_status_lbl)
+        self.key_var.trace_add("write", self._on_key_var_change)
 
         row3 = ttk.Frame(opts_frame)
         row3.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(0, 6))
         ttk.Label(row3, text="Idioma de Destino:").pack(anchor=tk.W)
-        self.lang_var = tk.StringVar(value="pt-br")
+        self.lang_var = tk.StringVar(value=saved_prefs["lang"])
         self.lang_entry = ttk.Entry(row3, textvariable=self.lang_var, width=18)
         self.lang_entry.pack(fill=tk.X, pady=(2, 0))
+        self.lang_var.trace_add("write", self._on_pref_var_change)
         self.lang_hint_lbl = ttk.Label(
             row3,
             text="(ex: pt-br, Portuguese, en, es, fr)",
@@ -1611,11 +1842,12 @@ class TranslatorApp(tk.Tk):
         ttk.Label(row9, text="Entregar EPUB de PDF em:").pack(anchor=tk.W)
         deliver_input_row = ttk.Frame(row9)
         deliver_input_row.pack(fill=tk.X, pady=(2, 0))
-        self.deliver_dir = tk.StringVar(value="")
+        self.deliver_dir = tk.StringVar(value=saved_prefs["deliver_dir"])
         self.deliver_entry = ttk.Entry(
             deliver_input_row, textvariable=self.deliver_dir, width=18
         )
         self.deliver_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.deliver_dir.trace_add("write", self._on_pref_var_change)
         self.btn_deliver_dir = ttk.Button(
             deliver_input_row, text="Escolher...", command=self._choose_deliver_dir
         )
@@ -1640,7 +1872,6 @@ class TranslatorApp(tk.Tk):
         checks_frame.columnconfigure(0, weight=1, uniform="checks")
         checks_frame.columnconfigure(1, weight=1, uniform="checks")
 
-        self._loading_prefs = True
         self.single_var = tk.BooleanVar(value=True)
         self.resume_var = tk.BooleanVar(value=True)
         self.continue_on_error_var = tk.BooleanVar(value=True)
@@ -1648,7 +1879,6 @@ class TranslatorApp(tk.Tk):
         self.gdrive_var = tk.BooleanVar(value=False)
         self.gdrive_folder_id_var = tk.StringVar(value="")
 
-        saved_prefs = load_saved_prefs()
         self.single_var.set(saved_prefs["single_var"])
         self.resume_var.set(saved_prefs["resume_var"])
         self.continue_on_error_var.set(saved_prefs["continue_on_error_var"])
@@ -1656,7 +1886,6 @@ class TranslatorApp(tk.Tk):
         self.gdrive_var.set(saved_prefs["gdrive_var"])
         self.gdrive_folder_id_var.set(saved_prefs["gdrive_folder_id"])
         self._cleanup_warning_shown = bool(saved_prefs["cleanup_var"])
-        self._loading_prefs = False
 
         left_checks = ttk.Frame(checks_frame)
         left_checks.grid(row=0, column=0, sticky="nwes", padx=(0, 8))
@@ -1852,25 +2081,123 @@ class TranslatorApp(tk.Tk):
         self.paned.bind("<ButtonRelease-1>", self._clamp_sash, add="+")
 
         self.on_engine_change()
+        self._loading_prefs = False
+
+    def _toggle_key_visibility(self):
+        self._key_visible = not getattr(self, "_key_visible", False)
+        self.key_entry.configure(show="" if self._key_visible else "*")
+        if getattr(self, "btn_toggle_key", None) is not None:
+            self.btn_toggle_key.configure(
+                text="Ocultar" if self._key_visible else "Mostrar"
+            )
+
+    def _persist_active_key(self):
+        provider = getattr(self, "_active_key_provider", None)
+        if not provider or not hasattr(self, "_provider_keys"):
+            return
+        key_var = getattr(self, "key_var", None)
+        if key_var is None or not hasattr(key_var, "get"):
+            return
+        val = str(key_var.get() or "").strip()
+        prev = self._provider_keys.get(provider, "")
+        if val == prev:
+            return
+        if val:
+            self._provider_keys[provider] = val
+        else:
+            self._provider_keys.pop(provider, None)
+        save_saved_keys(self._provider_keys)
+
+    def _on_key_var_change(self, *_args):
+        if getattr(self, "_loading_prefs", False) or getattr(
+            self, "_swapping_key", False
+        ):
+            return
+        self._persist_active_key()
+        self._update_key_status()
+
+    def _on_pref_var_change(self, *_args):
+        TranslatorApp._save_prefs(self)
+
+    def _update_key_status(self):
+        lbl = getattr(self, "key_status_lbl", None)
+        if lbl is None:
+            return
+        engine = self.engine_var.get() if hasattr(self, "engine_var") else ""
+        api_format = engine_to_api_format(engine)
+        if api_format is None:
+            lbl.configure(
+                text="N\u00e3o requer API Key para esta ferramenta",
+                foreground="gray",
+            )
+            return
+        explicit = (
+            str(self.key_var.get() or "").strip() if hasattr(self, "key_var") else ""
+        )
+        if explicit:
+            lbl.configure(
+                text="Chave salva para este provedor",
+                foreground="#1b6e2d",
+            )
+            return
+        env_name = active_env_key_name(api_format)
+        if env_name:
+            lbl.configure(
+                text=f"Vari\u00e1vel de ambiente ativa: {env_name} (campo opcional)",
+                foreground="#1b6e2d",
+            )
+            return
+        primary_env = PROVIDER_PRIMARY_ENV.get(api_format, "BBM_API_KEY")
+        lbl.configure(
+            text=f"Nenhuma chave configurada (digite ou defina {primary_env})",
+            foreground="gray",
+        )
 
     def on_engine_change(self, event=None):
         engine = self.engine_var.get()
-        if (
-            "Grátis" in engine
-            or "Gratis" in engine
-            or "Codex" in engine
-            or "Antigravity" in engine
-        ):
-            self.key_entry.configure(state=tk.DISABLED)
+        if not getattr(self, "_loading_prefs", False):
+            self._persist_active_key()
+
+        new_provider = engine_to_api_format(engine)
+        self._active_key_provider = new_provider
+
+        self._swapping_key = True
+        try:
+            if new_provider is None:
+                self.key_var.set("")
+            else:
+                self.key_var.set(
+                    getattr(self, "_provider_keys", {}).get(new_provider, "")
+                )
+        finally:
+            self._swapping_key = False
+
+        if new_provider is None:
+            self._key_visible = False
+            self.key_entry.configure(show="*", state=tk.DISABLED)
+            if getattr(self, "btn_toggle_key", None) is not None:
+                self.btn_toggle_key.configure(text="Mostrar", state=tk.DISABLED)
         else:
             self.key_entry.configure(state=tk.NORMAL)
+            if getattr(self, "btn_toggle_key", None) is not None:
+                self.btn_toggle_key.configure(state=tk.NORMAL)
+
+        self._update_key_status()
 
         # Atualizar lista de modelos
         models = ENGINE_MODELS.get(engine, [])
         if models:
             self.model_combo.configure(state="normal", values=models)
-            current_model = self.model_var.get()
-            if not current_model or current_model not in models:
+            current_model = self.model_var.get().strip()
+            belongs_to_other = any(
+                current_model in mlist
+                for eng, mlist in ENGINE_MODELS.items()
+                if eng != engine
+            )
+            if not current_model or (
+                current_model not in models
+                and (not getattr(self, "_loading_prefs", False) or belongs_to_other)
+            ):
                 self.model_var.set(models[0])
         else:
             self.model_combo.configure(state=tk.DISABLED, values=[])
@@ -1886,6 +2213,9 @@ class TranslatorApp(tk.Tk):
             self.effort_combo.configure(state=tk.DISABLED)
             self.effort_var.set("(Padrão)")
 
+        if not getattr(self, "_loading_prefs", False):
+            TranslatorApp._save_prefs(self)
+
     def _set_controls_locked(self, locked):
         state = tk.DISABLED if locked else tk.NORMAL
         for btn in getattr(self, "_queue_action_buttons", ()):
@@ -1900,7 +2230,7 @@ class TranslatorApp(tk.Tk):
         for chk in getattr(self, "_option_checkbuttons", ()):
             chk.configure(state=state)
         if locked:
-            for attr in ("key_entry", "model_combo", "effort_combo"):
+            for attr in ("key_entry", "btn_toggle_key", "model_combo", "effort_combo"):
                 widget = getattr(self, attr, None)
                 if widget is not None:
                     widget.configure(state=tk.DISABLED)
@@ -2020,19 +2350,25 @@ class TranslatorApp(tk.Tk):
         return get_gdrive_folder_id()
 
     def _current_prefs(self):
-        var = getattr(self, "gdrive_folder_id_var", None)
-        folder_id = (
-            str(var.get() or "").strip()
-            if var is not None and hasattr(var, "get")
-            else ""
-        )
+        def _str_val(attr, default):
+            var = getattr(self, attr, None)
+            if var is not None and hasattr(var, "get"):
+                return str(var.get() or "").strip()
+            return default
+
         return {
+            "engine": _str_val("engine_var", DEFAULT_GUI_PREFS["engine"]),
+            "model": _str_val("model_var", DEFAULT_GUI_PREFS["model"]),
+            "effort": _str_val("effort_var", DEFAULT_GUI_PREFS["effort"]),
+            "lang": _str_val("lang_var", DEFAULT_GUI_PREFS["lang"])
+            or DEFAULT_GUI_PREFS["lang"],
+            "deliver_dir": _str_val("deliver_dir", DEFAULT_GUI_PREFS["deliver_dir"]),
             "single_var": bool(self.single_var.get()),
             "resume_var": bool(self.resume_var.get()),
             "continue_on_error_var": bool(self.continue_on_error_var.get()),
             "cleanup_var": bool(self.cleanup_var.get()),
             "gdrive_var": bool(self.gdrive_var.get()),
-            "gdrive_folder_id": folder_id,
+            "gdrive_folder_id": _str_val("gdrive_folder_id_var", ""),
         }
 
     def _save_prefs(self):
@@ -2398,6 +2734,8 @@ class TranslatorApp(tk.Tk):
         save_queue_state(self.book_queue)
         save_completed_state(self.completed_books)
         TranslatorApp._save_prefs(self)
+        if hasattr(self, "_provider_keys"):
+            TranslatorApp._persist_active_key(self)
         self.destroy()
 
     def destroy(self):
@@ -2618,14 +2956,21 @@ class TranslatorApp(tk.Tk):
             or pdf_epub_item_settings(i).mode == pej.MODE_TRANSLATE
             for i in runnable
         )
-        if needs_translation and (
-            "Gemini" in engine or "OpenAI" in engine or "Claude" in engine
-        ):
-            if not self.key_var.get().strip():
+        api_format = engine_to_api_format(engine)
+        if needs_translation and api_format is not None:
+            explicit_key = self.key_var.get().strip()
+            env_key_name = active_env_key_name(api_format)
+            if not explicit_key and not env_key_name:
+                env_names = ", ".join(FORMAT_ENV_KEYS.get(api_format, ()))
                 messagebox.showerror(
-                    "Aviso", "Por favor, insira a API Key exigida por esta ferramenta."
+                    "Aviso",
+                    "Por favor, insira a API Key exigida por esta ferramenta "
+                    f"(ou defina uma vari\u00e1vel de ambiente: {env_names}).",
                 )
                 return
+            if explicit_key and hasattr(self, "_provider_keys"):
+                self._active_key_provider = api_format
+                TranslatorApp._persist_active_key(self)
         parsers = TranslatorApp._collect_pdf_epub_parsers(self, runnable)
         if parsers is None:
             return
