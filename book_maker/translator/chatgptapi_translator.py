@@ -910,7 +910,8 @@ class ChatGPTAPI(Base):
                     optional.pop("reasoning_effort", None)
             try:
                 completion = self._patiently(
-                    lambda: send(optional, call), deadline=deadline
+                    lambda optional=optional, call=call: send(optional, call),
+                    deadline=deadline,
                 )
             except RUNG_REFUSAL_ERRORS as e:
                 if (
@@ -1458,7 +1459,7 @@ class ChatGPTAPI(Base):
         while True:
             cap = self.capabilities.compact_cap_kwargs(self.model, SEED_MAX_TOKENS)
             try:
-                return self._request(lambda sampling: create(sampling, cap))
+                return self._request(lambda sampling, cap=cap: create(sampling, cap))
             except BadRequestError as e:
                 if not cap or classify_bad_request(e) != "max_tokens":
                     raise
@@ -1805,7 +1806,7 @@ class ChatGPTAPI(Base):
                 # diverge from the cached one.
                 self._record_session_exchange(user_content, raw_reply)
             else:
-                for orig, trans in zip(text_list, paragraphs):
+                for orig, trans in zip(text_list, paragraphs, strict=True):
                     self.save_context(orig, trans)
         return paragraphs
 
@@ -2324,9 +2325,8 @@ class ChatGPTAPI(Base):
         }
 
     def upload_batch_file(self, file_path):
-        batch_input_file = self.openai_client.files.create(
-            file=open(file_path, "rb"), purpose="batch"
-        )
+        with open(file_path, "rb") as f:
+            batch_input_file = self.openai_client.files.create(file=f, purpose="batch")
         return batch_input_file.id
 
     def batch_execute(self, file_id):

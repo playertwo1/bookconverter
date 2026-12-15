@@ -349,7 +349,9 @@ def _compare_to_outline(entries, outline, nav_path, stage, translations=None):
             f"contents in {nav_path} has {len(entries)} entry/entries",
             stage,
         )
-    for position, (entry, heading) in enumerate(zip(entries, expected), start=1):
+    for position, (entry, heading) in enumerate(
+        zip(entries, expected, strict=True), start=1
+    ):
         depth, text, href = entry
         wanted_depth, wanted_text, identifier = heading
         if translations is not None and labelled(

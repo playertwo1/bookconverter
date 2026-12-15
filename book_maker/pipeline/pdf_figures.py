@@ -124,8 +124,10 @@ class FigurePolicy:
             )
         try:
             value = float(self.value)
-        except (TypeError, ValueError):
-            raise ValueError(f"figure policy value {self.value!r} is not a number")
+        except (TypeError, ValueError) as err:
+            raise ValueError(
+                f"figure policy value {self.value!r} is not a number"
+            ) from err
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"figure policy value {self.value!r} is not positive")
         # 200 and 200.0 are one policy, and the manifest says 200.
@@ -165,12 +167,12 @@ def parse_figure_policy(text):
         if not sep:
             raise ValueError("no colon")
         return FigurePolicy(kind.strip(), float(value))
-    except ValueError:
+    except ValueError as err:
         raise argparse.ArgumentTypeError(
             f"{text!r} is not KIND:VALUE with KIND one of "
             f"{', '.join(POLICY_KINDS)} and VALUE a positive number "
             f"(e.g. dpi:200, page-width:1654, figure-px:1600)"
-        )
+        ) from err
 
 
 # `--pdf-image-dpi`: the operator's knob, the `dpi` kind only (owner
@@ -184,8 +186,8 @@ def parse_pdf_image_dpi(text):
     """`--pdf-image-dpi N` as an int, 72..600; an argparse `type=`."""
     try:
         value = int(str(text).strip())
-    except ValueError:
-        raise argparse.ArgumentTypeError(PDF_IMAGE_DPI_INVALID)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(PDF_IMAGE_DPI_INVALID) from err
     if not PDF_IMAGE_DPI_MIN <= value <= PDF_IMAGE_DPI_MAX:
         raise argparse.ArgumentTypeError(PDF_IMAGE_DPI_INVALID)
     return value
@@ -782,7 +784,7 @@ def _check_png(data):
         from PIL import Image
     except ImportError:
         if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise ValueError("not a PNG")
+            raise ValueError("not a PNG") from None
         return
     import io
 
@@ -1113,7 +1115,7 @@ def _is_rectangle(clip):
         points.pop()
     if len(points) != 4:
         return False
-    for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1]):
+    for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1], strict=True):
         if not (abs(x0 - x1) < 1e-3 or abs(y0 - y1) < 1e-3):
             return False
     xs = sorted({round(x, 3) for x, _y in points})

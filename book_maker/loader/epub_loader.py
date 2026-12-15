@@ -1952,7 +1952,7 @@ class EPUBBookLoader(BaseBookLoader):
                     unresolved=e.unresolved,
                 )
             )
-            raise SystemExit(1)
+            raise SystemExit(1) from e
         except PlanClassifyError as e:
             # No verdicts at all: auth, quota, a model that cannot answer.
             # Nothing that justifies translating — but earlier pages may have
@@ -1979,7 +1979,7 @@ class EPUBBookLoader(BaseBookLoader):
                 "yourself, or --plan-classify all to translate the whole "
                 "partition deliberately.[/yellow]"
             )
-            raise SystemExit(1)
+            raise SystemExit(1) from e
         return decisions
 
     def _partition_item(self, soup, file_name):
@@ -3004,7 +3004,7 @@ class EPUBBookLoader(BaseBookLoader):
             p.string = " ".join(translated_sentences)
         else:
             p.clear()
-            for orig, trans in zip(sentences, translated_sentences):
+            for orig, trans in zip(sentences, translated_sentences, strict=True):
                 p.append(NavigableString(orig + " "))
                 if trans and trans.strip() != orig.strip():
                     trans_span = soup.new_tag("span")
@@ -3314,7 +3314,7 @@ class EPUBBookLoader(BaseBookLoader):
             first_global_index = global_index - len(nodes)
             jobs = []
             for node_index, (node, source_text, batch_index, unit) in enumerate(
-                zip(nodes, source_texts, batch_indexes, units)
+                zip(nodes, source_texts, batch_indexes, units, strict=True)
             ):
                 job_global_index = first_global_index + node_index
                 jobs.append(
@@ -3594,7 +3594,7 @@ class EPUBBookLoader(BaseBookLoader):
                             plan_translator,
                             [job.unit for job in fresh],
                         )
-                        for job, t_text in zip(fresh, translated):
+                        for job, t_text in zip(fresh, translated, strict=True):
                             self._record_translation_result(job.global_index, t_text)
                             self._insert_plan_translation(
                                 job.unit,
@@ -4271,8 +4271,8 @@ class EPUBBookLoader(BaseBookLoader):
             self._resume_run_fingerprint = state.get("run_fingerprint")
         except ValueError:
             raise
-        except Exception:
-            raise Exception("can not load resume file")
+        except Exception as err:
+            raise Exception("can not load resume file") from err
 
     def _save_temp_book(self):
         if self._dry_run:

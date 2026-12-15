@@ -39,7 +39,7 @@ def main():
     tokens = [p[1] / 1000 for p in PRICE]
     colors = [PALETTE["neutral"], PALETTE["blue_secondary"], PALETTE["blue_main"]]
     bars = right.bar(labels, tokens, color=colors, edgecolor="black", linewidth=1.5)
-    for bar, text in zip(bars, ["", "+27.3%", "+39.8%"]):
+    for bar, text in zip(bars, ["", "+27.3%", "+39.8%"], strict=True):
         if text:
             right.text(
                 bar.get_x() + bar.get_width() / 2,

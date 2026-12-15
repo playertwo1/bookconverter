@@ -133,7 +133,9 @@ def _pdfium():
         import pypdfium2 as pdfium
         import pypdfium2.raw as raw
     except ImportError as err:
-        raise PipelineError(PDF_ROUTE_NOT_INSTALLED.format(err=err), stage=STAGE)
+        raise PipelineError(
+            PDF_ROUTE_NOT_INSTALLED.format(err=err), stage=STAGE
+        ) from err
     if not hasattr(pdfium, "PdfDocument"):
         raise PipelineError(PDFIUM_UNUSABLE, stage=STAGE)
     return pdfium, raw
@@ -267,7 +269,9 @@ def text_layer_report(pdf_path, page_range=None):
         import pypdfium2 as pdfium
         import pypdfium2.raw as raw
     except ImportError as err:
-        raise PipelineError(PDF_ROUTE_NOT_INSTALLED.format(err=err), stage=STAGE)
+        raise PipelineError(
+            PDF_ROUTE_NOT_INSTALLED.format(err=err), stage=STAGE
+        ) from err
     if not hasattr(pdfium, "PdfDocument"):
         # An empty `pypdfium2` directory left behind by an uninstall imports
         # perfectly well and can do nothing; say that, rather than blaming
@@ -284,7 +288,7 @@ def text_layer_report(pdf_path, page_range=None):
             f"{Path(pdf_path).name} could not be opened as a PDF: "
             f"{type(err).__name__}: {err}",
             stage=STAGE,
-        )
+        ) from err
     try:
         for number in range(1, len(document) + 1):
             if ranges and not any(start <= number <= end for start, end in ranges):
@@ -309,7 +313,7 @@ def text_layer_report(pdf_path, page_range=None):
             f"{Path(pdf_path).name} could not be read page by page: "
             f"{type(err).__name__}: {err}",
             stage=STAGE,
-        )
+        ) from err
     finally:
         document.close()
     return TextLayerReport(missing, examined, invisible)
@@ -374,7 +378,7 @@ def blank_pages(markdown_text):
     parts = PAGE_MARKER.split(numbered_pages(markdown_text))
     any_prose = bool(_prose(parts[0]))
     blank = []
-    for number, body in zip(parts[1::2], parts[2::2]):
+    for number, body in zip(parts[1::2], parts[2::2], strict=True):
         if _prose(body):
             any_prose = True
         else:
@@ -395,7 +399,7 @@ def strip_control_characters(markdown_text):
     numbered = numbered_pages(markdown_text)
     parts = PAGE_MARKER.split(numbered)
     pages = []
-    for number, body in zip(parts[1::2], parts[2::2]):
+    for number, body in zip(parts[1::2], parts[2::2], strict=True):
         if number not in pages and CONTROL_CHARACTER.search(body):
             pages.append(number)
     if CONTROL_CHARACTER.search(markdown_text[len(numbered) :]):
@@ -407,7 +411,7 @@ def dense_pages(markdown_text, limit=PAGE_CHARS_LIMIT):
     """`[(page number, characters)]` for pages carrying more prose than fits."""
     parts = PAGE_MARKER.split(numbered_pages(markdown_text))
     dense = []
-    for number, body in zip(parts[1::2], parts[2::2]):
+    for number, body in zip(parts[1::2], parts[2::2], strict=True):
         chars = len(_prose(body))
         if chars > limit:
             dense.append((int(number), chars))

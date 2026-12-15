@@ -474,7 +474,7 @@ def request_extras(options):
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError as ex:
-            raise SystemExit(f"invalid JSON in {flag}: {ex}")
+            raise SystemExit(f"invalid JSON in {flag}: {ex}") from ex
         if not isinstance(parsed, dict):
             # A list or a bare string would be accepted by the SDK and
             # rejected by the endpoint, one paid request later.

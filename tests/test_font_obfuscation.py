@@ -657,7 +657,10 @@ def _identifierless_source(tmp_path, shape="none"):
         opf = re.sub(r"<dc:identifier[^>]*>[^<]*</dc:identifier>", "", opf)
     else:
         opf = re.sub(
-            r'unique-identifier="[^"]*"', 'unique-identifier="nothing-has-this"', opf, 1
+            r'unique-identifier="[^"]*"',
+            'unique-identifier="nothing-has-this"',
+            opf,
+            count=1,
         )
 
     replacement = path.with_suffix(".anon.epub")

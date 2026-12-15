@@ -375,7 +375,7 @@ def validate_epub(
                     raise PipelineError(
                         f"EPUB document {name} is not well-formed XML: {err}",
                         stage=STAGE,
-                    )
+                    ) from err
             if not any(n.lower().endswith(".opf") for n in names):
                 raise PipelineError("EPUB has no package document", stage=STAGE)
             _check_images(
@@ -388,7 +388,9 @@ def validate_epub(
                 archive, expected_outline or [], stage=STAGE, bilingual=bilingual
             )
     except zipfile.BadZipFile as err:
-        raise PipelineError(f"pandoc produced an unreadable EPUB: {err}", stage=STAGE)
+        raise PipelineError(
+            f"pandoc produced an unreadable EPUB: {err}", stage=STAGE
+        ) from err
     return path
 
 
@@ -405,7 +407,10 @@ def _check_images(archive, documents, expected_images, *, require_figure_alt=Fal
     (`class="bbm-figure"`) must also carry a non-empty, non-generic `alt`
     attribute (not `""` or `"Image"`).
     """
-    entries = {name: info for name, info in zip(archive.namelist(), archive.infolist())}
+    entries = {
+        name: info
+        for name, info in zip(archive.namelist(), archive.infolist(), strict=True)
+    }
     referenced = set()
     for document in documents:
         root = PurePosixPath(document).parent

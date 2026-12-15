@@ -155,7 +155,7 @@ class SRTBookLoader(BaseBookLoader):
         if len(translate_blocks) != len(origin_blocks):
             return False
 
-        for t in zip(translate_blocks, origin_blocks):
+        for t in zip(translate_blocks, origin_blocks, strict=True):
             i = 0
             try:
                 i = int(t[0].get("number", 0))

@@ -167,7 +167,9 @@ class QwenTranslator(Base):
         # Add translation memory if context is enabled
         if self.context_flag and self.context_list:
             tm_list = []
-            for src, tgt in zip(self.context_list, self.context_translated_list):
+            for src, tgt in zip(
+                self.context_list, self.context_translated_list, strict=True
+            ):
                 tm_list.append({"source": src, "target": tgt})
             if tm_list:
                 options["tm_list"] = tm_list

@@ -306,7 +306,9 @@ class CodexAppServer:
         # stderr goes to a file, not a pipe: nothing drains a pipe here, so a
         # chatty sidecar would fill it and stall, while a file never
         # backpressures — and a spawn that dies leaves its reason readable.
-        self._stderr_file = open(self._stderr_path, "w")
+        self._stderr_file = open(  # noqa: SIM115 - sidecar process owns this handle across its lifecycle
+            self._stderr_path, "w"
+        )
         return subprocess.Popen(
             [self.binary, "app-server", *args],
             stdin=subprocess.PIPE,

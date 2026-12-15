@@ -76,7 +76,7 @@ def read_nav(text: str) -> list:
     try:
         start = next(i for i, line in enumerate(lines) if line.startswith("nav:"))
     except StopIteration:
-        raise SystemExit("mkdocs.yml has no nav block")
+        raise SystemExit("mkdocs.yml has no nav block") from None
     block = []
     for line in lines[start + 1 :]:
         if line.strip() == "":
