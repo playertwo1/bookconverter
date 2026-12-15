@@ -6,6 +6,7 @@ import pytest
 from ebooklib import ITEM_DOCUMENT, epub
 
 from book_maker.loader.epub_loader import EPUBBookLoader
+from book_maker.translator.base_translator import BatchMismatch
 
 
 class RecordingModel:
@@ -769,10 +770,6 @@ def test_epub_parallel_propagates_chapter_failures(tmp_path, monkeypatch):
         loader.make_bilingual_book()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="parallel EPUB processing still bypasses block_size batch translation",
-)
 def test_epub_parallel_honors_block_size(tmp_path, monkeypatch):
     loader, _ = _make_loader(
         tmp_path,
@@ -789,6 +786,185 @@ def test_epub_parallel_honors_block_size(tmp_path, monkeypatch):
         ["three", "four"],
     ]
     assert sorted(loader.translate_model.calls) == ["four", "one", "three", "two"]
+
+
+def test_epub_parallel_block_size_partial_resume(tmp_path, monkeypatch):
+    chapters = [
+        ("a.xhtml", ["one", "two", "three"]),
+        ("b.xhtml", ["four", "five", "six"]),
+    ]
+    seed_loader, _ = _make_loader(
+        tmp_path,
+        monkeypatch,
+        chapters,
+        parallel_workers=2,
+    )
+    seed_loader.block_size = 3
+    document_items = list(seed_loader.origin_book.get_items_of_type(ITEM_DOCUMENT))
+    plans = seed_loader._build_translation_plan(document_items, ["p"])
+    seed_loader._planned_job_ids = [job.job_id for plan in plans for job in plan.jobs]
+    seed_loader.p_to_save = ["<CACHED>one</CACHED>"]
+    seed_loader._save_progress()
+
+    resumed, output = _make_loader(
+        tmp_path,
+        monkeypatch,
+        chapters,
+        resume=True,
+        parallel_workers=2,
+    )
+    resumed.block_size = 3
+
+    resumed.make_bilingual_book()
+
+    assert sorted(resumed.translate_model.list_calls) == [
+        ["four", "five", "six"],
+        ["two", "three"],
+    ]
+    assert "one" not in resumed.translate_model.calls
+    texts = _document_texts(output)
+    assert "&lt;CACHED&gt;one&lt;/CACHED&gt;" in texts["a.xhtml"]
+    assert "&lt;T&gt;two&lt;/T&gt;" in texts["a.xhtml"]
+    assert "&lt;T&gt;three&lt;/T&gt;" in texts["a.xhtml"]
+    assert "&lt;T&gt;four&lt;/T&gt;" in texts["b.xhtml"]
+    assert "&lt;T&gt;five&lt;/T&gt;" in texts["b.xhtml"]
+    assert "&lt;T&gt;six&lt;/T&gt;" in texts["b.xhtml"]
+
+
+def test_epub_parallel_block_size_navigable_string_single_translate(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "book.epub"
+    book = epub.EpubBook()
+    book.set_identifier("nav-string-parallel")
+    book.set_title("NavString parallel")
+    book.set_language("en")
+    items = []
+    for name, texts in [
+        ("a.xhtml", ("alpha", "beta")),
+        ("b.xhtml", ("gamma", "delta")),
+    ]:
+        item = epub.EpubHtml(title=name, file_name=name, lang="en")
+        body = "".join(f"<div>{text}</div>" for text in texts)
+        item.content = f"<html><body>{body}</body></html>"
+        book.add_item(item)
+        items.append(item)
+    book.toc = tuple(items)
+    book.spine = items
+    epub.write_epub(str(source), book)
+
+    loader = EPUBBookLoader(
+        str(source),
+        RecordingModel,
+        key="",
+        resume=False,
+        language="zh-hans",
+        single_translate=True,
+        parallel_workers=2,
+    )
+    loader.allow_navigable_strings = True
+    loader.block_size = 2
+
+    loader.make_bilingual_book()
+
+    assert sorted(loader.translate_model.list_calls) == [
+        ["alpha", "beta"],
+        ["gamma", "delta"],
+    ]
+    docs = _document_texts(source.with_name("book_bilingual.epub"))
+    assert "<div>&lt;T&gt;alpha&lt;/T&gt;</div>" in docs["a.xhtml"]
+    assert "<div>&lt;T&gt;beta&lt;/T&gt;</div>" in docs["a.xhtml"]
+    assert "<div>alpha</div>" not in docs["a.xhtml"]
+    assert "<div>&lt;T&gt;gamma&lt;/T&gt;</div>" in docs["b.xhtml"]
+    assert "<div>&lt;T&gt;delta&lt;/T&gt;</div>" in docs["b.xhtml"]
+    assert "<div>gamma</div>" not in docs["b.xhtml"]
+
+
+def test_epub_parallel_block_size_splits_on_batch_mismatch(tmp_path, monkeypatch):
+    class MismatchModel(RecordingModel):
+        def translate_list(self, texts):
+            plain_texts = [str(text) for text in texts]
+            self.list_calls.append(plain_texts)
+            if len(plain_texts) > 2:
+                raise BatchMismatch("misaligned batch")
+            return [self.translate(text) for text in plain_texts]
+
+    loader, output = _make_loader(
+        tmp_path,
+        monkeypatch,
+        [
+            ("a.xhtml", ["a1", "a2", "a3", "a4"]),
+            ("b.xhtml", ["b1", "b2", "b3", "b4"]),
+        ],
+        model=MismatchModel,
+        parallel_workers=2,
+    )
+    loader.block_size = 4
+
+    loader.make_bilingual_book()
+
+    assert ["a1", "a2", "a3", "a4"] in loader.translate_model.list_calls
+    assert ["a1", "a2"] in loader.translate_model.list_calls
+    assert ["a3", "a4"] in loader.translate_model.list_calls
+    assert ["b1", "b2", "b3", "b4"] in loader.translate_model.list_calls
+    assert ["b1", "b2"] in loader.translate_model.list_calls
+    assert ["b3", "b4"] in loader.translate_model.list_calls
+    docs = _document_texts(output)
+    for token in ("a1", "a2", "a3", "a4"):
+        assert f"&lt;T&gt;{token}&lt;/T&gt;" in docs["a.xhtml"]
+    for token in ("b1", "b2", "b3", "b4"):
+        assert f"&lt;T&gt;{token}&lt;/T&gt;" in docs["b.xhtml"]
+
+
+def test_epub_parallel_block_size_isolates_context_per_chapter(tmp_path, monkeypatch):
+    barrier = threading.Barrier(2)
+    lock = threading.Lock()
+    observed = {}
+
+    class IsolatedContextModel(RecordingModel):
+        def translate_list(self, texts):
+            plain_texts = [str(text) for text in texts]
+            if plain_texts[0] in ("a1", "b1"):
+                barrier.wait(timeout=2)
+            with lock:
+                self.list_calls.append(plain_texts)
+            return [self.translate(text) for text in plain_texts]
+
+        def translate(self, text):
+            with lock:
+                observed[text] = list(self.context_list)
+            return super().translate(text)
+
+    loader, _ = _make_loader(
+        tmp_path,
+        monkeypatch,
+        [
+            ("a.xhtml", ["a1", "a2", "a3", "a4"]),
+            ("b.xhtml", ["b1", "b2", "b3", "b4"]),
+        ],
+        model=IsolatedContextModel,
+        parallel_workers=2,
+        context_flag=True,
+    )
+    loader.block_size = 2
+
+    loader.make_bilingual_book()
+
+    assert sorted(loader.translate_model.list_calls) == [
+        ["a1", "a2"],
+        ["a3", "a4"],
+        ["b1", "b2"],
+        ["b3", "b4"],
+    ]
+    assert observed["a1"] == []
+    assert observed["a2"] == ["a1"]
+    assert observed["a3"] == ["a1", "a2"]
+    assert observed["a4"] == ["a1", "a2", "a3"]
+    assert observed["b1"] == []
+    assert observed["b2"] == ["b1"]
+    assert observed["b3"] == ["b1", "b2"]
+    assert observed["b4"] == ["b1", "b2", "b3"]
 
 
 # --------------------------------------------- EPUB validity of the output

@@ -3620,37 +3620,47 @@ class EPUBBookLoader(BaseBookLoader):
                     chapter_translated_list,
                 )
             else:
-                # Process paragraphs individually for this chapter
-                for job in chapter_plan.jobs:
-                    p = job.node
-                    index = job.global_index
+                tag_translator = self._clone_translator_for_context()
+                for chunk in self._iter_plan_chunks(chapter_plan.jobs):
+                    if self.translate_model._fatal_error_detected:
+                        break
+                    fresh = []
+                    resolved = []
+                    for job in chunk:
+                        index = job.global_index
+                        if (
+                            self.resume
+                            and index < p_to_save_len
+                            and self.p_to_save[index] is not None
+                        ):
+                            resolved.append((job, self.p_to_save[index]))
+                        else:
+                            fresh.append(job)
 
-                    if (
-                        self.resume
-                        and index < p_to_save_len
-                        and self.p_to_save[index] is not None
-                    ):
-                        t_text = self.p_to_save[index]
-                    else:
-                        # Use chapter-specific context for translation
-                        t_text = self._translate_with_chapter_context(
-                            thread_translator,
-                            job.source_text,
-                            chapter_context_list,
-                            chapter_translated_list,
+                    if fresh:
+                        translated = self._translate_texts_aligned(
+                            [job.source_text for job in fresh],
+                            tag_translator,
                         )
-                        t_text = "" if t_text is None else t_text
-                        self._record_translation_result(index, t_text)
+                        for job, t_text in zip(fresh, translated, strict=True):
+                            t_text = "" if t_text is None else t_text
+                            self._record_translation_result(job.global_index, t_text)
+                            resolved.append((job, t_text))
 
-                    if isinstance(p, NavigableString):
-                        translated_node = NavigableString(t_text)
-                        p.insert_after(translated_node)
-                        if self.single_translate:
-                            p.extract()
-                    else:
-                        self._insert_trans_preserving_tags(
-                            p, t_text, self.translation_style, self.single_translate
-                        )
+                    for job, t_text in resolved:
+                        p = job.node
+                        if isinstance(p, NavigableString):
+                            translated_node = NavigableString(t_text)
+                            p.insert_after(translated_node)
+                            if self.single_translate:
+                                p.extract()
+                        else:
+                            self._insert_trans_preserving_tags(
+                                p,
+                                t_text,
+                                self.translation_style,
+                                self.single_translate,
+                            )
 
             if soup:
                 chapter_result["processed_content"] = soup.encode(encoding="utf-8")
