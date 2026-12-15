@@ -1595,6 +1595,160 @@ def test_find_translated_book_locates_paged_epubs_and_skips_temp(tmp_path):
     assert gui.find_translated_book(str(pdf), pages="2-3") == str(paged_converted)
 
 
+def test_preflight_locks_controls_and_animates_indeterminate_bar(pdfs, monkeypatch):
+    import threading
+
+    a, _ = pdfs
+    started = threading.Event()
+    release = threading.Event()
+    engine_restored = []
+
+    def fake_preflight(py, parser):
+        started.set()
+        release.wait(timeout=3)
+        return job.PreflightReport(missing=[job.Missing("Pandoc", "instale")])
+
+    monkeypatch.setattr(gui, "run_pdf_preflight", fake_preflight)
+    monkeypatch.setattr(gui.messagebox, "showwarning", lambda *args: None)
+
+    class FakeBar:
+        def __init__(self):
+            self.mode = "determinate"
+            self.value = 0
+            self.running = False
+
+        def configure(self, **kw):
+            if "mode" in kw:
+                self.mode = kw["mode"]
+            if "value" in kw:
+                self.value = kw["value"]
+
+        def start(self, interval=None):
+            self.running = True
+
+        def stop(self):
+            self.running = False
+
+    queue_btns = [_FakeWidget() for _ in range(6)]
+    opt_checks = [_FakeWidget() for _ in range(5)]
+    engine_combo = _FakeWidget()
+    lang_entry = _FakeWidget()
+    deliver_entry = _FakeWidget()
+    btn_deliver_dir = _FakeWidget()
+    key_entry = _FakeWidget()
+    model_combo = _FakeWidget()
+    effort_combo = _FakeWidget()
+    bar = FakeBar()
+
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        paused=False,
+        book_queue=[
+            {
+                "path": str(a),
+                "status": gui.STATUS_PENDENTE,
+                "percent": None,
+                "pdf_epub": CONVERT.to_dict(),
+            }
+        ],
+        engine_var=_FakeVar(CODEX),
+        lang_var=_FakeVar("pt-br"),
+        model_var=_FakeVar(""),
+        key_var=_FakeVar(""),
+        btn_run=_FakeWidget(),
+        btn_pause=_FakeWidget(),
+        btn_stop=_FakeWidget(),
+        progress_lbl=_FakeWidget(),
+        progress_bar=bar,
+        _queue_action_buttons=queue_btns,
+        _option_checkbuttons=opt_checks,
+        engine_combo=engine_combo,
+        lang_entry=lang_entry,
+        deliver_entry=deliver_entry,
+        btn_deliver_dir=btn_deliver_dir,
+        key_entry=key_entry,
+        model_combo=model_combo,
+        effort_combo=effort_combo,
+        on_engine_change=lambda: engine_restored.append(True),
+        log_queue=Queue(),
+        log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        clear_log=lambda: None,
+        winfo_exists=lambda: True,
+        after=lambda *args: None,
+        _drain_log_queue=lambda: None,
+        _refresh_queue_view=lambda: None,
+        _run_queue=lambda *args: pytest.fail("_run_queue must not run"),
+    )
+
+    gui.TranslatorApp.start_queue(app)
+    assert started.wait(timeout=3)
+    assert bar.mode == "indeterminate" and bar.running is True
+    for w in (
+        queue_btns
+        + opt_checks
+        + [
+            engine_combo,
+            lang_entry,
+            deliver_entry,
+            btn_deliver_dir,
+            key_entry,
+            model_combo,
+            effort_combo,
+        ]
+    ):
+        assert w.config["state"] == gui.tk.DISABLED
+
+    release.set()
+    _drain_until_empty(app)
+    assert bar.mode == "determinate" and bar.running is False and bar.value == 0
+    for w in queue_btns + opt_checks + [lang_entry, deliver_entry, btn_deliver_dir]:
+        assert w.config["state"] == gui.tk.NORMAL
+    assert engine_combo.config["state"] == "readonly"
+    assert engine_restored == [True]
+
+
+def test_run_pdf_epub_book_uses_run_config_without_live_tk_reads(pdfs):
+    a, _ = pdfs
+    calls = []
+
+    def forbidden():
+        raise AssertionError("Must not read live Tk var when run_config is passed")
+
+    app = SimpleNamespace(
+        model_var=SimpleNamespace(get=forbidden),
+        effort_var=SimpleNamespace(get=forbidden),
+        log_queue=Queue(),
+        last_stop_status=None,
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._run_process = lambda cmd, key, env=None, line_hook=None: (
+        calls.append(cmd) or True,
+        "x",
+    )
+    cfg = gui.RunConfig(
+        engine="OpenAI (API Key)",
+        lang="pt-br",
+        api_key="sk-test",
+        model="gpt-6-luna",
+        effort="high",
+        deliver_dir="",
+        single_mode=True,
+        resume_wanted=True,
+        continue_on_error=True,
+        cleanup=False,
+        gdrive_upload=False,
+    )
+    s = job.PdfEpubSettings(mode=job.MODE_TRANSLATE)
+    ok, _ = gui.TranslatorApp._run_pdf_epub_book(
+        app, {"path": str(a)}, s, cfg.engine, cfg.lang, cfg.api_key, cfg
+    )
+    assert ok is True
+    assert "gpt-6-luna" in calls[0]
+    assert "high" in calls[0]
+
+
 def test_pdf_epub_dialog_on_close_blocks_while_busy_or_sample_running():
     destroyed = []
     app = SimpleNamespace(sample_running=False)

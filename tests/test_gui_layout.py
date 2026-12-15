@@ -223,6 +223,129 @@ def test_on_engine_change_preserves_state_transitions(gui_app):
     assert str(gui_app.effort_combo.cget("state")) == "readonly"
 
 
+def test_controls_lock_during_active_run_and_restore_engine_states(gui_app):
+    gui_app.engine_var.set("Google Tradutor (Grátis / Sem API Key)")
+    gui_app.on_engine_change()
+
+    gui_app._set_controls_locked(True)
+    assert len(gui_app._queue_action_buttons) == 6
+    for btn in gui_app._queue_action_buttons:
+        assert str(btn.cget("state")) == tk.DISABLED
+    for widget in (
+        gui_app.engine_combo,
+        gui_app.model_combo,
+        gui_app.effort_combo,
+        gui_app.key_entry,
+        gui_app.lang_entry,
+        gui_app.deliver_entry,
+        gui_app.btn_deliver_dir,
+    ):
+        assert str(widget.cget("state")) == tk.DISABLED
+    for chk in gui_app._option_checkbuttons:
+        assert str(chk.cget("state")) == tk.DISABLED
+
+    gui_app._set_controls_locked(False)
+    for btn in gui_app._queue_action_buttons:
+        assert str(btn.cget("state")) == tk.NORMAL
+    assert str(gui_app.engine_combo.cget("state")) == "readonly"
+    for widget in (
+        gui_app.lang_entry,
+        gui_app.deliver_entry,
+        gui_app.btn_deliver_dir,
+    ):
+        assert str(widget.cget("state")) == tk.NORMAL
+    for chk in gui_app._option_checkbuttons:
+        assert str(chk.cget("state")) == tk.NORMAL
+    # Google Tradutor keeps key/model/effort disabled after unlock via on_engine_change()
+    assert str(gui_app.key_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.model_combo.cget("state")) == tk.DISABLED
+    assert str(gui_app.effort_combo.cget("state")) == tk.DISABLED
+
+    # OpenAI restores key/model/effort to enabled states after unlock
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app._set_controls_locked(True)
+    assert str(gui_app.key_entry.cget("state")) == tk.DISABLED
+    gui_app._set_controls_locked(False)
+    assert str(gui_app.key_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.model_combo.cget("state")) == "normal"
+    assert str(gui_app.effort_combo.cget("state")) == "readonly"
+
+
+def test_progressbar_and_listbox_preserve_selection_and_scroll_on_percent(gui_app):
+    assert isinstance(gui_app.progress_bar, ttk.Progressbar)
+    assert str(gui_app.progress_bar.cget("mode")) == "determinate"
+
+    gui_app.book_queue = [
+        {
+            "path": f"livro_{i:02d}.epub",
+            "status": gui.STATUS_TRADUZINDO if i == 0 else gui.STATUS_PENDENTE,
+            "percent": 0 if i == 0 else None,
+        }
+        for i in range(20)
+    ]
+    gui_app._refresh_queue_view()
+    gui_app.queue_listbox.selection_clear(0, tk.END)
+    gui_app.queue_listbox.selection_set(12)
+    gui_app.queue_listbox.yview_moveto(0.5)
+    gui_app.update()
+
+    sel_before = gui_app.queue_listbox.curselection()
+    yview_before = gui_app.queue_listbox.yview()
+    assert sel_before == (12,)
+    assert yview_before[0] > 0.0
+
+    # Percent tick updates row 0 and progress bar in-place without losing selection/scroll
+    gui_app.log_queue.put(("percent", "livro_00.epub", 64))
+    gui_app._drain_log_queue()
+    gui_app.update()
+
+    assert float(gui_app.progress_bar["value"]) == 64.0
+    assert str(gui_app.progress_bar.cget("mode")) == "determinate"
+    assert "64%" in gui_app.queue_listbox.get(0)
+    assert "64%" in gui_app.progress_lbl.cget("text")
+    assert gui_app.queue_listbox.curselection() == sel_before
+    assert abs(gui_app.queue_listbox.yview()[0] - yview_before[0]) < 0.01
+
+    # Full refresh also preserves selection and scroll offset
+    gui_app._refresh_queue_view()
+    gui_app.update()
+    assert gui_app.queue_listbox.curselection() == sel_before
+    assert abs(gui_app.queue_listbox.yview()[0] - yview_before[0]) < 0.01
+
+
+def test_stop_translation_debounces_and_queue_finished_persists_summary(
+    gui_app, monkeypatch
+):
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args: True)
+    gui_app.queue_running = True
+    gui_app.stop_requested = False
+    gui_app.btn_pause.configure(state=tk.NORMAL)
+    gui_app.btn_stop.configure(state=tk.NORMAL)
+    gui_app._set_controls_locked(True)
+
+    gui_app.stop_translation()
+    gui_app.stop_translation()
+    gui_app._drain_log_queue()
+    gui_app.update()
+
+    assert str(gui_app.btn_stop.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_pause.cget("state")) == tk.DISABLED
+    assert gui_app.progress_lbl.cget("text") == "Cancelando fila..."
+    assert str(gui_app.progress_bar.cget("mode")) == "indeterminate"
+    log_content = gui_app.log_text.get("1.0", "end-1c")
+    assert log_content.count("[CANCELADO]") == 1
+
+    gui_app._on_queue_finished(
+        False, summary={"completed": 2, "failed": 1, "canceled": 1}
+    )
+    gui_app.update()
+    summary_text = gui_app.progress_lbl.cget("text")
+    assert summary_text == "Concluído: 2 sucesso(s), 1 erro(s), 1 cancelado(s)"
+    assert str(gui_app.progress_bar.cget("mode")) == "determinate"
+    assert str(gui_app.btn_add_files.cget("state")) == tk.NORMAL
+
+
 def test_fresh_launch_defaults_and_prefs_persistence_across_restart(
     monkeypatch, tmp_path
 ):
