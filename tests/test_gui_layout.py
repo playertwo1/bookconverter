@@ -239,6 +239,7 @@ def test_controls_lock_during_active_run_and_restore_engine_states(gui_app):
         gui_app.lang_entry,
         gui_app.deliver_entry,
         gui_app.btn_deliver_dir,
+        gui_app.gdrive_folder_entry,
     ):
         assert str(widget.cget("state")) == tk.DISABLED
     for chk in gui_app._option_checkbuttons:
@@ -252,6 +253,7 @@ def test_controls_lock_during_active_run_and_restore_engine_states(gui_app):
         gui_app.lang_entry,
         gui_app.deliver_entry,
         gui_app.btn_deliver_dir,
+        gui_app.gdrive_folder_entry,
     ):
         assert str(widget.cget("state")) == tk.NORMAL
     for chk in gui_app._option_checkbuttons:

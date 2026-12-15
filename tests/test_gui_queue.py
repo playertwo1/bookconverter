@@ -359,8 +359,8 @@ def test_run_queue_resolves_translated_book_once_per_completed_item(
         log_queue=Queue(),
     )
     app.log = lambda text: app.log_queue.put(("log", text))
-    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
-        ("status", target, status, percent)
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
     )
     app._run_cli_book = lambda *args: (True, str(trans))
 
@@ -720,8 +720,8 @@ def test_old_bilingual_output_does_not_authorize_cleanup_during_current_run(
         log_queue=Queue(),
     )
     app.log = lambda text: app.log_queue.put(("log", text))
-    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
-        ("status", target, status, percent)
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
     )
     app._run_cli_book = lambda *args: (True, None)
 
@@ -731,10 +731,11 @@ def test_old_bilingual_output_does_not_authorize_cleanup_during_current_run(
     assert stale.read_text(encoding="utf-8") == "previous run"
 
 
-def test_failed_queue_item_is_not_retried_before_ui_consumes_status():
+def test_failed_queue_item_is_not_retried_before_ui_consumes_status(monkeypatch):
     from queue import Queue
     from types import SimpleNamespace
 
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **k: None)
     app = SimpleNamespace(
         book_queue=[
             {
@@ -743,19 +744,31 @@ def test_failed_queue_item_is_not_retried_before_ui_consumes_status():
                 "percent": None,
             }
         ],
+        completed_books=[],
         stop_requested=False,
         pause_requested=False,
+        paused=False,
+        queue_running=True,
         engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
         lang_var=SimpleNamespace(get=lambda: "pt-br"),
         key_var=SimpleNamespace(get=lambda: ""),
         cleanup_var=SimpleNamespace(get=lambda: False),
         continue_on_error_var=SimpleNamespace(get=lambda: True),
+        btn_run=SimpleNamespace(configure=lambda **kw: None),
+        btn_pause=SimpleNamespace(configure=lambda **kw: None),
+        btn_stop=SimpleNamespace(configure=lambda **kw: None),
+        progress_lbl=SimpleNamespace(configure=lambda **kw: None),
+        _refresh_queue_view=lambda: None,
+        _refresh_completed_view=lambda: None,
+        _update_run_button_label=lambda: None,
+        _append_log_text=lambda _text: None,
+        winfo_exists=lambda: False,
         log_queue=Queue(),
     )
     calls = []
     app.log = lambda text: app.log_queue.put(("log", text))
-    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
-        ("status", target, status, percent)
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
     )
 
     def fail_once(*args):
@@ -767,6 +780,8 @@ def test_failed_queue_item_is_not_retried_before_ui_consumes_status():
     gui.TranslatorApp._run_queue(app)
 
     assert calls == ["missing-is-not-read.epub"]
+    assert app.book_queue[0]["status"] == gui.STATUS_PENDENTE
+    gui.TranslatorApp._drain_log_queue(app)
     assert app.book_queue[0]["status"] == gui.STATUS_ERRO
 
 
@@ -889,11 +904,12 @@ def test_run_config_is_frozen_and_worker_never_reads_live_tk_vars(tmp_path):
         continue_on_error_var=SimpleNamespace(get=forbidden),
         cleanup_var=SimpleNamespace(get=forbidden),
         gdrive_var=SimpleNamespace(get=forbidden),
+        gdrive_folder_id_var=SimpleNamespace(get=forbidden),
         log_queue=Queue(),
     )
     app.log = lambda text: app.log_queue.put(("log", text))
-    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
-        ("status", target, status, percent)
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
     )
     app._run_process = lambda cmd, idx: (seen.append(cmd) or True, None)
     app._run_cli_book = lambda *args: gui.TranslatorApp._run_cli_book(app, *args)
@@ -1178,8 +1194,8 @@ def test_run_queue_with_default_settings_preserves_original_and_skips_gdrive(
         log_queue=Queue(),
     )
     app.log = lambda text: app.log_queue.put(("log", text))
-    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
-        ("status", target, status, percent)
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
     )
     app._run_cli_book = lambda *args: (True, str(trans))
 
@@ -1224,8 +1240,8 @@ def test_run_queue_blocks_auto_gdrive_upload_when_folder_id_empty(
         log_queue=Queue(),
     )
     app.log = lambda text: app.log_queue.put(("log", text))
-    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
-        ("status", target, status, percent)
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
     )
     app._run_cli_book = lambda *args: (True, str(trans))
 
@@ -1450,11 +1466,16 @@ def test_run_queue_reports_counts_and_on_queue_finished_keeps_summary(
         btn_pause=SimpleNamespace(configure=lambda **kw: None),
         btn_stop=SimpleNamespace(configure=lambda **kw: None),
         progress_lbl=SimpleNamespace(configure=lambda **kw: progress.update(kw)),
+        completed_books=[],
+        _refresh_queue_view=lambda: None,
+        _refresh_completed_view=lambda: None,
+        _append_log_text=lambda _text: None,
+        winfo_exists=lambda: False,
         log_queue=Queue(),
     )
     app.log = lambda text: app.log_queue.put(("log", text))
-    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
-        ("status", target, status, percent)
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
     )
     app._update_run_button_label = lambda: None
 
@@ -1469,21 +1490,176 @@ def test_run_queue_reports_counts_and_on_queue_finished_keeps_summary(
 
     app._run_cli_book = run_cli
     monkeypatch.setattr(gui, "save_queue_state", lambda *a, **k: None)
+    monkeypatch.setattr(gui, "save_completed_state", lambda *a, **k: None)
 
     gui.TranslatorApp._run_queue(app)
-
-    assert app.book_queue[1]["status"] == gui.STATUS_ERRO
-    assert app.book_queue[1]["note"] == "Processo falhou (código 1)"
-    assert app.book_queue[2]["status"] == gui.STATUS_CANCELADO
-    assert app.book_queue[2]["note"] == "Cancelado pelo usuário"
 
     done_events = [e for e in list(app.log_queue.queue) if e[0] == "queue_done"]
     assert done_events == [
         ("queue_done", False, {"completed": 1, "failed": 1, "canceled": 1})
     ]
 
-    gui.TranslatorApp._on_queue_finished(app, False, done_events[0][2])
+    gui.TranslatorApp._drain_log_queue(app)
+
+    by_path = {item["path"]: item for item in app.book_queue}
+    assert str(ok_book) not in by_path
+    assert by_path[str(err_book)]["status"] == gui.STATUS_ERRO
+    assert by_path[str(err_book)]["note"] == "Processo falhou (código 1)"
+    assert by_path[str(cancel_book)]["status"] == gui.STATUS_CANCELADO
+    assert by_path[str(cancel_book)]["note"] == "Cancelado pelo usuário"
     assert progress["text"] == "Concluído: 1 sucesso(s), 1 erro(s), 1 cancelado(s)"
+
+
+def test_run_queue_uses_gdrive_folder_id_snapshot_without_reading_live_tk_var(
+    tmp_path, monkeypatch
+):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    orig = tmp_path / "livro.epub"
+    orig.write_text("original", encoding="utf-8")
+    trans = tmp_path / "livro_bilingual.epub"
+    trans.write_text("traduzido", encoding="utf-8")
+
+    uploads = []
+    monkeypatch.setattr(
+        gui,
+        "upload_to_gdrive",
+        lambda path, folder_id=None, log_callback=None: uploads.append(
+            (path, folder_id)
+        ),
+    )
+
+    builder_app = SimpleNamespace(
+        engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: ""),
+        model_var=SimpleNamespace(get=lambda: ""),
+        effort_var=SimpleNamespace(get=lambda: ""),
+        deliver_dir=SimpleNamespace(get=lambda: ""),
+        single_var=SimpleNamespace(get=lambda: True),
+        resume_var=SimpleNamespace(get=lambda: True),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        cleanup_var=SimpleNamespace(get=lambda: False),
+        gdrive_var=SimpleNamespace(get=lambda: True),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "  folder_snap_99  "),
+    )
+    cfg = gui.TranslatorApp._build_run_config(builder_app)
+    assert cfg.gdrive_folder_id == "folder_snap_99"
+
+    def forbidden():
+        raise AssertionError("Worker must not read gdrive_folder_id_var")
+
+    app = SimpleNamespace(
+        book_queue=[
+            {"path": str(orig), "status": gui.STATUS_PENDENTE, "percent": None}
+        ],
+        stop_requested=False,
+        pause_requested=False,
+        gdrive_folder_id_var=SimpleNamespace(get=forbidden),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
+    )
+    app._run_cli_book = lambda *args: (True, str(trans))
+
+    gui.TranslatorApp._run_queue(app, run_config=cfg)
+
+    assert uploads == [(str(trans), "folder_snap_99")]
+
+
+def test_run_queue_uses_isolated_snapshot_and_mutates_book_queue_only_on_drain(
+    tmp_path, monkeypatch
+):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **k: None)
+    monkeypatch.setattr(gui, "save_completed_state", lambda *a, **k: None)
+
+    b1 = tmp_path / "one.epub"
+    b2 = tmp_path / "two.epub"
+    b1.write_text("1", encoding="utf-8")
+    b2.write_text("2", encoding="utf-8")
+
+    live_items = [
+        {
+            "path": str(b1),
+            "status": gui.STATUS_PAUSADO,
+            "percent": 30,
+            "note": "stale note",
+            "_keep_edited": True,
+            "_new_bundle": True,
+        },
+        {"path": str(b2), "status": gui.STATUS_PENDENTE, "percent": None},
+    ]
+    snapshot = [dict(item) for item in live_items]
+    progress_texts = []
+    app = SimpleNamespace(
+        book_queue=live_items,
+        completed_books=[],
+        stop_requested=False,
+        pause_requested=False,
+        paused=False,
+        queue_running=True,
+        engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: ""),
+        cleanup_var=SimpleNamespace(get=lambda: False),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        btn_run=SimpleNamespace(configure=lambda **kw: None),
+        btn_pause=SimpleNamespace(configure=lambda **kw: None),
+        btn_stop=SimpleNamespace(configure=lambda **kw: None),
+        progress_lbl=SimpleNamespace(
+            configure=lambda **kw: progress_texts.append(kw.get("text"))
+        ),
+        _refresh_queue_view=lambda: None,
+        _refresh_completed_view=lambda: None,
+        _update_run_button_label=lambda: None,
+        _append_log_text=lambda _text: None,
+        winfo_exists=lambda: False,
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
+    )
+
+    def run_cli(book_path, *_args):
+        if book_path == str(b1):
+            app.last_error_note = "Falha simulada"
+            return False, None
+        return True, None
+
+    app._run_cli_book = run_cli
+
+    gui.TranslatorApp._run_queue(app, work_items=snapshot)
+
+    # Worker never mutated live_items directly
+    assert live_items[0]["status"] == gui.STATUS_PAUSADO
+    assert live_items[0]["note"] == "stale note"
+    assert live_items[0]["_keep_edited"] is True
+    assert live_items[0]["_new_bundle"] is True
+    assert live_items[1]["status"] == gui.STATUS_PENDENTE
+
+    # Progress labels used local remaining count (2 then 1)
+    queued_labels = [
+        ev[1] for ev in list(app.log_queue.queue) if ev[0] == "progress_label"
+    ]
+    assert "(2 na fila)" in queued_labels[0]
+    assert "(1 na fila)" in queued_labels[1]
+
+    # Draining on main thread applies status/note updates, clears temp flags, and removes completed book
+    gui.TranslatorApp._drain_log_queue(app)
+    assert len(app.book_queue) == 1
+    assert app.book_queue[0]["path"] == str(b1)
+    assert app.book_queue[0]["status"] == gui.STATUS_ERRO
+    assert app.book_queue[0]["note"] == "Falha simulada"
+    assert "_keep_edited" not in app.book_queue[0]
+    assert "_new_bundle" not in app.book_queue[0]
+    assert len(app.completed_books) == 1
 
 
 def test_stop_translation_confirms_locks_buttons_and_guards_reentry(monkeypatch):
