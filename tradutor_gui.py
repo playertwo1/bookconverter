@@ -83,6 +83,7 @@ class RunConfig:
     continue_on_error: bool
     cleanup: bool
     gdrive_upload: bool
+    gdrive_folder_id: str = ""
 
 
 def format_queue_item(item):
@@ -1893,7 +1894,12 @@ class TranslatorApp(tk.Tk):
         engine_combo = getattr(self, "engine_combo", None)
         if engine_combo is not None:
             engine_combo.configure(state=tk.DISABLED if locked else "readonly")
-        for attr in ("lang_entry", "deliver_entry", "btn_deliver_dir"):
+        for attr in (
+            "lang_entry",
+            "deliver_entry",
+            "btn_deliver_dir",
+            "gdrive_folder_entry",
+        ):
             widget = getattr(self, attr, None)
             if widget is not None:
                 widget.configure(state=state)
@@ -1957,6 +1963,7 @@ class TranslatorApp(tk.Tk):
             continue_on_error=_get_bool("continue_on_error_var", True),
             cleanup=_get_bool("cleanup_var", False),
             gdrive_upload=_get_bool("gdrive_var", False),
+            gdrive_folder_id=TranslatorApp._get_gdrive_folder_id(self),
         )
 
     # ------------------------------------------------------------------
@@ -2848,7 +2855,7 @@ class TranslatorApp(tk.Tk):
                             "\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n"
                         )
                 if run_config.gdrive_upload and trans_book:
-                    folder_id = TranslatorApp._get_gdrive_folder_id(self)
+                    folder_id = run_config.gdrive_folder_id or get_gdrive_folder_id()
                     if not folder_id:
                         self.log(
                             "\n[AVISO GDRIVE] Upload autom\u00e1tico ignorado: informe o ID em "
