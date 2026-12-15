@@ -71,3 +71,12 @@ make docs-check
 # Or directly:
 mkdocs build --strict
 ```
+
+## Package Build & Verification
+
+Builds the source distribution and wheel and checks package metadata (matches the `build` job in `.github/workflows/release.yaml` using `build==1.6.1` and `twine==7.0.0`):
+
+```bash
+python -m build
+twine check dist/*
+```

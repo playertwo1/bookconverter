@@ -6,11 +6,47 @@ permissions:
 on:
   push:
     tags:
-      - "*"
+      - "v*.*.*"
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  release-pypi:
-    name: Build and Release PyPI
+  test:
+    name: Lint and Test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+          cache: "pip"
+
+      - name: Check lint and formatting (ruff, black)
+        run: |
+          pip install black==26.10.1 ruff==0.17.6
+          ruff check .
+          black . --check
+
+      - name: Install python requirements
+        run: pip install -r requirements.txt
+
+      - name: Test install
+        run: pip install .
+
+      - name: Run the test suite
+        run: |
+          pip install pytest==9.2.0
+          pytest -q
+
+  build:
+    name: Build and Attest Distribution
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -26,14 +62,11 @@ jobs:
         with:
           python-version: "3.10"
 
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 16
-
-      - name: Build artifacts
+      - name: Build and verify artifacts
         run: |
-          pip install build
+          pip install build==1.6.1 twine==7.0.0
           python -m build
+          twine check dist/*
 
       - name: Generate SHA-256 checksums
         run: |
@@ -45,12 +78,6 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload SHA-256 checksums
-        uses: actions/upload-artifact@v6
-        with:
-          name: release-sha256sums
-          path: SHA256SUMS.txt
-
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
@@ -58,7 +85,54 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
 
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
+          name: release-dist-${{ github.ref_name }}
+          path: |
+            dist/
+            SHA256SUMS.txt
+          if-no-files-found: error
 
+  publish-pypi:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: release-dist-${{ github.ref_name }}
+
+      - name: Publish distribution to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+
+  github-release:
+    name: Attach Artifacts to GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: release-dist-${{ github.ref_name }}
+
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/* SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG_NAME" dist/* SHA256SUMS.txt --generate-notes --repo "$GITHUB_REPOSITORY"
+          fi
