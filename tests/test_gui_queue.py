@@ -152,6 +152,48 @@ def test_upload_to_gdrive_invokes_gdrive_cli(monkeypatch, tmp_path):
     ]
     assert seen_kwargs[0]["shell"] is False
 
+    ok_override = gui.upload_to_gdrive(str(test_file), folder_id="folder_abc_123")
+    assert ok_override is True
+    assert len(called) == 2
+    assert called[1] == [
+        "/usr/bin/gdrive",
+        "mutate",
+        "upload",
+        str(test_file),
+        "--parent",
+        "folder_abc_123",
+    ]
+    assert seen_kwargs[1]["shell"] is False
+
+
+def test_upload_to_gdrive_rejects_empty_folder_id(monkeypatch, tmp_path):
+    test_file = tmp_path / "livro_traduzido.epub"
+    test_file.write_text("conteudo fake", encoding="utf-8")
+
+    called = []
+    logs = []
+
+    def fake_run(args, **kwargs):
+        called.append(args)
+        raise AssertionError("subprocess.run should not be called without folder_id")
+
+    monkeypatch.delenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", raising=False)
+    monkeypatch.setattr(gui.subprocess, "run", fake_run)
+    monkeypatch.setattr(gui, "GDRIVE_FOLDER_ID", "")
+
+    assert (
+        gui.upload_to_gdrive(str(test_file), folder_id="", log_callback=logs.append)
+        is False
+    )
+    assert (
+        gui.upload_to_gdrive(str(test_file), folder_id="   ", log_callback=logs.append)
+        is False
+    )
+    assert gui.upload_to_gdrive(str(test_file), log_callback=logs.append) is False
+    assert not called
+    assert len(logs) == 3
+    assert all("Pasta Google Drive (ID):" in msg for msg in logs)
+
 
 def test_upload_to_gdrive_passes_special_paths_without_shell(monkeypatch, tmp_path):
     special_file = tmp_path / "livro & (vol 1) $(id); echo hi.epub"
@@ -293,7 +335,7 @@ def test_run_queue_resolves_translated_book_once_per_completed_item(
         cleanup_calls.append((book_path, translated_path))
         return [], []
 
-    def fake_upload(translated_path, log_callback=None):
+    def fake_upload(translated_path, folder_id=None, log_callback=None):
         upload_calls.append(translated_path)
         return True
 
@@ -312,6 +354,7 @@ def test_run_queue_resolves_translated_book_once_per_completed_item(
         key_var=SimpleNamespace(get=lambda: ""),
         cleanup_var=SimpleNamespace(get=lambda: True),
         gdrive_var=SimpleNamespace(get=lambda: True),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "folder_once_test"),
         continue_on_error_var=SimpleNamespace(get=lambda: True),
         log_queue=Queue(),
     )
@@ -780,19 +823,23 @@ def test_upload_selected_completed_to_gdrive_uses_completed_listbox_and_path(
     monkeypatch.setattr(
         gui,
         "upload_to_gdrive",
-        lambda path, log_callback=None: uploaded.append(path) or True,
+        lambda path, folder_id=None, log_callback=None: uploaded.append(
+            (path, folder_id)
+        )
+        or True,
     )
     monkeypatch.setattr(gui.messagebox, "showinfo", lambda *args: infos.append(args))
 
     app = SimpleNamespace(
         completed_listbox=SimpleNamespace(curselection=lambda: (0,)),
         completed_books=[{"name": translated.name, "path": str(translated)}],
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "folder_xyz"),
         log=lambda *args: None,
     )
 
     gui.TranslatorApp.upload_selected_completed_to_gdrive(app)
 
-    assert uploaded == [str(translated)]
+    assert uploaded == [(str(translated), "folder_xyz")]
     assert len(infos) == 1
 
 
@@ -933,7 +980,7 @@ def test_upload_selected_completed_sets_busy_summary_and_restores_on_done(
     started = threading.Event()
     release = threading.Event()
 
-    def fake_upload(path, log_callback=None):
+    def fake_upload(path, folder_id=None, log_callback=None):
         started.set()
         release.wait(timeout=3)
         return True
@@ -948,6 +995,7 @@ def test_upload_selected_completed_sets_busy_summary_and_restores_on_done(
     app = SimpleNamespace(
         completed_listbox=SimpleNamespace(curselection=lambda: (0,)),
         completed_books=[{"name": translated.name, "path": str(translated)}],
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "folder_xyz"),
         btn_gdrive_upload=SimpleNamespace(
             configure=lambda **kw: btn_states.append(kw["state"])
         ),
@@ -980,6 +1028,325 @@ def test_upload_selected_completed_sets_busy_summary_and_restores_on_done(
     assert app.gdrive_uploading is False
     assert btn_states[-1] == gui.tk.NORMAL
     assert refreshed == [True]
+
+
+def test_upload_selected_completed_to_gdrive_blocks_when_folder_id_empty(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    translated = tmp_path / "livro_bilingual.epub"
+    translated.write_text("ok", encoding="utf-8")
+
+    uploaded = []
+    warnings = []
+    logs = []
+    monkeypatch.delenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", raising=False)
+    monkeypatch.setattr(gui, "GDRIVE_FOLDER_ID", "")
+    monkeypatch.setattr(
+        gui,
+        "upload_to_gdrive",
+        lambda *args, **kwargs: uploaded.append((args, kwargs)) or True,
+    )
+    monkeypatch.setattr(
+        gui.messagebox, "showwarning", lambda *args: warnings.append(args)
+    )
+
+    app = SimpleNamespace(
+        completed_listbox=SimpleNamespace(curselection=lambda: (0,)),
+        completed_books=[{"name": translated.name, "path": str(translated)}],
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "   "),
+        log=logs.append,
+    )
+
+    gui.TranslatorApp.upload_selected_completed_to_gdrive(app)
+
+    assert not uploaded
+    assert len(warnings) == 1
+    assert any(
+        "Pasta Google Drive (ID):" in line and "BOOKCONVERTER_GDRIVE_FOLDER_ID" in line
+        for line in logs
+    )
+
+
+def test_get_gdrive_folder_id_precedence_gui_then_env(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", "folder_from_env")
+    monkeypatch.setattr(gui, "GDRIVE_FOLDER_ID", "")
+
+    app_override = SimpleNamespace(
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "  folder_from_gui  ")
+    )
+    assert gui.TranslatorApp._get_gdrive_folder_id(app_override) == "folder_from_gui"
+
+    app_empty = SimpleNamespace(gdrive_folder_id_var=SimpleNamespace(get=lambda: "   "))
+    assert gui.TranslatorApp._get_gdrive_folder_id(app_empty) == "folder_from_env"
+
+    monkeypatch.delenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", raising=False)
+    assert gui.TranslatorApp._get_gdrive_folder_id(app_empty) == ""
+
+
+def test_load_saved_prefs_defaults_and_corrupted_fallback(tmp_path):
+    missing = tmp_path / ".gui_prefs.json"
+    prefs = gui.load_saved_prefs(filepath=str(missing))
+    assert prefs == {
+        "single_var": True,
+        "resume_var": True,
+        "continue_on_error_var": True,
+        "cleanup_var": False,
+        "gdrive_var": False,
+        "gdrive_folder_id": "",
+    }
+    assert gui.GDRIVE_FOLDER_ID == ""
+
+    # Corrupted JSON
+    missing.write_text("{json_quebrado", encoding="utf-8")
+    assert gui.load_saved_prefs(filepath=str(missing)) == gui.DEFAULT_GUI_PREFS
+
+    # Valid JSON but wrong root type
+    missing.write_text('["not", "a", "dict"]', encoding="utf-8")
+    assert gui.load_saved_prefs(filepath=str(missing)) == gui.DEFAULT_GUI_PREFS
+
+    # Wrong field types fall back to defaults per field
+    missing.write_text(
+        '{"cleanup_var": "yes", "gdrive_var": 1, "gdrive_folder_id": 42, "single_var": false}',
+        encoding="utf-8",
+    )
+    loaded = gui.load_saved_prefs(filepath=str(missing))
+    assert loaded["single_var"] is False
+    assert loaded["cleanup_var"] is False
+    assert loaded["gdrive_var"] is False
+    assert loaded["gdrive_folder_id"] == ""
+
+
+def test_save_and_load_prefs_roundtrip(tmp_path):
+    prefs_file = tmp_path / ".gui_prefs.json"
+    saved = {
+        "single_var": False,
+        "resume_var": False,
+        "continue_on_error_var": False,
+        "cleanup_var": True,
+        "gdrive_var": True,
+        "gdrive_folder_id": "  my_drive_folder_42  ",
+    }
+
+    gui.save_prefs(saved, filepath=str(prefs_file))
+    assert prefs_file.exists()
+    assert not (tmp_path / ".gui_prefs.json.tmp").exists()
+
+    loaded = gui.load_saved_prefs(filepath=str(prefs_file))
+    assert loaded == {
+        "single_var": False,
+        "resume_var": False,
+        "continue_on_error_var": False,
+        "cleanup_var": True,
+        "gdrive_var": True,
+        "gdrive_folder_id": "my_drive_folder_42",
+    }
+
+
+def test_run_queue_with_default_settings_preserves_original_and_skips_gdrive(
+    tmp_path, monkeypatch
+):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    orig = tmp_path / "livro.epub"
+    orig.write_text("original", encoding="utf-8")
+    trans = tmp_path / "livro_bilingual.epub"
+    trans.write_text("traduzido", encoding="utf-8")
+
+    uploads = []
+    monkeypatch.setattr(
+        gui, "upload_to_gdrive", lambda *args, **kwargs: uploads.append((args, kwargs))
+    )
+
+    app = SimpleNamespace(
+        book_queue=[
+            {"path": str(orig), "status": gui.STATUS_PENDENTE, "percent": None}
+        ],
+        stop_requested=False,
+        pause_requested=False,
+        engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: ""),
+        cleanup_var=SimpleNamespace(get=lambda: False),
+        gdrive_var=SimpleNamespace(get=lambda: False),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: ""),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
+        ("status", target, status, percent)
+    )
+    app._run_cli_book = lambda *args: (True, str(trans))
+
+    gui.TranslatorApp._run_queue(app)
+
+    assert orig.exists()
+    assert trans.exists()
+    assert not uploads
+
+
+def test_run_queue_blocks_auto_gdrive_upload_when_folder_id_empty(
+    tmp_path, monkeypatch
+):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    orig = tmp_path / "livro.epub"
+    orig.write_text("original", encoding="utf-8")
+    trans = tmp_path / "livro_bilingual.epub"
+    trans.write_text("traduzido", encoding="utf-8")
+
+    uploads = []
+    monkeypatch.delenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", raising=False)
+    monkeypatch.setattr(gui, "GDRIVE_FOLDER_ID", "")
+    monkeypatch.setattr(
+        gui, "upload_to_gdrive", lambda *args, **kwargs: uploads.append((args, kwargs))
+    )
+
+    app = SimpleNamespace(
+        book_queue=[
+            {"path": str(orig), "status": gui.STATUS_PENDENTE, "percent": None}
+        ],
+        stop_requested=False,
+        pause_requested=False,
+        engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: ""),
+        cleanup_var=SimpleNamespace(get=lambda: False),
+        gdrive_var=SimpleNamespace(get=lambda: True),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: ""),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
+        ("status", target, status, percent)
+    )
+    app._run_cli_book = lambda *args: (True, str(trans))
+
+    gui.TranslatorApp._run_queue(app)
+
+    assert not uploads
+    logged = []
+    while not app.log_queue.empty():
+        item = app.log_queue.get_nowait()
+        if item[0] == "log":
+            logged.append(item[1])
+    assert any(
+        "Pasta Google Drive (ID):" in msg and "BOOKCONVERTER_GDRIVE_FOLDER_ID" in msg
+        for msg in logged
+    )
+
+
+def test_clear_queue_confirms_before_wiping_and_keeps_queue_on_no(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    q_file = tmp_path / ".gui_queue.json"
+    book1 = tmp_path / "livro1.epub"
+    book1.write_text("1", encoding="utf-8")
+    book2 = tmp_path / "livro2.epub"
+    book2.write_text("2", encoding="utf-8")
+
+    initial_items = [
+        {"path": str(book1), "status": gui.STATUS_PENDENTE, "percent": None},
+        {"path": str(book2), "status": gui.STATUS_PAUSADO, "percent": 42},
+    ]
+    monkeypatch.setattr(gui, "QUEUE_FILE", str(q_file))
+    gui.save_queue_state(initial_items)
+    initial_disk = q_file.read_text(encoding="utf-8")
+
+    prompts = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda title, msg, **kwargs: (prompts.append((title, msg, kwargs)), False)[1],
+    )
+
+    refreshed = []
+    updated_btn = []
+    app = SimpleNamespace(
+        queue_running=False,
+        paused=True,
+        book_queue=list(initial_items),
+        _refresh_queue_view=lambda: refreshed.append(True),
+        _update_run_button_label=lambda: updated_btn.append(True),
+    )
+
+    # Clicking No leaves book_queue and .gui_queue.json untouched
+    gui.TranslatorApp.clear_queue(app)
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Confirmar"
+    assert "2 livros" in prompts[0][1]
+    assert prompts[0][2].get("default") == gui.messagebox.NO
+    assert len(app.book_queue) == 2
+    assert app.paused is True
+    assert q_file.read_text(encoding="utf-8") == initial_disk
+    assert not refreshed
+    assert not updated_btn
+
+    # Clicking Yes clears book_queue and updates .gui_queue.json
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **kw: True)
+    gui.TranslatorApp.clear_queue(app)
+    assert app.book_queue == []
+    assert app.paused is False
+    assert q_file.read_text(encoding="utf-8").strip() == "[]"
+    assert len(refreshed) == 1
+    assert len(updated_btn) == 1
+
+    # Empty queue does not prompt again
+    empty_prompts = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda *a, **kw: empty_prompts.append(a) or True,
+    )
+    gui.TranslatorApp.clear_queue(app)
+    assert not empty_prompts
+
+
+def test_cleanup_toggle_shows_one_time_warning(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    prefs_file = tmp_path / ".gui_prefs.json"
+    monkeypatch.setattr(gui, "PREFS_FILE", str(prefs_file))
+
+    warnings = []
+    monkeypatch.setattr(
+        gui.messagebox, "showwarning", lambda *args: warnings.append(args)
+    )
+
+    cleanup_state = {"val": True}
+    app = SimpleNamespace(
+        _loading_prefs=False,
+        _cleanup_warning_shown=False,
+        single_var=SimpleNamespace(get=lambda: True),
+        resume_var=SimpleNamespace(get=lambda: True),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        cleanup_var=SimpleNamespace(get=lambda: cleanup_state["val"]),
+        gdrive_var=SimpleNamespace(get=lambda: False),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: ""),
+    )
+
+    # First toggle False -> True shows warning mentioning os.remove
+    gui.TranslatorApp._on_cleanup_toggle(app)
+    assert len(warnings) == 1
+    assert "os.remove" in warnings[0][1]
+    assert app._cleanup_warning_shown is True
+    assert gui.load_saved_prefs(filepath=str(prefs_file))["cleanup_var"] is True
+
+    # Toggling off and back on does not show warning again
+    cleanup_state["val"] = False
+    gui.TranslatorApp._on_cleanup_toggle(app)
+    cleanup_state["val"] = True
+    gui.TranslatorApp._on_cleanup_toggle(app)
+    assert len(warnings) == 1
 
 
 def test_error_and_canceled_notes_persist_and_appear_in_queue_item_label(tmp_path):
