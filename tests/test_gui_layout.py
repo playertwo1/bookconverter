@@ -54,18 +54,51 @@ def _assert_two_row_toolbar_fits(app, toolbar, window_width=700):
     assert rows == {0, 1}
 
 
+def _assert_action_bar_two_rows_fit(app, window_width=700):
+    btn_frame = app.btn_frame
+    assert int(app.action_buttons_row.grid_info()["row"]) == 0
+    assert int(app.status_frame.grid_info()["row"]) == 1
+
+    bf_left = btn_frame.winfo_rootx()
+    bf_right = bf_left + btn_frame.winfo_width()
+    win_right = app.winfo_rootx() + window_width
+
+    for widget in (
+        app.btn_run,
+        app.btn_pause,
+        app.btn_stop,
+        app.progress_lbl,
+        app.progress_bar,
+    ):
+        assert widget.winfo_width() > 0
+        assert widget.winfo_rootx() >= bf_left - 2
+        assert widget.winfo_rootx() + widget.winfo_width() <= bf_right + 2
+        assert widget.winfo_rootx() + widget.winfo_width() <= win_right + 2
+
+    # Status row sits below the action buttons row and spans btn_frame width
+    assert app.status_frame.winfo_rooty() >= (
+        app.action_buttons_row.winfo_rooty() + app.action_buttons_row.winfo_height() - 1
+    )
+    assert app.status_frame.winfo_width() >= btn_frame.winfo_width() - 4
+
+
 def test_toolbars_use_two_row_grid_and_fit_at_700x580_and_150_dpi(gui_app):
     base_scaling = float(gui_app.tk.call("tk", "scaling"))
+    gui_app.progress_lbl.configure(
+        text="Processando: livro-exemplo-muito-longo.epub — 64% (3 na fila)"
+    )
     for scale_factor in (1.0, 1.5):
         gui_app.tk.call("tk", "scaling", base_scaling * scale_factor)
         gui_app.geometry("700x580")
         gui_app.notebook.select(gui_app.tab_queue)
         gui_app.update()
         _assert_two_row_toolbar_fits(gui_app, gui_app.queue_btns, window_width=700)
+        _assert_action_bar_two_rows_fit(gui_app, window_width=700)
 
         gui_app.notebook.select(gui_app.tab_completed)
         gui_app.update()
         _assert_two_row_toolbar_fits(gui_app, gui_app.comp_btns, window_width=700)
+        _assert_action_bar_two_rows_fit(gui_app, window_width=700)
 
 
 def test_option_grid_and_hint_labels_wrap_dynamically(gui_app):
@@ -239,6 +272,7 @@ def test_controls_lock_during_active_run_and_restore_engine_states(gui_app):
         gui_app.lang_entry,
         gui_app.deliver_entry,
         gui_app.btn_deliver_dir,
+        gui_app.gdrive_folder_entry,
     ):
         assert str(widget.cget("state")) == tk.DISABLED
     for chk in gui_app._option_checkbuttons:
@@ -252,6 +286,7 @@ def test_controls_lock_during_active_run_and_restore_engine_states(gui_app):
         gui_app.lang_entry,
         gui_app.deliver_entry,
         gui_app.btn_deliver_dir,
+        gui_app.gdrive_folder_entry,
     ):
         assert str(widget.cget("state")) == tk.NORMAL
     for chk in gui_app._option_checkbuttons:
@@ -416,3 +451,67 @@ def test_fresh_launch_defaults_and_prefs_persistence_across_restart(
 def test_cleanup_and_gdrive_default_to_opt_in_false(gui_app):
     assert gui_app.cleanup_var.get() is False
     assert gui_app.gdrive_var.get() is False
+
+
+def test_disabled_action_buttons_muted_and_checkboxes_have_focus_rings(gui_app):
+    # Idle state: pause and stop buttons are disabled with muted neutral colors and non-hand cursor
+    for btn in (gui_app.btn_pause, gui_app.btn_stop):
+        assert str(btn.cget("state")) == tk.DISABLED
+        assert str(btn.cget("bg")).lower() == gui.ACTION_BTN_DISABLED_BG
+        assert str(btn.cget("fg")).lower() == gui.ACTION_BTN_DISABLED_FG
+        assert str(btn.cget("cursor")) != "hand2"
+
+    # Active state restores active colors and hand2 cursor
+    gui_app._set_action_button_state(
+        gui_app.btn_pause,
+        True,
+        active_bg=gui.ACTION_BTN_PAUSE_BG,
+        active_fg=gui.ACTION_BTN_PAUSE_FG,
+    )
+    gui_app._set_action_button_state(
+        gui_app.btn_stop,
+        True,
+        active_bg=gui.ACTION_BTN_STOP_BG,
+        active_fg=gui.ACTION_BTN_STOP_FG,
+    )
+    assert str(gui_app.btn_pause.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_pause.cget("bg")).lower() == gui.ACTION_BTN_PAUSE_BG
+    assert str(gui_app.btn_pause.cget("cursor")) == "hand2"
+    assert str(gui_app.btn_stop.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_stop.cget("bg")).lower() == gui.ACTION_BTN_STOP_BG
+    assert str(gui_app.btn_stop.cget("cursor")) == "hand2"
+
+    # Queue finished restores muted disabled styling and non-hand cursor
+    gui_app._on_queue_finished(
+        False, summary={"completed": 1, "failed": 0, "canceled": 0}
+    )
+    for btn in (gui_app.btn_pause, gui_app.btn_stop):
+        assert str(btn.cget("state")) == tk.DISABLED
+        assert str(btn.cget("bg")).lower() == gui.ACTION_BTN_DISABLED_BG
+        assert str(btn.cget("cursor")) != "hand2"
+
+    # All five option checkboxes have a visible >= 1px keyboard focus ring
+    assert len(gui_app._option_checkbuttons) == 5
+    for chk in gui_app._option_checkbuttons:
+        assert int(chk.cget("highlightthickness")) >= 1
+        assert str(chk.cget("highlightcolor")) != ""
+
+
+def test_remove_selected_last_paused_item_syncs_pause_flag_and_run_button(gui_app):
+    gui_app.book_queue = [
+        {"path": "pausado.epub", "status": gui.STATUS_PAUSADO, "percent": 40},
+        {"path": "falhou.epub", "status": gui.STATUS_ERRO, "percent": None},
+    ]
+    gui_app.paused = True
+    gui_app._refresh_queue_view()
+    gui_app._update_run_button_label()
+    assert gui_app.btn_run.cget("text") == "\u23f5 CONTINUAR FILA"
+
+    gui_app.queue_listbox.selection_clear(0, tk.END)
+    gui_app.queue_listbox.selection_set(0)
+    gui_app.remove_selected()
+    gui_app.update()
+
+    assert gui_app.paused is False
+    assert gui_app.btn_run.cget("text") == "\u25b6 INICIAR FILA DE TRADU\u00c7\u00c3O"
+    assert [item["path"] for item in gui_app.book_queue] == ["falhou.epub"]

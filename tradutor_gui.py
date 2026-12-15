@@ -70,6 +70,14 @@ STATUS_ERRO = "erro"
 STATUS_CANCELADO = "cancelado"
 
 
+ACTION_BTN_DISABLED_BG = "#e2e2e2"
+ACTION_BTN_DISABLED_FG = "#707a6c"
+ACTION_BTN_PAUSE_BG = "#f9a825"
+ACTION_BTN_PAUSE_FG = "black"
+ACTION_BTN_STOP_BG = "#c62828"
+ACTION_BTN_STOP_FG = "white"
+
+
 @dataclass(frozen=True)
 class RunConfig:
     engine: str
@@ -83,6 +91,7 @@ class RunConfig:
     continue_on_error: bool
     cleanup: bool
     gdrive_upload: bool
+    gdrive_folder_id: str = ""
 
 
 def format_queue_item(item):
@@ -1676,7 +1685,10 @@ class TranslatorApp(tk.Tk):
                 wraplength=260,
                 bg=canvas_bg,
                 activebackground=canvas_bg,
-                highlightthickness=0,
+                highlightthickness=1,
+                highlightbackground=canvas_bg,
+                highlightcolor="#0d631b",
+                takefocus=True,
                 bd=0,
             )
             chk.pack(anchor=tk.W, fill=tk.X, pady=(0, 3))
@@ -1729,18 +1741,24 @@ class TranslatorApp(tk.Tk):
             self._on_cleanup_toggle,
         )
 
-        # Buttons Frame (fixo no rodape do painel superior para acesso imediato)
+        # Buttons Frame (fixo no rodape do painel superior em duas linhas fixas)
         btn_frame = ttk.Frame(self.upper_container)
         btn_frame.pack(fill=tk.X, pady=(6, 4))
+        btn_frame.columnconfigure(0, weight=1)
+        self.btn_frame = btn_frame
+
+        action_buttons_row = ttk.Frame(btn_frame)
+        action_buttons_row.grid(row=0, column=0, sticky="ew")
+        self.action_buttons_row = action_buttons_row
 
         self.btn_run = tk.Button(
-            btn_frame,
+            action_buttons_row,
             text="\u25b6 INICIAR FILA DE TRADU\u00c7\u00c3O",
             command=self.start_queue,
             bg="#2e7d32",
             fg="white",
             font=("Segoe UI", 10, "bold"),
-            padx=15,
+            padx=14,
             pady=6,
             relief=tk.FLAT,
             cursor="hand2",
@@ -1748,37 +1766,42 @@ class TranslatorApp(tk.Tk):
         self.btn_run.pack(side=tk.LEFT)
 
         self.btn_pause = tk.Button(
-            btn_frame,
+            action_buttons_row,
             text="\u23f8 Pausar",
             command=self.pause_queue,
-            bg="#f9a825",
-            fg="black",
             font=("Segoe UI", 10),
             padx=10,
             pady=6,
             relief=tk.FLAT,
-            state=tk.DISABLED,
-            cursor="hand2",
         )
-        self.btn_pause.pack(side=tk.LEFT, padx=10)
+        self.btn_pause.pack(side=tk.LEFT, padx=(8, 0))
 
         self.btn_stop = tk.Button(
-            btn_frame,
+            action_buttons_row,
             text="\u23f9 Cancelar Fila",
             command=self.stop_translation,
-            bg="#c62828",
-            fg="white",
             font=("Segoe UI", 10),
             padx=10,
             pady=6,
             relief=tk.FLAT,
-            state=tk.DISABLED,
-            cursor="hand2",
         )
-        self.btn_stop.pack(side=tk.LEFT)
+        self.btn_stop.pack(side=tk.LEFT, padx=(8, 0))
+
+        self._set_action_button_state(
+            self.btn_pause,
+            False,
+            active_bg=ACTION_BTN_PAUSE_BG,
+            active_fg=ACTION_BTN_PAUSE_FG,
+        )
+        self._set_action_button_state(
+            self.btn_stop,
+            False,
+            active_bg=ACTION_BTN_STOP_BG,
+            active_fg=ACTION_BTN_STOP_FG,
+        )
 
         status_frame = ttk.Frame(btn_frame)
-        status_frame.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(12, 0))
+        status_frame.grid(row=1, column=0, sticky="ew", pady=(6, 0))
         self.status_frame = status_frame
 
         self.progress_lbl = ttk.Label(
@@ -1801,13 +1824,7 @@ class TranslatorApp(tk.Tk):
         self.progress_bar.pack(fill=tk.X, pady=(3, 0))
 
         def _on_btn_frame_configure(event):
-            buttons_w = (
-                self.btn_run.winfo_reqwidth()
-                + self.btn_pause.winfo_reqwidth()
-                + self.btn_stop.winfo_reqwidth()
-                + 44
-            )
-            avail = max(100, event.width - buttons_w)
+            avail = max(120, event.width - 8)
             if int(self.progress_lbl.cget("wraplength") or 0) != avail:
                 self.progress_lbl.configure(wraplength=avail)
 
@@ -1886,6 +1903,25 @@ class TranslatorApp(tk.Tk):
             self.effort_combo.configure(state=tk.DISABLED)
             self.effort_var.set("(Padrão)")
 
+    def _set_action_button_state(self, btn, enabled, *, active_bg, active_fg):
+        if btn is None:
+            return
+        if enabled:
+            btn.configure(
+                state=tk.NORMAL,
+                bg=active_bg,
+                fg=active_fg,
+                cursor="hand2",
+            )
+        else:
+            btn.configure(
+                state=tk.DISABLED,
+                bg=ACTION_BTN_DISABLED_BG,
+                fg=ACTION_BTN_DISABLED_FG,
+                disabledforeground=ACTION_BTN_DISABLED_FG,
+                cursor="arrow",
+            )
+
     def _set_controls_locked(self, locked):
         state = tk.DISABLED if locked else tk.NORMAL
         for btn in getattr(self, "_queue_action_buttons", ()):
@@ -1893,7 +1929,12 @@ class TranslatorApp(tk.Tk):
         engine_combo = getattr(self, "engine_combo", None)
         if engine_combo is not None:
             engine_combo.configure(state=tk.DISABLED if locked else "readonly")
-        for attr in ("lang_entry", "deliver_entry", "btn_deliver_dir"):
+        for attr in (
+            "lang_entry",
+            "deliver_entry",
+            "btn_deliver_dir",
+            "gdrive_folder_entry",
+        ):
             widget = getattr(self, attr, None)
             if widget is not None:
                 widget.configure(state=state)
@@ -1957,6 +1998,7 @@ class TranslatorApp(tk.Tk):
             continue_on_error=_get_bool("continue_on_error_var", True),
             cleanup=_get_bool("cleanup_var", False),
             gdrive_upload=_get_bool("gdrive_var", False),
+            gdrive_folder_id=TranslatorApp._get_gdrive_folder_id(self),
         )
 
     # ------------------------------------------------------------------
@@ -1998,6 +2040,13 @@ class TranslatorApp(tk.Tk):
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
 
+    def _sync_pause_state(self):
+        has_paused = any(
+            item.get("status") == STATUS_PAUSADO for item in self.book_queue
+        )
+        if not has_paused:
+            self.paused = False
+
     def remove_selected(self):
         if self.queue_running or getattr(self, "queue_checking", False):
             return
@@ -2008,8 +2057,12 @@ class TranslatorApp(tk.Tk):
             item for i, item in enumerate(self.book_queue) if i not in selected
         ]
         self.queue_listbox.selection_clear(0, tk.END)
+        TranslatorApp._sync_pause_state(self)
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
+        update_label = getattr(self, "_update_run_button_label", None)
+        if callable(update_label):
+            update_label()
 
     def _get_gdrive_folder_id(self):
         var = getattr(self, "gdrive_folder_id_var", None)
@@ -2088,7 +2141,7 @@ class TranslatorApp(tk.Tk):
         if not messagebox.askyesno("Confirmar", prompt, default=messagebox.NO):
             return
         self.book_queue = []
-        self.paused = False
+        TranslatorApp._sync_pause_state(self)
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
         self._update_run_button_label()
@@ -2558,8 +2611,20 @@ class TranslatorApp(tk.Tk):
         self._active_run_config = None
         save_queue_state(self.book_queue)
         self.btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
-        self.btn_pause.configure(state=tk.DISABLED)
-        self.btn_stop.configure(state=tk.DISABLED)
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_pause", None),
+            False,
+            active_bg=ACTION_BTN_PAUSE_BG,
+            active_fg=ACTION_BTN_PAUSE_FG,
+        )
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_stop", None),
+            False,
+            active_bg=ACTION_BTN_STOP_BG,
+            active_fg=ACTION_BTN_STOP_FG,
+        )
         TranslatorApp._set_controls_locked(self, False)
         update_label = getattr(self, "_update_run_button_label", None)
         if callable(update_label):
@@ -2626,6 +2691,28 @@ class TranslatorApp(tk.Tk):
                     "Aviso", "Por favor, insira a API Key exigida por esta ferramenta."
                 )
                 return
+        gdrive_var = getattr(self, "gdrive_var", None)
+        gdrive_enabled = bool(
+            gdrive_var.get()
+            if gdrive_var is not None and hasattr(gdrive_var, "get")
+            else gdrive_var
+        )
+        has_gdrive_eligible = any(pdf_epub_item_settings(i) is None for i in runnable)
+        if (
+            gdrive_enabled
+            and has_gdrive_eligible
+            and not TranslatorApp._get_gdrive_folder_id(self)
+        ):
+            proceed = messagebox.askyesno(
+                "Pasta do Google Drive n\u00e3o informada",
+                "A op\u00e7\u00e3o 'Salvar automaticamente no Google Drive' est\u00e1 marcada, "
+                "mas nenhum ID de pasta foi informado nas op\u00e7\u00f5es ou na vari\u00e1vel "
+                f"de ambiente {GDRIVE_FOLDER_ID_ENV}.\n\n"
+                "Deseja continuar a tradu\u00e7\u00e3o sem enviar para o Google Drive?",
+                default=messagebox.NO,
+            )
+            if not proceed:
+                return
         parsers = TranslatorApp._collect_pdf_epub_parsers(self, runnable)
         if parsers is None:
             return
@@ -2686,8 +2773,20 @@ class TranslatorApp(tk.Tk):
         self.paused = False
         self.queue_running = True
         self.btn_run.configure(state=tk.DISABLED, bg="#555555")
-        self.btn_pause.configure(state=tk.NORMAL)
-        self.btn_stop.configure(state=tk.NORMAL)
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_pause", None),
+            True,
+            active_bg=ACTION_BTN_PAUSE_BG,
+            active_fg=ACTION_BTN_PAUSE_FG,
+        )
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_stop", None),
+            True,
+            active_bg=ACTION_BTN_STOP_BG,
+            active_fg=ACTION_BTN_STOP_FG,
+        )
         TranslatorApp._set_controls_locked(self, True)
         TranslatorApp._set_progress_bar(
             self, mode="determinate", value=0, running=False
@@ -2848,7 +2947,7 @@ class TranslatorApp(tk.Tk):
                             "\n[AVISO LIMPEZA] Livro traduzido n\u00e3o localizado no disco. Por seguran\u00e7a, o livro original foi mantido.\n"
                         )
                 if run_config.gdrive_upload and trans_book:
-                    folder_id = TranslatorApp._get_gdrive_folder_id(self)
+                    folder_id = run_config.gdrive_folder_id
                     if not folder_id:
                         self.log(
                             "\n[AVISO GDRIVE] Upload autom\u00e1tico ignorado: informe o ID em "
@@ -3431,7 +3530,16 @@ class TranslatorApp(tk.Tk):
         self.pause_requested = True
         btn_pause = getattr(self, "btn_pause", None)
         if btn_pause is not None:
-            btn_pause.configure(state=tk.DISABLED)
+            if isinstance(btn_pause, tk.Widget):
+                TranslatorApp._set_action_button_state(
+                    self,
+                    btn_pause,
+                    False,
+                    active_bg=ACTION_BTN_PAUSE_BG,
+                    active_fg=ACTION_BTN_PAUSE_FG,
+                )
+            else:
+                btn_pause.configure(state=tk.DISABLED)
         progress_lbl = getattr(self, "progress_lbl", None)
         if progress_lbl is not None:
             progress_lbl.configure(text="Pausando fila...")
@@ -3470,10 +3578,30 @@ class TranslatorApp(tk.Tk):
             return
         self.stop_requested = True
         self.pause_requested = False
-        if getattr(self, "btn_stop", None) is not None:
-            self.btn_stop.configure(state=tk.DISABLED)
-        if getattr(self, "btn_pause", None) is not None:
-            self.btn_pause.configure(state=tk.DISABLED)
+        btn_stop = getattr(self, "btn_stop", None)
+        if btn_stop is not None:
+            if isinstance(btn_stop, tk.Widget):
+                TranslatorApp._set_action_button_state(
+                    self,
+                    btn_stop,
+                    False,
+                    active_bg=ACTION_BTN_STOP_BG,
+                    active_fg=ACTION_BTN_STOP_FG,
+                )
+            else:
+                btn_stop.configure(state=tk.DISABLED)
+        btn_pause = getattr(self, "btn_pause", None)
+        if btn_pause is not None:
+            if isinstance(btn_pause, tk.Widget):
+                TranslatorApp._set_action_button_state(
+                    self,
+                    btn_pause,
+                    False,
+                    active_bg=ACTION_BTN_PAUSE_BG,
+                    active_fg=ACTION_BTN_PAUSE_FG,
+                )
+            else:
+                btn_pause.configure(state=tk.DISABLED)
         if getattr(self, "progress_lbl", None) is not None:
             self.progress_lbl.configure(text="Cancelando fila...")
         TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
