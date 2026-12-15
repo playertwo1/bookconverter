@@ -858,7 +858,9 @@ def test_upload_selected_completed_to_gdrive_uses_completed_listbox_and_path(
     assert len(infos) == 1
 
 
-def test_run_config_is_frozen_and_worker_never_reads_live_tk_vars(tmp_path):
+def test_run_config_is_frozen_and_worker_never_reads_live_tk_vars(
+    monkeypatch, tmp_path
+):
     from dataclasses import FrozenInstanceError
     from queue import Queue
     from types import SimpleNamespace
@@ -876,16 +878,32 @@ def test_run_config_is_frozen_and_worker_never_reads_live_tk_vars(tmp_path):
         resume_wanted=True,
         continue_on_error=True,
         cleanup=False,
-        gdrive_upload=False,
+        gdrive_upload=True,
+        gdrive_folder_id="folder_snap_123",
     )
     with pytest.raises(FrozenInstanceError):
         cfg.lang = "en"
+    with pytest.raises(FrozenInstanceError):
+        cfg.gdrive_folder_id = "other"
 
     def forbidden():
         raise AssertionError("Worker thread must not read live Tk variables")
 
     book = tmp_path / "livro.epub"
     book.write_text("orig", encoding="utf-8")
+    translated = tmp_path / "livro_bilingual.epub"
+    translated.write_text("trans", encoding="utf-8")
+
+    uploaded = []
+    monkeypatch.setattr(
+        gui,
+        "upload_to_gdrive",
+        lambda path, folder_id=None, log_callback=None: uploaded.append(
+            (path, folder_id)
+        )
+        or True,
+    )
+
     seen = []
     app = SimpleNamespace(
         book_queue=[
@@ -911,7 +929,7 @@ def test_run_config_is_frozen_and_worker_never_reads_live_tk_vars(tmp_path):
     app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
         app, *a, **kw
     )
-    app._run_process = lambda cmd, idx: (seen.append(cmd) or True, None)
+    app._run_process = lambda cmd, idx: (seen.append(cmd) or True, str(translated))
     app._run_cli_book = lambda *args: gui.TranslatorApp._run_cli_book(app, *args)
 
     gui.TranslatorApp._run_queue(app, run_config=cfg)
@@ -921,6 +939,7 @@ def test_run_config_is_frozen_and_worker_never_reads_live_tk_vars(tmp_path):
     assert "sk-snap" in cmd
     assert "gpt-6-luna" in cmd
     assert "--single_translate" in cmd
+    assert uploaded == [(str(translated), "folder_snap_123")]
     events = list(app.log_queue.queue)
     assert ("queue_done", False, {"completed": 1, "failed": 0, "canceled": 0}) in events
 
@@ -1722,3 +1741,308 @@ def test_stop_translation_confirms_locks_buttons_and_guards_reentry(monkeypatch)
     gui.TranslatorApp.stop_translation(app)
     assert len(asked) == 2
     assert terminated == [True]
+
+
+def test_build_run_config_snapshots_gdrive_folder_id_from_var_or_env(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv(gui.GDRIVE_FOLDER_ID_ENV, "env_folder_77")
+    app = SimpleNamespace(
+        engine_var=SimpleNamespace(get=lambda: "Codex CLI (ChatGPT Plus)"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: ""),
+        model_var=SimpleNamespace(get=lambda: "gpt-6-luna"),
+        effort_var=SimpleNamespace(get=lambda: "medium"),
+        deliver_dir=SimpleNamespace(get=lambda: ""),
+        single_var=SimpleNamespace(get=lambda: True),
+        resume_var=SimpleNamespace(get=lambda: True),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        cleanup_var=SimpleNamespace(get=lambda: False),
+        gdrive_var=SimpleNamespace(get=lambda: True),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "  gui_folder_99  "),
+    )
+    cfg = gui.TranslatorApp._build_run_config(app)
+    assert cfg.gdrive_upload is True
+    assert cfg.gdrive_folder_id == "gui_folder_99"
+
+    app.gdrive_folder_id_var = SimpleNamespace(get=lambda: "   ")
+    cfg_env = gui.TranslatorApp._build_run_config(app)
+    assert cfg_env.gdrive_folder_id == "env_folder_77"
+
+
+def test_start_queue_prompts_when_gdrive_enabled_without_folder_id(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    book = tmp_path / "livro.epub"
+    book.write_text("epub", encoding="utf-8")
+
+    monkeypatch.delenv(gui.GDRIVE_FOLDER_ID_ENV, raising=False)
+    monkeypatch.setattr(gui, "GDRIVE_FOLDER_ID", "")
+
+    began = []
+    monkeypatch.setattr(
+        gui.TranslatorApp,
+        "_begin_queue_execution",
+        lambda self: began.append(True),
+    )
+
+    asked = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda title, msg, **kw: asked.append((title, msg, kw)) or False,
+    )
+
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        paused=False,
+        book_queue=[
+            {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+        ],
+        engine_var=SimpleNamespace(
+            get=lambda: "Google Tradutor (Grátis / Sem API Key)"
+        ),
+        key_var=SimpleNamespace(get=lambda: ""),
+        gdrive_var=SimpleNamespace(get=lambda: True),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: ""),
+    )
+
+    # User declines -> does not start queue
+    gui.TranslatorApp.start_queue(app)
+    assert len(asked) == 1
+    assert began == []
+
+    # User confirms -> proceeds without upload
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda title, msg, **kw: asked.append((title, msg, kw)) or True,
+    )
+    gui.TranslatorApp.start_queue(app)
+    assert len(asked) == 2
+    assert began == [True]
+
+    # With folder ID filled -> no prompt
+    app.gdrive_folder_id_var = SimpleNamespace(get=lambda: "folder_ok")
+    gui.TranslatorApp.start_queue(app)
+    assert len(asked) == 2
+    assert began == [True, True]
+
+    # PDF-only conversion run -> never prompts even if gdrive_var is True and ID is empty
+    pdf_book = tmp_path / "doc.pdf"
+    pdf_book.write_text("pdf", encoding="utf-8")
+    app.gdrive_folder_id_var = SimpleNamespace(get=lambda: "")
+    app.book_queue = [
+        {
+            "path": str(pdf_book),
+            "status": gui.STATUS_PENDENTE,
+            "percent": None,
+            "pdf_epub": {
+                "mode": gui.pej.MODE_CONVERT,
+                "parser": gui.pej.PARSER_DOCLING,
+                "pages": "",
+            },
+        }
+    ]
+    monkeypatch.setattr(
+        gui.TranslatorApp, "_collect_pdf_epub_parsers", lambda self, runnable: set()
+    )
+    gui.TranslatorApp.start_queue(app)
+    assert len(asked) == 2
+    assert began == [True, True, True]
+
+
+def test_remove_selected_last_paused_resets_pause_and_retries_failed_and_canceled(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    paused_book = tmp_path / "pausado.epub"
+    err_book = tmp_path / "erro.epub"
+    cancel_book = tmp_path / "cancelado.epub"
+    for p in (paused_book, err_book, cancel_book):
+        p.write_text("data", encoding="utf-8")
+
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+
+    btn_run_cfg = {}
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        paused=True,
+        book_queue=[
+            {"path": str(paused_book), "status": gui.STATUS_PAUSADO, "percent": 50},
+            {"path": str(err_book), "status": gui.STATUS_ERRO, "percent": None},
+            {"path": str(cancel_book), "status": gui.STATUS_CANCELADO, "percent": None},
+        ],
+        queue_listbox=SimpleNamespace(
+            curselection=lambda: (0,),
+            selection_clear=lambda *a: None,
+        ),
+        btn_run=SimpleNamespace(configure=lambda **kw: btn_run_cfg.update(kw)),
+        btn_pause=SimpleNamespace(configure=lambda **kw: None),
+        btn_stop=SimpleNamespace(configure=lambda **kw: None),
+        engine_var=SimpleNamespace(
+            get=lambda: "Google Tradutor (Grátis / Sem API Key)"
+        ),
+        key_var=SimpleNamespace(get=lambda: ""),
+        gdrive_var=SimpleNamespace(get=lambda: False),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: ""),
+        _refresh_queue_view=lambda: None,
+        clear_log=lambda: None,
+    )
+    app._update_run_button_label = lambda: gui.TranslatorApp._update_run_button_label(
+        app
+    )
+
+    gui.TranslatorApp.remove_selected(app)
+
+    assert app.paused is False
+    assert btn_run_cfg["text"] == "\u25b6 INICIAR FILA DE TRADU\u00c7\u00c3O"
+
+    # Now start_queue() sees both ERRO and CANCELADO items as runnable and resets them
+    started_threads = []
+
+    class DummyThread:
+        def __init__(self, target=None, daemon=None):
+            self.target = target
+
+        def start(self):
+            started_threads.append(self.target)
+
+    monkeypatch.setattr(gui.threading, "Thread", DummyThread)
+    app._run_queue = lambda run_config=None: None
+
+    gui.TranslatorApp.start_queue(app)
+
+    assert len(started_threads) == 1
+    assert [item["status"] for item in app.book_queue] == [
+        gui.STATUS_PENDENTE,
+        gui.STATUS_PENDENTE,
+    ]
+
+
+def test_remove_selected_keeps_paused_true_when_another_paused_item_remains(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    btn_run_cfg = {}
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        paused=True,
+        book_queue=[
+            {"path": "p1.epub", "status": gui.STATUS_PAUSADO, "percent": 20},
+            {"path": "p2.epub", "status": gui.STATUS_PAUSADO, "percent": 30},
+        ],
+        queue_listbox=SimpleNamespace(
+            curselection=lambda: (0,),
+            selection_clear=lambda *a: None,
+        ),
+        btn_run=SimpleNamespace(configure=lambda **kw: btn_run_cfg.update(kw)),
+        _refresh_queue_view=lambda: None,
+    )
+    app._update_run_button_label = lambda: gui.TranslatorApp._update_run_button_label(
+        app
+    )
+
+    gui.TranslatorApp.remove_selected(app)
+
+    assert app.paused is True
+    assert btn_run_cfg["text"] == "\u23f5 CONTINUAR FILA"
+
+
+def test_run_queue_logs_gdrive_warning_without_reading_tk_var_when_folder_empty(
+    monkeypatch, tmp_path
+):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", raising=False)
+    monkeypatch.setattr(gui, "GDRIVE_FOLDER_ID", "")
+
+    book = tmp_path / "livro.epub"
+    book.write_text("orig", encoding="utf-8")
+    translated = tmp_path / "livro_bilingual.epub"
+    translated.write_text("trans", encoding="utf-8")
+    uploaded = []
+
+    monkeypatch.setattr(gui, "find_translated_book", lambda *_args: str(translated))
+    monkeypatch.setattr(
+        gui,
+        "upload_to_gdrive",
+        lambda *args, **kwargs: uploaded.append((args, kwargs)) or True,
+    )
+
+    def forbidden():
+        raise AssertionError("Worker thread must not read live Tk variables")
+
+    cfg = gui.RunConfig(
+        engine="Codex CLI",
+        lang="pt-br",
+        api_key="",
+        model="",
+        effort="",
+        deliver_dir="",
+        single_mode=False,
+        resume_wanted=False,
+        continue_on_error=True,
+        cleanup=False,
+        gdrive_upload=True,
+    )
+    app = SimpleNamespace(
+        book_queue=[
+            {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+        ],
+        stop_requested=False,
+        pause_requested=False,
+        gdrive_folder_id_var=SimpleNamespace(get=forbidden),
+        log_queue=Queue(),
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
+    )
+    app._run_cli_book = lambda *args: (True, str(translated))
+
+    gui.TranslatorApp._run_queue(app, run_config=cfg)
+
+    assert not uploaded
+    logs = [item[1] for item in app.log_queue.queue if item[0] == "log"]
+    assert any("[AVISO GDRIVE]" in line for line in logs)
+
+
+def test_build_run_config_snapshots_gdrive_folder_id_gui_over_env(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", "folder_from_env")
+    monkeypatch.setattr(gui, "GDRIVE_FOLDER_ID", "")
+
+    app_gui = SimpleNamespace(
+        engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        gdrive_var=SimpleNamespace(get=lambda: True),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "  folder_from_gui  "),
+    )
+    cfg_gui = gui.TranslatorApp._build_run_config(app_gui)
+    assert cfg_gui.gdrive_folder_id == "folder_from_gui"
+
+    app_blank = SimpleNamespace(
+        engine_var=SimpleNamespace(get=lambda: "Codex CLI"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        gdrive_var=SimpleNamespace(get=lambda: True),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "   "),
+    )
+    cfg_env = gui.TranslatorApp._build_run_config(app_blank)
+    assert cfg_env.gdrive_folder_id == "folder_from_env"
+
+    monkeypatch.delenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", raising=False)
+    cfg_empty = gui.TranslatorApp._build_run_config(app_blank)
+    assert cfg_empty.gdrive_folder_id == ""
