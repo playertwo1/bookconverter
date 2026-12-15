@@ -1126,6 +1126,11 @@ def test_load_saved_prefs_defaults_and_corrupted_fallback(tmp_path):
     missing = tmp_path / ".gui_prefs.json"
     prefs = gui.load_saved_prefs(filepath=str(missing))
     assert prefs == {
+        "engine": "Codex CLI (ChatGPT Plus)",
+        "model": "gpt-6.2-sol",
+        "effort": "medium",
+        "lang": "pt-br",
+        "deliver_dir": "",
         "single_var": True,
         "resume_var": True,
         "continue_on_error_var": True,
@@ -1143,12 +1148,19 @@ def test_load_saved_prefs_defaults_and_corrupted_fallback(tmp_path):
     missing.write_text('["not", "a", "dict"]', encoding="utf-8")
     assert gui.load_saved_prefs(filepath=str(missing)) == gui.DEFAULT_GUI_PREFS
 
-    # Wrong field types fall back to defaults per field
+    # Wrong field types or unknown enum values fall back to defaults per field
     missing.write_text(
-        '{"cleanup_var": "yes", "gdrive_var": 1, "gdrive_folder_id": 42, "single_var": false}',
+        '{"engine": "Unknown Engine", "model": 123, "effort": "turbo", '
+        '"lang": "   ", "deliver_dir": 99, '
+        '"cleanup_var": "yes", "gdrive_var": 1, "gdrive_folder_id": 42, "single_var": false}',
         encoding="utf-8",
     )
     loaded = gui.load_saved_prefs(filepath=str(missing))
+    assert loaded["engine"] == gui.DEFAULT_GUI_PREFS["engine"]
+    assert loaded["model"] == gui.DEFAULT_GUI_PREFS["model"]
+    assert loaded["effort"] == gui.DEFAULT_GUI_PREFS["effort"]
+    assert loaded["lang"] == gui.DEFAULT_GUI_PREFS["lang"]
+    assert loaded["deliver_dir"] == ""
     assert loaded["single_var"] is False
     assert loaded["cleanup_var"] is False
     assert loaded["gdrive_var"] is False
@@ -1158,6 +1170,11 @@ def test_load_saved_prefs_defaults_and_corrupted_fallback(tmp_path):
 def test_save_and_load_prefs_roundtrip(tmp_path):
     prefs_file = tmp_path / ".gui_prefs.json"
     saved = {
+        "engine": "OpenAI (API Key)",
+        "model": "  gpt-4o  ",
+        "effort": "high",
+        "lang": "  en  ",
+        "deliver_dir": "  /tmp/entregas  ",
         "single_var": False,
         "resume_var": False,
         "continue_on_error_var": False,
@@ -1172,6 +1189,11 @@ def test_save_and_load_prefs_roundtrip(tmp_path):
 
     loaded = gui.load_saved_prefs(filepath=str(prefs_file))
     assert loaded == {
+        "engine": "OpenAI (API Key)",
+        "model": "gpt-4o",
+        "effort": "high",
+        "lang": "en",
+        "deliver_dir": "/tmp/entregas",
         "single_var": False,
         "resume_var": False,
         "continue_on_error_var": False,
@@ -2046,3 +2068,154 @@ def test_build_run_config_snapshots_gdrive_folder_id_gui_over_env(monkeypatch):
     monkeypatch.delenv("BOOKCONVERTER_GDRIVE_FOLDER_ID", raising=False)
     cfg_empty = gui.TranslatorApp._build_run_config(app_blank)
     assert cfg_empty.gdrive_folder_id == ""
+
+
+def test_per_provider_key_storage_isolation_permissions_and_migration(tmp_path):
+    import json
+    import os
+    import stat
+
+    keys_file = tmp_path / ".gui_keys.json"
+    legacy_file = tmp_path / ".gui_config.txt"
+
+    # Save isolated keys; blank values and unknown providers are excluded
+    gui.save_saved_keys(
+        {
+            "gemini": "  AIza-gem-1  ",
+            "openai": "sk-openai-2",
+            "anthropic": "   ",
+            "unknown_vendor": "should-not-save",
+        },
+        filepath=str(keys_file),
+    )
+    assert keys_file.exists()
+    assert not (tmp_path / ".gui_keys.json.tmp").exists()
+    if os.name == "posix":
+        mode = stat.S_IMODE(keys_file.stat().st_mode)
+        assert mode == 0o600
+
+    raw = json.loads(keys_file.read_text(encoding="utf-8"))
+    assert raw == {"gemini": "AIza-gem-1", "openai": "sk-openai-2"}
+
+    loaded = gui.load_saved_keys(
+        filepath=str(keys_file), legacy_filepath=str(legacy_file)
+    )
+    assert loaded == {"gemini": "AIza-gem-1", "openai": "sk-openai-2"}
+
+    # Corrupted JSON falls back cleanly to empty dict
+    keys_file.write_text("{corrupt", encoding="utf-8")
+    assert (
+        gui.load_saved_keys(filepath=str(keys_file), legacy_filepath=str(legacy_file))
+        == {}
+    )
+
+    # Legacy migration on first load when .gui_keys.json does not exist
+    keys_file.unlink()
+    legacy_file.write_text("sk-ant-legacy-claude\n", encoding="utf-8")
+    migrated = gui.load_saved_keys(
+        filepath=str(keys_file), legacy_filepath=str(legacy_file)
+    )
+    assert migrated == {"anthropic": "sk-ant-legacy-claude"}
+    assert keys_file.exists()
+
+    # Legacy migration with OpenAI prefix
+    keys_file.unlink()
+    legacy_file.write_text("sk-legacy-openai", encoding="utf-8")
+    assert gui.load_saved_keys(
+        filepath=str(keys_file), legacy_filepath=str(legacy_file)
+    ) == {"openai": "sk-legacy-openai"}
+
+    # Legacy migration with unrecognized prefix falls back to default_provider
+    keys_file.unlink()
+    legacy_file.write_text("custom-legacy-token", encoding="utf-8")
+    assert gui.load_saved_keys(
+        filepath=str(keys_file),
+        legacy_filepath=str(legacy_file),
+        default_provider="gemini",
+    ) == {"gemini": "custom-legacy-token"}
+
+
+def test_build_translate_command_omits_key_when_blank_and_includes_when_provided():
+    for engine, expected_fmt in (
+        ("Google Gemini API", "gemini"),
+        ("OpenAI (API Key)", "openai"),
+        ("Claude (Anthropic API Key)", "anthropic"),
+    ):
+        cmd_blank = gui.build_translate_command(
+            "py.exe", "livro.epub", engine, "pt-br", api_key=""
+        )
+        assert "--api_format" in cmd_blank and expected_fmt in cmd_blank
+        assert "--key" not in cmd_blank
+
+        cmd_spaces = gui.build_translate_command(
+            "py.exe", "livro.epub", engine, "pt-br", api_key="   "
+        )
+        assert "--key" not in cmd_spaces
+
+        cmd_explicit = gui.build_translate_command(
+            "py.exe", "livro.epub", engine, "pt-br", api_key="  secret-123  "
+        )
+        idx = cmd_explicit.index("--key")
+        assert cmd_explicit[idx + 1] == "secret-123"
+
+
+def test_start_queue_allows_env_keys_and_blocks_when_both_missing(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    book = tmp_path / "livro.epub"
+    book.write_text("epub", encoding="utf-8")
+
+    all_env_vars = {name for names in gui.FORMAT_ENV_KEYS.values() for name in names}
+    for name in all_env_vars:
+        monkeypatch.delenv(name, raising=False)
+
+    errors = []
+    started = []
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda title, msg: errors.append(msg)
+    )
+    monkeypatch.setattr(
+        gui.TranslatorApp,
+        "_begin_queue_execution",
+        lambda self: started.append(self.engine_var.get()),
+    )
+
+    def _make_app(engine, key=""):
+        return SimpleNamespace(
+            queue_running=False,
+            queue_checking=False,
+            sample_running=False,
+            paused=False,
+            book_queue=[
+                {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+            ],
+            engine_var=SimpleNamespace(get=lambda: engine),
+            key_var=SimpleNamespace(get=lambda: key),
+        )
+
+    cases = (
+        ("Google Gemini API", "GEMINI_API_KEY"),
+        ("OpenAI (API Key)", "OPENAI_API_KEY"),
+        ("Claude (Anthropic API Key)", "ANTHROPIC_API_KEY"),
+        ("OpenAI (API Key)", "BBM_API_KEY"),
+    )
+    for engine, env_var in cases:
+        # Missing both GUI key and env var -> error dialog, no start
+        errors.clear()
+        started.clear()
+        gui.TranslatorApp.start_queue(_make_app(engine, ""))
+        assert len(errors) == 1 and "API Key" in errors[0]
+        assert started == []
+
+        # Matching env var set -> proceeds without error dialog
+        monkeypatch.setenv(env_var, "env-secret-value")
+        try:
+            errors.clear()
+            started.clear()
+            gui.TranslatorApp.start_queue(_make_app(engine, ""))
+            assert errors == []
+            assert started == [engine]
+        finally:
+            monkeypatch.delenv(env_var, raising=False)
