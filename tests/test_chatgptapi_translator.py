@@ -1961,3 +1961,45 @@ def test_no_error_text_ever_becomes_a_translation():
         translator = _plain_translator(Mock(side_effect=error))
         with pytest.raises(type(error)):
             translator.translate("hello")
+
+
+def test_upload_batch_file_closes_handle_on_success(tmp_path):
+    batch_file = tmp_path / "batch.jsonl"
+    batch_file.write_bytes(b'{"custom_id": "1"}\n')
+    seen_handles = []
+
+    def fake_create(*, file, purpose):
+        assert purpose == "batch"
+        assert not file.closed
+        seen_handles.append(file)
+        return SimpleNamespace(id="file-123")
+
+    translator = _plain_translator(Mock())
+    translator.openai_client.files = SimpleNamespace(create=fake_create)
+
+    file_id = translator.upload_batch_file(str(batch_file))
+
+    assert file_id == "file-123"
+    assert len(seen_handles) == 1
+    assert seen_handles[0].closed
+
+
+def test_upload_batch_file_closes_handle_on_error(tmp_path):
+    batch_file = tmp_path / "batch.jsonl"
+    batch_file.write_bytes(b'{"custom_id": "1"}\n')
+    seen_handles = []
+
+    def failing_create(*, file, purpose):
+        assert purpose == "batch"
+        assert not file.closed
+        seen_handles.append(file)
+        raise RuntimeError("upload failed")
+
+    translator = _plain_translator(Mock())
+    translator.openai_client.files = SimpleNamespace(create=failing_create)
+
+    with pytest.raises(RuntimeError, match="upload failed"):
+        translator.upload_batch_file(str(batch_file))
+
+    assert len(seen_handles) == 1
+    assert seen_handles[0].closed

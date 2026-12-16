@@ -582,7 +582,7 @@ def jev_min_confidence(flag=None):
     try:
         return parse_min_confidence(raw)
     except ValueError as err:
-        raise SystemExit(f"{JEV_MIN_CONFIDENCE_ENV} {err}")
+        raise SystemExit(f"{JEV_MIN_CONFIDENCE_ENV} {err}") from err
 
 
 class JevFatal(Exception):

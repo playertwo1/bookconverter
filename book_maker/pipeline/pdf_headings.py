@@ -180,11 +180,11 @@ def levels(headings, title_present=False):
     styled = [style for _text, style in headings if style is not None]
     top = max(styled) if styled else None
     by_style = {}
-    for (_text, style), number in zip(headings, numbers):
+    for (_text, style), number in zip(headings, numbers, strict=True):
         if number and style is not None:
             by_style.setdefault(style, number)
     out = []
-    for (_text, style), number in zip(headings, numbers):
+    for (_text, style), number in zip(headings, numbers, strict=True):
         if number:
             out.append(number)
         elif style in by_style:
@@ -320,7 +320,7 @@ def assign(document, pdf_path):
             )
     found = styles(pdf_path, boxes) if boxes else {}
     headings = [(item.text or "", found.get(index)) for index, item in enumerate(items)]
-    for item, level in zip(items, levels(headings, title_present)):
+    for item, level in zip(items, levels(headings, title_present), strict=True):
         item.level = level
     return len(items), sum(style is not None for _text, style in headings)
 

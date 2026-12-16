@@ -593,13 +593,13 @@ def _epubcheck_findings(jar, path):
     )
     try:
         report = json.loads(result.stdout)
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError) as err:
         raise EpubcheckFailed(
             f"epubcheck produced no JSON report for {path} (exit "
             f"{result.returncode}). The checker itself failed — a corrupt "
             f"jar, the wrong Java, or a crash:\n"
             f"{(result.stderr or result.stdout)[:500]}"
-        )
+        ) from err
     checker = report.get("checker") or {}
     if not checker.get("checkerVersion"):
         raise EpubcheckFailed(f"epubcheck report for {path} has no checker block")

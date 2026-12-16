@@ -384,23 +384,42 @@ def _app(tmp_path, pdf, settings, run_result, stop=False):
                 "pdf_epub": settings.to_dict(),
             }
         ],
+        completed_books=[],
         stop_requested=stop,
         pause_requested=False,
+        paused=False,
+        queue_running=True,
         engine_var=SimpleNamespace(get=lambda: CODEX),
         lang_var=SimpleNamespace(get=lambda: "pt-br"),
         key_var=SimpleNamespace(get=lambda: ""),
         cleanup_var=SimpleNamespace(get=lambda: True),
         gdrive_var=SimpleNamespace(get=lambda: True),
         continue_on_error_var=SimpleNamespace(get=lambda: True),
+        btn_run=SimpleNamespace(configure=lambda **kw: None),
+        btn_pause=SimpleNamespace(configure=lambda **kw: None),
+        btn_stop=SimpleNamespace(configure=lambda **kw: None),
+        progress_lbl=SimpleNamespace(configure=lambda **kw: None),
+        _refresh_queue_view=lambda: None,
+        _refresh_completed_view=lambda: None,
+        _update_run_button_label=lambda: None,
+        _append_log_text=lambda _text: None,
+        winfo_exists=lambda: False,
         log_queue=Queue(),
     )
     app.log = lambda text: app.log_queue.put(("log", text))
-    app._set_item_status = lambda target, status, percent=None: app.log_queue.put(
-        ("status", target, status, percent)
+    app._set_item_status = lambda *a, **kw: gui.TranslatorApp._set_item_status(
+        app, *a, **kw
     )
     app._deliver_if_asked = lambda book: None
     app._run_pdf_epub_book = lambda *a: run_result
     return app
+
+
+def _drain(app, monkeypatch):
+    with monkeypatch.context() as mp:
+        mp.setattr(gui, "save_queue_state", lambda *a, **k: None)
+        mp.setattr(gui, "save_completed_state", lambda *a, **k: None)
+        gui.TranslatorApp._drain_log_queue(app)
 
 
 def test_convert_completes_without_deleting_the_pdf_or_uploading(
@@ -421,7 +440,7 @@ def test_convert_completes_without_deleting_the_pdf_or_uploading(
     assert uploads == []  # no automatic upload
 
 
-def test_cancel_marks_nothing_as_a_finished_book(tmp_path, pdfs):
+def test_cancel_marks_nothing_as_a_finished_book(tmp_path, pdfs, monkeypatch):
     a, _ = pdfs
     app = _app(tmp_path, a, CONVERT, (False, None))
 
@@ -431,19 +450,23 @@ def test_cancel_marks_nothing_as_a_finished_book(tmp_path, pdfs):
 
     app._run_pdf_epub_book = cancelled
     gui.TranslatorApp._run_queue(app)
+    events = list(app.log_queue.queue)
+    _drain(app, monkeypatch)
     assert app.book_queue[0]["status"] == gui.STATUS_CANCELADO
-    assert "book_completed" not in [e[0] for e in app.log_queue.queue]
+    assert "book_completed" not in [e[0] for e in events]
 
 
-def test_a_success_without_any_epub_is_an_error_not_a_book(tmp_path, pdfs):
+def test_a_success_without_any_epub_is_an_error_not_a_book(tmp_path, pdfs, monkeypatch):
     a, _ = pdfs
     app = _app(tmp_path, a, CONVERT, (True, str(a.with_name("nao existe.epub"))))
     gui.TranslatorApp._run_queue(app)
+    events = list(app.log_queue.queue)
+    _drain(app, monkeypatch)
     assert app.book_queue[0]["status"] == gui.STATUS_ERRO
-    assert "book_completed" not in [e[0] for e in app.log_queue.queue]
+    assert "book_completed" not in [e[0] for e in events]
 
 
-def test_edited_source_pauses_the_item_with_its_own_label(tmp_path, pdfs):
+def test_edited_source_pauses_the_item_with_its_own_label(tmp_path, pdfs, monkeypatch):
     a, _ = pdfs
     app = _app(tmp_path, a, CONVERT, (False, None))
 
@@ -453,9 +476,11 @@ def test_edited_source_pauses_the_item_with_its_own_label(tmp_path, pdfs):
 
     app._run_pdf_epub_book = edited
     gui.TranslatorApp._run_queue(app)
+    events = list(app.log_queue.queue)
+    _drain(app, monkeypatch)
     item = app.book_queue[0]
     assert item["status"] == gui.STATUS_PAUSADO and "source.md editado" in item["note"]
-    assert "book_completed" not in [e[0] for e in app.log_queue.queue]
+    assert "book_completed" not in [e[0] for e in events]
     assert gui.parse_stop_status("BBM_STATUS: edited") is None  # not an engine word
 
 
@@ -541,12 +566,13 @@ def test_translate_needs_an_explicit_yes_and_a_no_runs_nothing(pdfs, monkeypatch
         "pdf_epub": job.PdfEpubSettings(mode=job.MODE_TRANSLATE).to_dict(),
     }
     app = _confirm_app(item)
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    assert gui.TranslatorApp._collect_pdf_epub_parsers(app) is None
     assert "pt-br" in asked[0] and "gpt-6-luna" in asked[0] and "OpenAI" in asked[0]
 
 
 def test_convert_needs_no_confirmation_but_checks_requirements(pdfs, monkeypatch):
     a, _ = pdfs
+    saved, started = _patch_start_queue_side_effects(monkeypatch)
     monkeypatch.setattr(
         gui.messagebox, "askyesno", lambda *x: pytest.fail("no dialog expected")
     )
@@ -559,11 +585,16 @@ def test_convert_needs_no_confirmation_but_checks_requirements(pdfs, monkeypatch
         "status": gui.STATUS_PENDENTE,
         "pdf_epub": CONVERT.to_dict(),
     }
-    app = _confirm_app(item)
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    app = _start_queue_app([item], api_key="")
+    gui.TranslatorApp.start_queue(app)
+    gui.TranslatorApp._drain_log_queue(app)
     assert "Pandoc" in shown[0] and "nada foi instalado" in shown[0]
+    assert saved == [] and started == [] and app.queue_running is False
+
     monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is True
+    gui.TranslatorApp.start_queue(app)
+    gui.TranslatorApp._drain_log_queue(app)
+    assert len(saved) == 1 and len(started) == 1 and app.queue_running is True
 
 
 def test_datalab_item_is_blocked_by_a_refusal_and_by_a_missing_key(pdfs, monkeypatch):
@@ -575,15 +606,14 @@ def test_datalab_item_is_blocked_by_a_refusal_and_by_a_missing_key(pdfs, monkeyp
     monkeypatch.setattr(
         gui.messagebox, "askyesno", lambda t, m: asked.append(m) or False
     )
-    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
     app = _confirm_app(item)
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    assert gui.TranslatorApp._collect_pdf_epub_parsers(app) is None
     assert "ENVIADO" in asked[0] and "cobra por pagina" in asked[0]
     # confirmed, but there is no key: still blocked, nothing sent
     errors = []
     monkeypatch.setattr(gui.messagebox, "askyesno", lambda t, m: True)
     monkeypatch.setattr(gui.messagebox, "showerror", lambda t, m: errors.append(m))
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(app) is False
+    assert gui.TranslatorApp._collect_pdf_epub_parsers(app) is None
     assert "DATALAB_API_KEY" in errors[0]
 
 
@@ -596,7 +626,7 @@ def test_a_sample_job_cannot_be_queued_as_a_book(pdfs, monkeypatch):
         "status": gui.STATUS_PENDENTE,
         "pdf_epub": job.PdfEpubSettings(mode=job.MODE_SAMPLE).to_dict(),
     }
-    assert gui.TranslatorApp._confirm_pdf_epub_jobs(_confirm_app(item)) is False
+    assert gui.TranslatorApp._collect_pdf_epub_parsers(_confirm_app(item)) is None
     assert "amostra" in errors[0]
 
 
@@ -1527,7 +1557,9 @@ def test_run_process_prefers_final_bilingual_epub_over_earlier_markdown(
     assert saved == str(epub_path)
 
 
-def test_run_queue_rejects_markdown_capture_when_epub_is_missing(tmp_path, pdfs):
+def test_run_queue_rejects_markdown_capture_when_epub_is_missing(
+    tmp_path, pdfs, monkeypatch
+):
     a, _ = pdfs
     bundle = a.parent / "Livro A_book"
     bundle.mkdir()
@@ -1540,14 +1572,16 @@ def test_run_queue_rejects_markdown_capture_when_epub_is_missing(tmp_path, pdfs)
     app._deliver_if_asked = lambda book: delivered.append(book)
 
     gui.TranslatorApp._run_queue(app)
+    events = list(app.log_queue.queue)
+    _drain(app, monkeypatch)
 
     assert app.book_queue[0]["status"] == gui.STATUS_ERRO
     assert delivered == []
-    assert "book_completed" not in [e[0] for e in app.log_queue.queue]
+    assert "book_completed" not in [e[0] for e in events]
 
 
 def test_run_queue_resolves_paged_bilingual_epub_when_saved_book_is_missing(
-    tmp_path, pdfs
+    tmp_path, pdfs, monkeypatch
 ):
     a, _ = pdfs
     full_epub = a.with_name("Livro A_bilingual.epub")
@@ -1561,10 +1595,13 @@ def test_run_queue_resolves_paged_bilingual_epub_when_saved_book_is_missing(
     app._deliver_if_asked = lambda book: delivered.append(book)
 
     gui.TranslatorApp._run_queue(app)
+    events = list(app.log_queue.queue)
+    _drain(app, monkeypatch)
 
-    assert app.book_queue[0]["status"] == gui.STATUS_CONCLUIDO
+    assert app.book_queue == []
+    assert app.completed_books[0]["path"] == str(paged_epub)
     assert delivered == [str(paged_epub)]
-    assert ("book_completed", str(a), str(paged_epub)) in list(app.log_queue.queue)
+    assert ("book_completed", str(a), str(paged_epub)) in events
 
 
 def test_find_translated_book_locates_paged_epubs_and_skips_temp(tmp_path):
@@ -1948,6 +1985,7 @@ def test_missing_epub_sets_persistent_note_and_retry_clears_it(
     a, _ = pdfs
     app = _app(tmp_path, a, CONVERT, (True, str(a.with_name("nao existe.epub"))))
     gui.TranslatorApp._run_queue(app)
+    _drain(app, monkeypatch)
 
     item = app.book_queue[0]
     assert item["status"] == gui.STATUS_ERRO
@@ -1966,6 +2004,118 @@ def test_missing_epub_sets_persistent_note_and_retry_clears_it(
     assert loaded[0]["status"] == gui.STATUS_PENDENTE
     assert "note" not in loaded[0]
     assert len(saved) == 1 and len(started) == 1
+
+
+def test_run_sample_keeps_sample_running_until_drain_and_blocks_overlap(
+    pdfs, monkeypatch
+):
+    import threading
+    import time
+
+    a, _ = pdfs
+    worker_threads = []
+    orig_thread = threading.Thread
+
+    def capture_thread(*args, **kwargs):
+        t = orig_thread(*args, **kwargs)
+        worker_threads.append(t)
+        return t
+
+    monkeypatch.setattr(gui.threading, "Thread", capture_thread)
+    monkeypatch.setattr(job, "pdf_page_count", lambda _p: 2)
+    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
+    infos = []
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *args: infos.append(args))
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *args: errors.append(args))
+
+    busy_calls = []
+    dialog = SimpleNamespace(
+        winfo_exists=lambda: True,
+        set_busy=lambda busy, text="": busy_calls.append((busy, text)),
+    )
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        _pdf_epub_dialog=dialog,
+        progress_lbl=_FakeWidget(),
+        log_queue=Queue(),
+        _append_log_text=lambda _text: None,
+        winfo_exists=lambda: False,
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    app._run_process = lambda *args, **kwargs: (False, None)
+
+    gui.TranslatorApp.run_sample(
+        app, str(a), job.PdfEpubSettings(mode=job.MODE_SAMPLE, pages="")
+    )
+    assert len(worker_threads) == 1
+    worker_threads[0].join(timeout=3)
+    assert not worker_threads[0].is_alive()
+
+    # Worker has exited, but sample_running remains True until main-thread drain
+    assert app.sample_running is True
+    # Overlapping sample attempt is blocked
+    gui.TranslatorApp.run_sample(
+        app, str(a), job.PdfEpubSettings(mode=job.MODE_SAMPLE, pages="")
+    )
+    assert len(worker_threads) == 1
+    assert len(infos) == 1
+
+    # Main-thread drain clears sample_running via _finish_sample_ui
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline and app.log_queue.empty():
+        time.sleep(0.01)
+    gui.TranslatorApp._drain_log_queue(app)
+    assert app.sample_running is False
+    assert busy_calls[-1] == (False, "")
+    assert len(errors) == 1
+
+
+def test_run_sample_queues_fallback_error_on_unexpected_worker_exit(pdfs, monkeypatch):
+    import threading
+
+    a, _ = pdfs
+    worker_threads = []
+    orig_thread = threading.Thread
+
+    def capture_thread(*args, **kwargs):
+        t = orig_thread(*args, **kwargs)
+        worker_threads.append(t)
+        return t
+
+    def abort_worker(_path):
+        raise SystemExit(1)
+
+    errors = []
+    monkeypatch.setattr(threading, "excepthook", lambda _args: None)
+    monkeypatch.setattr(gui.threading, "Thread", capture_thread)
+    monkeypatch.setattr(job, "pdf_page_count", abort_worker)
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *args: errors.append(args))
+
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        _pdf_epub_dialog=None,
+        progress_lbl=_FakeWidget(),
+        log_queue=Queue(),
+        _append_log_text=lambda _text: None,
+        winfo_exists=lambda: False,
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+
+    gui.TranslatorApp.run_sample(
+        app, str(a), job.PdfEpubSettings(mode=job.MODE_SAMPLE, pages="")
+    )
+    worker_threads[0].join(timeout=3)
+
+    assert app.sample_running is True
+    gui.TranslatorApp._drain_log_queue(app)
+    assert app.sample_running is False
+    assert len(errors) == 1
+    assert "inesperadamente" in errors[0][1].lower()
 
 
 @pytest.mark.parametrize("status", [gui.STATUS_ERRO, gui.STATUS_CANCELADO])

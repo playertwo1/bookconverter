@@ -214,7 +214,7 @@ def pdf_to_epub(
     except PipelineError as err:
         if err.detail != PANDOC_REQUIRED:
             raise  # too old: the message already names the fix
-        raise PipelineError(PANDOC_ON_PATH)
+        raise PipelineError(PANDOC_ON_PATH) from err
     options = check_options(translation_argv(argv))
     parse_pages(pages)  # a selection that does not parse is refused here too
     parse_ocr_lang(ocr_lang)  # and an empty language list
@@ -305,6 +305,8 @@ def pdf_to_epub(
     except OSError as err:
         if partial is not None:
             partial.unlink(missing_ok=True)
-        raise PipelineError(f"could not save {destination}: {err}", stage="export")
+        raise PipelineError(
+            f"could not save {destination}: {err}", stage="export"
+        ) from err
     print(TO_EPUB_COPY.format(path=destination))
     return destination

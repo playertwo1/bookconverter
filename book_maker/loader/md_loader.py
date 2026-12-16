@@ -422,7 +422,7 @@ class MarkdownBookLoader(BaseBookLoader):
             # block; also serializes pbar updates.
             with report_lock:
                 for source, target in zip(
-                    batch.block_texts, () if self.quiet else translated
+                    batch.block_texts, () if self.quiet else translated, strict=False
                 ):
                     # escape(): Markdown text is full of [bracketed] spans
                     # that rich would otherwise eat or crash on as markup.
@@ -664,7 +664,9 @@ class MarkdownBookLoader(BaseBookLoader):
                     if len(translated_texts) == len(batch.block_texts)
                     else [batch_text]
                 )
-                for source_text, translated_text in zip(source_items, translated_texts):
+                for source_text, translated_text in zip(
+                    source_items, translated_texts, strict=False
+                ):
                     self._emit_pair(result, source_text, translated_text)
             elif not self.single_translate:
                 self._emit_untranslated(result, batch_text)
@@ -723,6 +725,7 @@ class MarkdownBookLoader(BaseBookLoader):
                 for translated_text, replacements in zip(
                     translated_items,
                     replacement_items,
+                    strict=True,
                 )
             ]
         except KeyboardInterrupt:

@@ -25,6 +25,8 @@ def gui_app(monkeypatch, tmp_path):
     monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
     monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
     monkeypatch.setattr(gui, "PREFS_FILE", str(tmp_path / ".gui_prefs.json"))
+    monkeypatch.setattr(gui, "KEYS_FILE", str(tmp_path / ".gui_keys.json"))
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / ".gui_config.txt"))
     try:
         app = gui.TranslatorApp()
     except tk.TclError as exc:
@@ -54,18 +56,51 @@ def _assert_two_row_toolbar_fits(app, toolbar, window_width=700):
     assert rows == {0, 1}
 
 
+def _assert_action_bar_two_rows_fit(app, window_width=700):
+    btn_frame = app.btn_frame
+    assert int(app.action_buttons_row.grid_info()["row"]) == 0
+    assert int(app.status_frame.grid_info()["row"]) == 1
+
+    bf_left = btn_frame.winfo_rootx()
+    bf_right = bf_left + btn_frame.winfo_width()
+    win_right = app.winfo_rootx() + window_width
+
+    for widget in (
+        app.btn_run,
+        app.btn_pause,
+        app.btn_stop,
+        app.progress_lbl,
+        app.progress_bar,
+    ):
+        assert widget.winfo_width() > 0
+        assert widget.winfo_rootx() >= bf_left - 2
+        assert widget.winfo_rootx() + widget.winfo_width() <= bf_right + 2
+        assert widget.winfo_rootx() + widget.winfo_width() <= win_right + 2
+
+    # Status row sits below the action buttons row and spans btn_frame width
+    assert app.status_frame.winfo_rooty() >= (
+        app.action_buttons_row.winfo_rooty() + app.action_buttons_row.winfo_height() - 1
+    )
+    assert app.status_frame.winfo_width() >= btn_frame.winfo_width() - 4
+
+
 def test_toolbars_use_two_row_grid_and_fit_at_700x580_and_150_dpi(gui_app):
     base_scaling = float(gui_app.tk.call("tk", "scaling"))
+    gui_app.progress_lbl.configure(
+        text="Processando: livro-exemplo-muito-longo.epub — 64% (3 na fila)"
+    )
     for scale_factor in (1.0, 1.5):
         gui_app.tk.call("tk", "scaling", base_scaling * scale_factor)
         gui_app.geometry("700x580")
         gui_app.notebook.select(gui_app.tab_queue)
         gui_app.update()
         _assert_two_row_toolbar_fits(gui_app, gui_app.queue_btns, window_width=700)
+        _assert_action_bar_two_rows_fit(gui_app, window_width=700)
 
         gui_app.notebook.select(gui_app.tab_completed)
         gui_app.update()
         _assert_two_row_toolbar_fits(gui_app, gui_app.comp_btns, window_width=700)
+        _assert_action_bar_two_rows_fit(gui_app, window_width=700)
 
 
 def test_option_grid_and_hint_labels_wrap_dynamically(gui_app):
@@ -74,10 +109,15 @@ def test_option_grid_and_hint_labels_wrap_dynamically(gui_app):
 
     hints = (
         gui_app.effort_hint_lbl,
+        gui_app.key_status_lbl,
         gui_app.lang_hint_lbl,
         gui_app.deliver_hint_lbl,
     )
     opts_right = gui_app.opts_frame.winfo_rootx() + gui_app.opts_frame.winfo_width()
+    assert (
+        gui_app.btn_toggle_key.winfo_rootx() + gui_app.btn_toggle_key.winfo_width()
+        <= opts_right + 2
+    )
     initial_wraps = []
     for lbl in hints:
         wrap = int(lbl.cget("wraplength"))
@@ -236,9 +276,11 @@ def test_controls_lock_during_active_run_and_restore_engine_states(gui_app):
         gui_app.model_combo,
         gui_app.effort_combo,
         gui_app.key_entry,
+        gui_app.btn_toggle_key,
         gui_app.lang_entry,
         gui_app.deliver_entry,
         gui_app.btn_deliver_dir,
+        gui_app.gdrive_folder_entry,
     ):
         assert str(widget.cget("state")) == tk.DISABLED
     for chk in gui_app._option_checkbuttons:
@@ -252,22 +294,26 @@ def test_controls_lock_during_active_run_and_restore_engine_states(gui_app):
         gui_app.lang_entry,
         gui_app.deliver_entry,
         gui_app.btn_deliver_dir,
+        gui_app.gdrive_folder_entry,
     ):
         assert str(widget.cget("state")) == tk.NORMAL
     for chk in gui_app._option_checkbuttons:
         assert str(chk.cget("state")) == tk.NORMAL
-    # Google Tradutor keeps key/model/effort disabled after unlock via on_engine_change()
+    # Google Tradutor keeps key/toggle/model/effort disabled after unlock via on_engine_change()
     assert str(gui_app.key_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_toggle_key.cget("state")) == tk.DISABLED
     assert str(gui_app.model_combo.cget("state")) == tk.DISABLED
     assert str(gui_app.effort_combo.cget("state")) == tk.DISABLED
 
-    # OpenAI restores key/model/effort to enabled states after unlock
+    # OpenAI restores key/toggle/model/effort to enabled states after unlock
     gui_app.engine_var.set("OpenAI (API Key)")
     gui_app.on_engine_change()
     gui_app._set_controls_locked(True)
     assert str(gui_app.key_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_toggle_key.cget("state")) == tk.DISABLED
     gui_app._set_controls_locked(False)
     assert str(gui_app.key_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_toggle_key.cget("state")) == tk.NORMAL
     assert str(gui_app.model_combo.cget("state")) == "normal"
     assert str(gui_app.effort_combo.cget("state")) == "readonly"
 
@@ -350,6 +396,7 @@ def test_fresh_launch_defaults_and_prefs_persistence_across_restart(
     monkeypatch, tmp_path
 ):
     prefs_file = tmp_path / ".gui_prefs.json"
+    keys_file = tmp_path / ".gui_keys.json"
     monkeypatch.setattr(gui, "load_saved_queue", lambda *a, **kw: [])
     monkeypatch.setattr(gui, "load_saved_completed", lambda *a, **kw: [])
     monkeypatch.setattr(gui, "load_saved_key", lambda *a, **kw: "")
@@ -357,6 +404,8 @@ def test_fresh_launch_defaults_and_prefs_persistence_across_restart(
     monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
     monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
     monkeypatch.setattr(gui, "PREFS_FILE", str(prefs_file))
+    monkeypatch.setattr(gui, "KEYS_FILE", str(keys_file))
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / ".gui_config.txt"))
     monkeypatch.setattr(gui.messagebox, "showwarning", lambda *a, **kw: None)
 
     try:
@@ -384,7 +433,20 @@ def test_fresh_launch_defaults_and_prefs_persistence_across_restart(
         )
         assert entry_right <= opts_right + 2
 
-        # Modify preferences and verify persistence
+        # Modify core settings, provider keys, and checkboxes
+        app1.engine_var.set("Google Gemini API")
+        app1.on_engine_change()
+        app1.key_var.set("AIza-gemini-key")
+
+        app1.engine_var.set("OpenAI (API Key)")
+        app1.on_engine_change()
+        assert app1.key_var.get() == ""
+        app1.key_var.set("sk-openai-key")
+        app1.model_var.set("gpt-4o")
+        app1.effort_var.set("high")
+        app1.lang_var.set("en")
+        app1.deliver_dir.set(str(tmp_path / "entregas"))
+
         app1.single_var.set(False)
         app1._save_prefs()
         app1.cleanup_var.set(True)
@@ -394,25 +456,131 @@ def test_fresh_launch_defaults_and_prefs_persistence_across_restart(
         app1.gdrive_folder_id_var.set("folder_reloaded_99")
         app1.update()
         assert prefs_file.exists()
+        assert keys_file.exists()
     finally:
         if app1.winfo_exists():
             app1.destroy()
 
-    # Restart and verify all preferences reload
+    # Restart and verify all core settings, checkboxes, and isolated provider keys reload
     app2 = gui.TranslatorApp()
     try:
         app2.update()
+        assert app2.engine_var.get() == "OpenAI (API Key)"
+        assert app2.model_var.get() == "gpt-4o"
+        assert app2.effort_var.get() == "high"
+        assert app2.lang_var.get() == "en"
+        assert app2.deliver_dir.get() == str(tmp_path / "entregas")
+        assert app2.key_var.get() == "sk-openai-key"
         assert app2.single_var.get() is False
         assert app2.resume_var.get() is True
         assert app2.continue_on_error_var.get() is True
         assert app2.cleanup_var.get() is True
         assert app2.gdrive_var.get() is True
         assert app2.gdrive_folder_id_var.get() == "folder_reloaded_99"
+
+        # Switching to Gemini loads Gemini key without leaking OpenAI key
+        app2.engine_var.set("Google Gemini API")
+        app2.on_engine_change()
+        assert app2.key_var.get() == "AIza-gemini-key"
+
+        # Switching to Claude shows empty key (no cross-provider leak)
+        app2.engine_var.set("Claude (Anthropic API Key)")
+        app2.on_engine_change()
+        assert app2.key_var.get() == ""
     finally:
         if app2.winfo_exists():
             app2.destroy()
 
 
+def test_key_reveal_toggle_and_env_status_caption(gui_app, monkeypatch):
+    for names in gui.FORMAT_ENV_KEYS.values():
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-only-secret")
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.update()
+
+    assert gui_app.key_var.get() == ""
+    assert "OPENAI_API_KEY" in gui_app.key_status_lbl.cget("text")
+    assert "sk-env-only-secret" not in gui_app.key_status_lbl.cget("text")
+    assert gui_app.key_entry.cget("show") == "*"
+    assert gui_app.btn_toggle_key.cget("text") == "Mostrar"
+
+    gui_app._toggle_key_visibility()
+    assert gui_app.key_entry.cget("show") == ""
+    assert gui_app.btn_toggle_key.cget("text") == "Ocultar"
+
+    gui_app._toggle_key_visibility()
+    assert gui_app.key_entry.cget("show") == "*"
+    assert gui_app.btn_toggle_key.cget("text") == "Mostrar"
+
+
 def test_cleanup_and_gdrive_default_to_opt_in_false(gui_app):
     assert gui_app.cleanup_var.get() is False
     assert gui_app.gdrive_var.get() is False
+
+
+def test_disabled_action_buttons_muted_and_checkboxes_have_focus_rings(gui_app):
+    # Idle state: pause and stop buttons are disabled with muted neutral colors and non-hand cursor
+    for btn in (gui_app.btn_pause, gui_app.btn_stop):
+        assert str(btn.cget("state")) == tk.DISABLED
+        assert str(btn.cget("bg")).lower() == gui.ACTION_BTN_DISABLED_BG
+        assert str(btn.cget("fg")).lower() == gui.ACTION_BTN_DISABLED_FG
+        assert str(btn.cget("cursor")) != "hand2"
+
+    # Active state restores active colors and hand2 cursor
+    gui_app._set_action_button_state(
+        gui_app.btn_pause,
+        True,
+        active_bg=gui.ACTION_BTN_PAUSE_BG,
+        active_fg=gui.ACTION_BTN_PAUSE_FG,
+    )
+    gui_app._set_action_button_state(
+        gui_app.btn_stop,
+        True,
+        active_bg=gui.ACTION_BTN_STOP_BG,
+        active_fg=gui.ACTION_BTN_STOP_FG,
+    )
+    assert str(gui_app.btn_pause.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_pause.cget("bg")).lower() == gui.ACTION_BTN_PAUSE_BG
+    assert str(gui_app.btn_pause.cget("cursor")) == "hand2"
+    assert str(gui_app.btn_stop.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_stop.cget("bg")).lower() == gui.ACTION_BTN_STOP_BG
+    assert str(gui_app.btn_stop.cget("cursor")) == "hand2"
+
+    # Queue finished restores muted disabled styling and non-hand cursor
+    gui_app._on_queue_finished(
+        False, summary={"completed": 1, "failed": 0, "canceled": 0}
+    )
+    for btn in (gui_app.btn_pause, gui_app.btn_stop):
+        assert str(btn.cget("state")) == tk.DISABLED
+        assert str(btn.cget("bg")).lower() == gui.ACTION_BTN_DISABLED_BG
+        assert str(btn.cget("cursor")) != "hand2"
+
+    # All five option checkboxes have a visible >= 1px keyboard focus ring
+    assert len(gui_app._option_checkbuttons) == 5
+    for chk in gui_app._option_checkbuttons:
+        assert int(chk.cget("highlightthickness")) >= 1
+        assert str(chk.cget("highlightcolor")) != ""
+
+
+def test_remove_selected_last_paused_item_syncs_pause_flag_and_run_button(gui_app):
+    gui_app.book_queue = [
+        {"path": "pausado.epub", "status": gui.STATUS_PAUSADO, "percent": 40},
+        {"path": "falhou.epub", "status": gui.STATUS_ERRO, "percent": None},
+    ]
+    gui_app.paused = True
+    gui_app._refresh_queue_view()
+    gui_app._update_run_button_label()
+    assert gui_app.btn_run.cget("text") == "\u23f5 CONTINUAR FILA"
+
+    gui_app.queue_listbox.selection_clear(0, tk.END)
+    gui_app.queue_listbox.selection_set(0)
+    gui_app.remove_selected()
+    gui_app.update()
+
+    assert gui_app.paused is False
+    assert gui_app.btn_run.cget("text") == "\u25b6 INICIAR FILA DE TRADU\u00c7\u00c3O"
+    assert [item["path"] for item in gui_app.book_queue] == ["falhou.epub"]

@@ -41,7 +41,8 @@ def make_pdf(path, kinds=(DIGITAL,)):
 
 def text_layer(pdf_path, pages=None):
     """`(pages without text, pages examined)` read back from a synthetic PDF."""
-    data = open(pdf_path, "rb").read().decode("latin-1")
+    with open(pdf_path, "rb") as f:
+        data = f.read().decode("latin-1")
     streams = re.findall(r"stream\n(.*?)\nendstream", data, re.S)
     wanted = None
     if pages:

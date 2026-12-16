@@ -118,7 +118,7 @@ def _pandoc(explicit):
     except PipelineError as err:
         if err.detail != PANDOC_REQUIRED:
             raise
-        raise PipelineError(PANDOC_ON_PATH)
+        raise PipelineError(PANDOC_ON_PATH) from err
 
 
 def _pages_without_text(pdf, pages, reader):
@@ -305,7 +305,9 @@ def publish_copy(built, destination):
     except OSError as err:
         if partial is not None:
             partial.unlink(missing_ok=True)
-        raise PipelineError(f"could not save {destination}: {err}", stage="convert")
+        raise PipelineError(
+            f"could not save {destination}: {err}", stage="convert"
+        ) from err
     return destination
 
 

@@ -163,12 +163,12 @@ def parse_bbm_options(bbm_options):
         with contextlib.redirect_stderr(buffer):
             legacy = translate_legacy_argv(list(bbm_options))
             return parse_args(legacy.argv)
-    except SystemExit:
+    except SystemExit as err:
         detail = buffer.getvalue().strip().splitlines()
         raise PipelineError(
             detail[-1] if detail else "the translation options did not parse",
             stage=STAGE,
-        )
+        ) from err
 
 
 def check_options(bbm_options):
@@ -323,7 +323,7 @@ def provider_endpoint_digest(options):
         with contextlib.redirect_stdout(io.StringIO()):
             models, api_format, provider_keys = resolve_endpoint(copy)
     except SystemExit as err:
-        raise PipelineError(str(err), stage=STAGE)
+        raise PipelineError(str(err), stage=STAGE) from err
     endpoint = {"api_format": api_format, "models": list(models)}
     if api_format in _addressed_formats():
         endpoint["api_base"] = copy.api_base or ""
@@ -479,7 +479,7 @@ def language_tag(options):
     try:
         return parse_language_spec(options.language).tag
     except ValueError as err:
-        raise PipelineError(f"--language is not usable: {err}", stage=STAGE)
+        raise PipelineError(f"--language is not usable: {err}", stage=STAGE) from err
 
 
 def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
@@ -589,7 +589,7 @@ def translate_bundle(bundle, bbm_options, *, pandoc, main=None):
                 f"the translation run stopped before finishing (exit {err.code}); "
                 f"rerun translate to resume",
                 stage=STAGE,
-            )
+            ) from err
     except PipelineError:
         bundle.set_stage(STAGE, "failed")
         raise

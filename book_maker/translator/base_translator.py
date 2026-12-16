@@ -1248,7 +1248,7 @@ class Base(ABC):
             )
         empty = [
             i
-            for i, (src, out) in enumerate(zip(texts, replies))
+            for i, (src, out) in enumerate(zip(texts, replies, strict=True))
             if not str(out).strip() and str(src).strip()
         ]
         if empty:
@@ -1282,6 +1282,7 @@ class Base(ABC):
 
     async def close_async(self) -> None:
         """Release provider-specific asynchronous resources."""
+        return None
 
     def _build_batch_prompt(
         self, text_list, prompt_template, system_content, default_prompt
@@ -1494,7 +1495,9 @@ class Base(ABC):
             raise Exception("Translation API returned empty response")
 
         if per_line:
-            for original, translated in zip(text_list, translated_paragraphs):
+            for original, translated in zip(
+                text_list, translated_paragraphs, strict=True
+            ):
                 self.save_context(str(original).strip(), translated)
 
         return translated_paragraphs

@@ -81,7 +81,7 @@ def test_a_field_the_parser_does_not_know_is_kept():
     # a manifest from a later parser, read by this one: the unknown field is
     # not silently dropped as if it were a default
     options = parse_bbm_options(COMMAND)
-    setattr(options, "future_flag", "on")
+    options.future_flag = "on"
     assert ("future_flag", "on") in option_identity(options)
 
 

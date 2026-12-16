@@ -276,11 +276,11 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         """
         target = self._language_tag or self.target_language
         lines = []
-        for batch, translated in zip(batches, translated_batches):
+        for batch, translated in zip(batches, translated_batches, strict=False):
             if not translated or len(translated) != len(batch.block_texts):
                 continue
             for source, reply, line in zip(
-                batch.block_texts, translated, batch.block_lines
+                batch.block_texts, translated, batch.block_lines, strict=False
             ):
                 if line is not None and suspected_echo(source, reply, target):
                     lines.append(line)
@@ -399,7 +399,7 @@ class ReadingEditionMarkdownLoader(MarkdownBookLoader):
         blocks = parse_markdown(self._pandoc, "\n\n".join(lines)).get("blocks", [])
         if len(blocks) != len(lines):
             return result
-        for index, line, block in zip(indexes, lines, blocks):
+        for index, line, block in zip(indexes, lines, blocks, strict=True):
             hashes, text, attribute, identifier = stamped[line]
             if block.get("t") == "Header" and block["c"][1][0] == identifier:
                 continue

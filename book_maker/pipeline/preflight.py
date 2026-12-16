@@ -174,7 +174,7 @@ def run_tool(argv, stdin_text=None):
             check=False,
         )
     except OSError as err:
-        raise PipelineError(f"could not run {argv[0]}: {err}")
+        raise PipelineError(f"could not run {argv[0]}: {err}") from err
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
         raise PipelineError(
@@ -189,7 +189,7 @@ def parse_markdown(pandoc, text):
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError as err:
-        raise PipelineError(f"pandoc returned unreadable JSON: {err}")
+        raise PipelineError(f"pandoc returned unreadable JSON: {err}") from err
 
 
 def inspect(text, *, root, pandoc, for_translation=False):
@@ -243,9 +243,9 @@ class _Walker:
                 f"control character U+{ord(match.group()):04X}", f"line {line}"
             )
         text = blank_out_code(text)
-        for match, line in _with_lines(text, REFERENCE_IMAGE):
+        for _match, line in _with_lines(text, REFERENCE_IMAGE):
             self.problem("reference-style image", f"line {line}")
-        for match, line in _with_lines(text, HTML_IMAGE):
+        for _match, line in _with_lines(text, HTML_IMAGE):
             self.problem("HTML image", f"line {line}")
 
     # -- blocks -------------------------------------------------------

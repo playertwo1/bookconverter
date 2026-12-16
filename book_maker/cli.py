@@ -302,7 +302,7 @@ def apply_provider(options):
     try:
         route = resolve_provider(options.provider)
     except ValueError as err:
-        raise SystemExit(str(err))
+        raise SystemExit(str(err)) from err
     # The entry's image and classify endpoints (`img_*`, `classify_*`) are
     # read by `book_maker.endpoints`, after the run's own is settled.
     options.provider_route = route
@@ -664,8 +664,10 @@ def compact_budget(value):
     """argparse type for --context-compact-at: a budget a window can work to."""
     try:
         budget = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"expected a whole number, got {value!r}")
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(
+            f"expected a whole number, got {value!r}"
+        ) from err
     if budget < MIN_COMPACT_BUDGET:
         raise argparse.ArgumentTypeError(
             f"a compact budget of {budget} is too small for a session; use at "
@@ -724,8 +726,10 @@ def batch_unit_cap(value):
     """argparse type for --max-batch-units: units one plan request may carry."""
     try:
         units = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"expected a whole number, got {value!r}")
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(
+            f"expected a whole number, got {value!r}"
+        ) from err
     if units < 1:
         raise argparse.ArgumentTypeError(
             f"a batch of {units} units is not a request; use at least 1 "
@@ -757,8 +761,10 @@ def accumulated_tokens(value):
     """
     try:
         budget = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"expected a whole number, got {value!r}")
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(
+            f"expected a whole number, got {value!r}"
+        ) from err
     if budget < 1:
         raise argparse.ArgumentTypeError(
             f"a token budget of {budget} is not a request; use at least 1 "
@@ -771,8 +777,10 @@ def poetry_group(value):
     """argparse type for --poetry-group-size: lines one request may carry."""
     try:
         lines = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"expected a whole number, got {value!r}")
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(
+            f"expected a whole number, got {value!r}"
+        ) from err
     if lines < 1:
         raise argparse.ArgumentTypeError(
             f"a poetry group of {lines} is not a request; use at least 1 "
@@ -804,7 +812,7 @@ def classify_min_confidence(value):
     try:
         return parse_min_confidence(value)
     except ValueError as err:
-        raise argparse.ArgumentTypeError(f"--classify-min-confidence {err}")
+        raise argparse.ArgumentTypeError(f"--classify-min-confidence {err}") from err
 
 
 def coverage_fraction(value):
@@ -816,8 +824,8 @@ def coverage_fraction(value):
     """
     try:
         fraction = float(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"expected a number, got {value!r}")
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(f"expected a number, got {value!r}") from err
     if not 0 <= fraction <= 1:
         raise argparse.ArgumentTypeError(
             f"--plan-min-coverage is a fraction of the book between 0 and 1, "
@@ -3053,7 +3061,7 @@ def attach_message_batches(loader):
         )
     except BatchFailed as err:
         print(f"[bold red]Error: {escape(str(err))}[/bold red]")
-        raise SystemExit(1)
+        raise SystemExit(1) from err
     translator.attach_batch_queue(queue)
     print(f"--batch-api: Message Batches for {translator.model}, state in {path}")
 
@@ -3103,7 +3111,7 @@ def run_to_epub(options, argv):
             else err.detail
         )
         print(f"[bold red]Error: {escape(detail)}[/bold red]")
-        raise SystemExit(1)
+        raise SystemExit(1) from err
     except KeyboardInterrupt:
         # The stages save what they finished; the next run resumes from the
         # bundle rather than extracting or translating it again.
@@ -3111,7 +3119,7 @@ def run_to_epub(options, argv):
             "[bold yellow]Interrupted. Rerun the same command to "
             "resume.[/bold yellow]"
         )
-        raise SystemExit(130)
+        raise SystemExit(130) from None
 
 
 def main(argv=None, *, markdown_loader_class=None):
@@ -3460,7 +3468,7 @@ def main(argv=None, *, markdown_loader_class=None):
         try:
             glossary = Glossary.from_file(options.glossary_path)
         except (OSError, ValueError) as err:
-            raise SystemExit(f"Could not read {options.glossary_flag}: {err}")
+            raise SystemExit(f"Could not read {options.glossary_flag}: {err}") from err
         print(f"[green]Glossary: {len(glossary)} pinned terms loaded[/green]")
 
     # Compaction flags act on a session history, or on the codex thread,
@@ -3867,12 +3875,12 @@ def main(argv=None, *, markdown_loader_class=None):
         # most likely to see — print them like every other plan failure,
         # not as a traceback.
         print(f"[bold red]{escape(redact(err))}[/bold red]")
-        raise SystemExit(1)
+        raise SystemExit(1) from err
     except BatchFailed as err:
         # The Message Batch could not be submitted or read; the state file
         # keeps whatever was sent, and the message says what to do.
         print(f"[bold red]Error: {escape(redact(err))}[/bold red]")
-        raise SystemExit(1)
+        raise SystemExit(1) from err
 
 
 if __name__ == "__main__":
