@@ -128,7 +128,9 @@ STATUS_CANCELADO = "cancelado"
 
 
 ACTION_BTN_DISABLED_BG = "#e2e2e2"
-ACTION_BTN_DISABLED_FG = "#707a6c"
+ACTION_BTN_DISABLED_FG = "#4a4a4a"
+ACTION_BTN_RUN_BG = "#2e7d32"
+ACTION_BTN_RUN_FG = "white"
 ACTION_BTN_PAUSE_BG = "#f9a825"
 ACTION_BTN_PAUSE_FG = "black"
 ACTION_BTN_STOP_BG = "#c62828"
@@ -1933,6 +1935,7 @@ class TranslatorApp(tk.Tk):
         self.queue_checking = False
         self.sample_running = False
         self.gdrive_uploading = False
+        self._controls_locked = False
         self._pdf_epub_dialog = None
         self._active_run_config = None
         self.paused = False
@@ -1994,6 +1997,42 @@ class TranslatorApp(tk.Tk):
             delta = -1 if event.delta > 0 else 1
         self.upper_canvas.yview_scroll(delta, "units")
 
+    def _on_upper_focus_in(self, event=None):
+        widget = getattr(event, "widget", None)
+        if not isinstance(widget, tk.Misc):
+            return
+        upper_canvas = getattr(self, "upper_canvas", None)
+        upper_frame = getattr(self, "upper_frame", None)
+        if upper_canvas is None or upper_frame is None or widget == upper_frame:
+            return
+        if not self._is_descendant(widget, upper_frame):
+            return
+        try:
+            bbox = upper_canvas.bbox("all")
+            if not bbox:
+                return
+            total_h = bbox[3] - bbox[1]
+            canvas_h = upper_canvas.winfo_height()
+            if total_h <= canvas_h or canvas_h <= 1 or total_h <= 1:
+                return
+            widget_top = widget.winfo_rooty() - upper_frame.winfo_rooty()
+            widget_h = widget.winfo_height() or widget.winfo_reqheight()
+            widget_bottom = widget_top + widget_h
+            y0, y1 = upper_canvas.yview()
+            view_top = y0 * total_h
+            view_bottom = y1 * total_h
+            pad = 12
+            if widget_top - pad < view_top:
+                target_top = max(0.0, widget_top - pad)
+                upper_canvas.yview_moveto(target_top / total_h)
+            elif widget_bottom + pad > view_bottom:
+                target_top = max(
+                    0.0, min(total_h - canvas_h, widget_bottom + pad - canvas_h)
+                )
+                upper_canvas.yview_moveto(target_top / total_h)
+        except tk.TclError:
+            pass
+
     def _clamp_sash(self, event=None):
         if not hasattr(self, "paned") or len(self.paned.panes()) < 2:
             return
@@ -2022,16 +2061,47 @@ class TranslatorApp(tk.Tk):
         except tk.TclError:
             pass
 
+    def _is_log_at_bottom(self):
+        log_text = getattr(self, "log_text", None)
+        if log_text is None or not hasattr(log_text, "yview"):
+            return True
+        try:
+            _, y1 = log_text.yview()
+            return y1 >= 0.99
+        except (tk.TclError, ValueError, TypeError):
+            return True
+
+    def _on_log_autoscroll_toggle(self):
+        autoscroll_var = getattr(self, "log_autoscroll_var", None)
+        if autoscroll_var is not None and autoscroll_var.get():
+            log_text = getattr(self, "log_text", None)
+            if log_text is not None:
+                log_text.see(tk.END)
+
+    def scroll_log_to_bottom(self):
+        autoscroll_var = getattr(self, "log_autoscroll_var", None)
+        if autoscroll_var is not None:
+            autoscroll_var.set(True)
+        log_text = getattr(self, "log_text", None)
+        if log_text is not None:
+            log_text.see(tk.END)
+
     def _append_log_text(self, text):
         if not text:
             return
+        autoscroll_var = getattr(self, "log_autoscroll_var", None)
+        autoscroll_enabled = (
+            bool(autoscroll_var.get()) if autoscroll_var is not None else True
+        )
+        should_scroll = autoscroll_enabled and self._is_log_at_bottom()
         self.log_text.configure(state=tk.NORMAL)
         try:
             self.log_text.insert(tk.END, text)
             total_lines = int(self.log_text.index("end-1c").split(".")[0])
             if total_lines > 1500:
                 self.log_text.delete("1.0", f"{total_lines - 1200}.0")
-            self.log_text.see(tk.END)
+            if should_scroll:
+                self.log_text.see(tk.END)
         finally:
             self.log_text.configure(state=tk.DISABLED)
 
@@ -2091,6 +2161,7 @@ class TranslatorApp(tk.Tk):
 
         self.upper_frame.bind("<Configure>", _on_upper_frame_configure, add="+")
         self.upper_canvas.bind("<Configure>", _on_upper_canvas_configure, add="+")
+        self.bind("<FocusIn>", self._on_upper_focus_in, add="+")
         self.bind("<MouseWheel>", self._on_upper_mousewheel, add="+")
         self.bind("<Button-4>", self._on_upper_mousewheel, add="+")
         self.bind("<Button-5>", self._on_upper_mousewheel, add="+")
@@ -2118,6 +2189,11 @@ class TranslatorApp(tk.Tk):
         queue_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.queue_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
+        self.queue_listbox.bind(
+            "<<ListboxSelect>>", lambda _e: self._sync_queue_toolbar_state()
+        )
+        self.queue_listbox.bind("<Double-Button-1>", self._on_queue_item_activate)
+        self.queue_listbox.bind("<Return>", self._on_queue_item_activate)
         self.queue_listbox.bind(
             "<Delete>", lambda _e: (self.remove_selected(), "break")[1]
         )
@@ -2188,6 +2264,9 @@ class TranslatorApp(tk.Tk):
         self.completed_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         self.completed_listbox.bind(
+            "<<ListboxSelect>>", lambda _e: self._sync_completed_toolbar_state()
+        )
+        self.completed_listbox.bind(
             "<Double-Button-1>", lambda _e: (self.open_completed_file(), "break")[1]
         )
         self.completed_listbox.bind(
@@ -2203,12 +2282,18 @@ class TranslatorApp(tk.Tk):
         for col in range(3):
             comp_btns.columnconfigure(col, weight=1, uniform="comp_btns")
 
-        ttk.Button(
+        self.btn_open_completed_folder = ttk.Button(
             comp_btns, text="\U0001f4c1 Abrir Pasta", command=self.open_completed_folder
-        ).grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
-        ttk.Button(
+        )
+        self.btn_open_completed_folder.grid(
+            row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4)
+        )
+        self.btn_open_completed_file = ttk.Button(
             comp_btns, text="\U0001f4d6 Abrir Arquivo", command=self.open_completed_file
-        ).grid(row=0, column=1, sticky="ew", padx=2, pady=(0, 4))
+        )
+        self.btn_open_completed_file.grid(
+            row=0, column=1, sticky="ew", padx=2, pady=(0, 4)
+        )
         self.btn_gdrive_upload = ttk.Button(
             comp_btns,
             text="\u2601\ufe0f Enviar para Google Drive",
@@ -2217,19 +2302,30 @@ class TranslatorApp(tk.Tk):
         self.btn_gdrive_upload.grid(
             row=0, column=2, sticky="ew", padx=(4, 0), pady=(0, 4)
         )
-        ttk.Button(
+        self.btn_deliver_completed = ttk.Button(
             comp_btns,
             text="Entregar em pasta...",
             command=self.deliver_selected_completed,
-        ).grid(row=1, column=0, sticky="ew", padx=(0, 4))
-        ttk.Button(
+        )
+        self.btn_deliver_completed.grid(row=1, column=0, sticky="ew", padx=(0, 4))
+        self.btn_remove_completed = ttk.Button(
             comp_btns,
             text="Remover do Hist\u00f3rico",
             command=self.remove_completed_selected,
-        ).grid(row=1, column=1, sticky="ew", padx=2)
-        ttk.Button(
+        )
+        self.btn_remove_completed.grid(row=1, column=1, sticky="ew", padx=2)
+        self.btn_clear_completed = ttk.Button(
             comp_btns, text="Limpar Hist\u00f3rico", command=self.clear_completed
-        ).grid(row=1, column=2, sticky="ew", padx=(4, 0))
+        )
+        self.btn_clear_completed.grid(row=1, column=2, sticky="ew", padx=(4, 0))
+        self._completed_action_buttons = [
+            self.btn_open_completed_folder,
+            self.btn_open_completed_file,
+            self.btn_gdrive_upload,
+            self.btn_deliver_completed,
+            self.btn_remove_completed,
+            self.btn_clear_completed,
+        ]
 
         self.completed_summary_lbl = ttk.Label(
             self.tab_completed,
@@ -2261,7 +2357,7 @@ class TranslatorApp(tk.Tk):
             default_provider=engine_to_api_format(saved_engine) or "gemini"
         )
 
-        # Coluna esquerda: Ferramenta de IA, Modelo de IA, Esforco (Reasoning)
+        # Linha 0: Ferramenta de IA (esquerda) e Chave de API (direita)
         row1 = ttk.Frame(opts_frame)
         row1.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
         ttk.Label(row1, text="Ferramenta de IA:").pack(anchor=tk.W)
@@ -2283,47 +2379,6 @@ class TranslatorApp(tk.Tk):
         self.engine_combo.pack(fill=tk.X, pady=(2, 0))
         self.engine_combo.bind("<<ComboboxSelected>>", self.on_engine_change)
 
-        self.model_frame = ttk.Frame(opts_frame)
-        self.model_frame.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
-        ttk.Label(self.model_frame, text="Modelo de IA:").pack(anchor=tk.W)
-        initial_models = ENGINE_MODELS.get(saved_engine, [])
-        initial_model = saved_prefs["model"] or (
-            initial_models[0] if initial_models else ""
-        )
-        self.model_var = tk.StringVar(value=initial_model)
-        self.model_combo = ttk.Combobox(
-            self.model_frame,
-            textvariable=self.model_var,
-            values=initial_models,
-            width=28,
-        )
-        self.model_combo.pack(fill=tk.X, pady=(2, 0))
-        self.model_var.trace_add("write", self._on_pref_var_change)
-
-        self.effort_frame = ttk.Frame(opts_frame)
-        self.effort_frame.grid(row=2, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
-        ttk.Label(self.effort_frame, text="Esforço (Reasoning):").pack(anchor=tk.W)
-        self.effort_var = tk.StringVar(value=saved_prefs["effort"])
-        self.effort_combo = ttk.Combobox(
-            self.effort_frame,
-            textvariable=self.effort_var,
-            values=list(VALID_EFFORTS),
-            state="readonly",
-            width=22,
-        )
-        self.effort_combo.pack(fill=tk.X, pady=(2, 0))
-        self.effort_var.trace_add("write", self._on_pref_var_change)
-        self.effort_hint_lbl = ttk.Label(
-            self.effort_frame,
-            text="(medium = equilibrado, low/none = rápido, high/max = profundo)",
-            foreground="gray",
-            wraplength=260,
-            justify=tk.LEFT,
-        )
-        self.effort_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
-        self._bind_dynamic_wrap(self.effort_frame, self.effort_hint_lbl)
-
-        # Coluna direita: Chave de API, Idioma de Destino, Entregar EPUB de PDF em
         self.key_frame = ttk.Frame(opts_frame)
         self.key_frame.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 6))
         ttk.Label(self.key_frame, text="Chave de API (Key):").pack(anchor=tk.W)
@@ -2349,6 +2404,24 @@ class TranslatorApp(tk.Tk):
         self._bind_dynamic_wrap(self.key_frame, self.key_status_lbl)
         self.key_var.trace_add("write", self._on_key_var_change)
 
+        # Linha 1: Modelo de IA (esquerda) e Idioma de Destino (direita)
+        self.model_frame = ttk.Frame(opts_frame)
+        self.model_frame.grid(row=1, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
+        ttk.Label(self.model_frame, text="Modelo de IA:").pack(anchor=tk.W)
+        initial_models = ENGINE_MODELS.get(saved_engine, [])
+        initial_model = saved_prefs["model"] or (
+            initial_models[0] if initial_models else ""
+        )
+        self.model_var = tk.StringVar(value=initial_model)
+        self.model_combo = ttk.Combobox(
+            self.model_frame,
+            textvariable=self.model_var,
+            values=initial_models,
+            width=28,
+        )
+        self.model_combo.pack(fill=tk.X, pady=(2, 0))
+        self.model_var.trace_add("write", self._on_pref_var_change)
+
         row3 = ttk.Frame(opts_frame)
         row3.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(0, 6))
         ttk.Label(row3, text="Idioma de Destino:").pack(anchor=tk.W)
@@ -2365,6 +2438,30 @@ class TranslatorApp(tk.Tk):
         )
         self.lang_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
         self._bind_dynamic_wrap(row3, self.lang_hint_lbl)
+
+        # Linha 2: Esforco (esquerda) e Entregar EPUB de PDF em (direita)
+        self.effort_frame = ttk.Frame(opts_frame)
+        self.effort_frame.grid(row=2, column=0, sticky="nsew", padx=(0, 8), pady=(0, 6))
+        ttk.Label(self.effort_frame, text="Esforço (Reasoning):").pack(anchor=tk.W)
+        self.effort_var = tk.StringVar(value=saved_prefs["effort"])
+        self.effort_combo = ttk.Combobox(
+            self.effort_frame,
+            textvariable=self.effort_var,
+            values=list(VALID_EFFORTS),
+            state="readonly",
+            width=22,
+        )
+        self.effort_combo.pack(fill=tk.X, pady=(2, 0))
+        self.effort_var.trace_add("write", self._on_pref_var_change)
+        self.effort_hint_lbl = ttk.Label(
+            self.effort_frame,
+            text="(medium = equilibrado, low/none = rápido, high/max = profundo)",
+            foreground="gray",
+            wraplength=260,
+            justify=tk.LEFT,
+        )
+        self.effort_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(self.effort_frame, self.effort_hint_lbl)
 
         row9 = ttk.Frame(opts_frame)
         row9.grid(row=2, column=1, sticky="nsew", padx=(8, 0), pady=(0, 6))
@@ -2666,13 +2763,10 @@ class TranslatorApp(tk.Tk):
             action_buttons_row,
             text="\u25b6 INICIAR FILA DE TRADU\u00c7\u00c3O",
             command=self.start_queue,
-            bg="#2e7d32",
-            fg="white",
             font=("Segoe UI", 9, "bold"),
             padx=10,
             pady=6,
             relief=tk.FLAT,
-            cursor="hand2",
         )
         self.btn_run.pack(side=tk.LEFT)
 
@@ -2714,6 +2808,12 @@ class TranslatorApp(tk.Tk):
         )
         self.btn_stop.pack(side=tk.LEFT, padx=(6, 0))
 
+        self._set_action_button_state(
+            self.btn_run,
+            True,
+            active_bg=ACTION_BTN_RUN_BG,
+            active_fg=ACTION_BTN_RUN_FG,
+        )
         self._set_action_button_state(
             self.btn_pause,
             False,
@@ -2770,6 +2870,18 @@ class TranslatorApp(tk.Tk):
         self.btn_clear_log.pack(side=tk.RIGHT)
         self.btn_copy_log = ttk.Button(log_header, text="Copiar", command=self.copy_log)
         self.btn_copy_log.pack(side=tk.RIGHT, padx=(0, 6))
+        self.btn_log_jump_bottom = ttk.Button(
+            log_header, text="Ir ao fim", command=self.scroll_log_to_bottom
+        )
+        self.btn_log_jump_bottom.pack(side=tk.RIGHT, padx=(0, 6))
+        self.log_autoscroll_var = tk.BooleanVar(value=True)
+        self.chk_log_autoscroll = ttk.Checkbutton(
+            log_header,
+            text="Auto-rolar",
+            variable=self.log_autoscroll_var,
+            command=self._on_log_autoscroll_toggle,
+        )
+        self.chk_log_autoscroll.pack(side=tk.RIGHT, padx=(0, 8))
 
         log_body = ttk.Frame(log_frame)
         log_body.pack(fill=tk.BOTH, expand=True)
@@ -3181,10 +3293,114 @@ class TranslatorApp(tk.Tk):
                 cursor="arrow",
             )
 
+    def _sync_queue_toolbar_state(self):
+        if not getattr(self, "_queue_action_buttons", None):
+            return
+        locked = bool(
+            getattr(self, "_controls_locked", False)
+            or getattr(self, "queue_running", False)
+            or getattr(self, "queue_checking", False)
+        )
+        if locked:
+            for btn in self._queue_action_buttons:
+                btn.configure(state=tk.DISABLED)
+            return
+
+        if getattr(self, "btn_add_files", None) is None:
+            for btn in self._queue_action_buttons:
+                btn.configure(state=tk.NORMAL)
+            return
+
+        queue_items = getattr(self, "book_queue", ())
+        total = len(queue_items)
+        listbox = getattr(self, "queue_listbox", None)
+        raw_sel = (
+            listbox.curselection()
+            if listbox is not None and hasattr(listbox, "curselection")
+            else ()
+        )
+        sel = tuple(i for i in raw_sel if 0 <= i < total)
+        single_idx = sel[0] if len(sel) == 1 else None
+        is_single_pdf = single_idx is not None and pej.is_pdf(
+            queue_items[single_idx].get("path", "")
+        )
+
+        self.btn_add_files.configure(state=tk.NORMAL)
+        self.btn_remove_selected.configure(
+            state=tk.NORMAL if len(sel) >= 1 else tk.DISABLED
+        )
+        self.btn_clear_queue.configure(state=tk.NORMAL if total > 0 else tk.DISABLED)
+        self.btn_pdf_epub.configure(state=tk.NORMAL if is_single_pdf else tk.DISABLED)
+        self.btn_move_up.configure(
+            state=(
+                tk.NORMAL
+                if (single_idx is not None and single_idx > 0)
+                else tk.DISABLED
+            )
+        )
+        self.btn_move_down.configure(
+            state=(
+                tk.NORMAL
+                if (single_idx is not None and single_idx < total - 1)
+                else tk.DISABLED
+            )
+        )
+
+    def _sync_completed_toolbar_state(self):
+        if not getattr(self, "_completed_action_buttons", None):
+            return
+        items = getattr(self, "completed_books", ())
+        total = len(items)
+        listbox = getattr(self, "completed_listbox", None)
+        raw_sel = (
+            listbox.curselection()
+            if listbox is not None and hasattr(listbox, "curselection")
+            else ()
+        )
+        sel = tuple(i for i in raw_sel if 0 <= i < total)
+        has_sel = len(sel) >= 1
+        uploading = bool(getattr(self, "gdrive_uploading", False))
+
+        self.btn_open_completed_folder.configure(
+            state=tk.NORMAL if has_sel else tk.DISABLED
+        )
+        self.btn_open_completed_file.configure(
+            state=tk.NORMAL if has_sel else tk.DISABLED
+        )
+        self.btn_gdrive_upload.configure(
+            state=tk.NORMAL if (has_sel and not uploading) else tk.DISABLED
+        )
+        self.btn_deliver_completed.configure(
+            state=tk.NORMAL if has_sel else tk.DISABLED
+        )
+        self.btn_remove_completed.configure(state=tk.NORMAL if has_sel else tk.DISABLED)
+        self.btn_clear_completed.configure(
+            state=tk.NORMAL if total > 0 else tk.DISABLED
+        )
+
+    def _on_queue_item_activate(self, _event=None):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        ):
+            return "break"
+        sel = self.queue_listbox.curselection()
+        if len(sel) != 1:
+            return "break"
+        idx = sel[0]
+        if not (0 <= idx < len(self.book_queue)):
+            return "break"
+        if not pej.is_pdf(self.book_queue[idx].get("path", "")):
+            return "break"
+        self.open_pdf_epub_dialog()
+        return "break"
+
     def _set_controls_locked(self, locked):
+        self._controls_locked = bool(locked)
         state = tk.DISABLED if locked else tk.NORMAL
-        for btn in getattr(self, "_queue_action_buttons", ()):
-            btn.configure(state=state)
+        if getattr(self, "_queue_action_buttons", None):
+            TranslatorApp._sync_queue_toolbar_state(self)
         engine_combo = getattr(self, "engine_combo", None)
         if engine_combo is not None:
             engine_combo.configure(state=tk.DISABLED if locked else "readonly")
@@ -3473,6 +3689,7 @@ class TranslatorApp(tk.Tk):
         self.queue_listbox.selection_set(i - 1)
         self.queue_listbox.activate(i - 1)
         self.queue_listbox.see(i - 1)
+        TranslatorApp._sync_queue_toolbar_state(self)
 
     def move_down(self):
         if self.queue_running or getattr(self, "queue_checking", False):
@@ -3491,6 +3708,7 @@ class TranslatorApp(tk.Tk):
         self.queue_listbox.selection_set(i + 1)
         self.queue_listbox.activate(i + 1)
         self.queue_listbox.see(i + 1)
+        TranslatorApp._sync_queue_toolbar_state(self)
 
     def _update_queue_row(self, idx):
         listbox = getattr(self, "queue_listbox", None)
@@ -3553,6 +3771,7 @@ class TranslatorApp(tk.Tk):
             )
         except Exception:
             pass
+        TranslatorApp._sync_queue_toolbar_state(self)
 
     def _update_run_button_label(self):
         has_paused = any(
@@ -3585,6 +3804,7 @@ class TranslatorApp(tk.Tk):
             )
         except Exception:
             pass
+        TranslatorApp._sync_completed_toolbar_state(self)
 
     def open_completed_folder(self):
         sel = self.completed_listbox.curselection()
@@ -3641,9 +3861,12 @@ class TranslatorApp(tk.Tk):
                     return
 
                 self.gdrive_uploading = True
-                btn = getattr(self, "btn_gdrive_upload", None)
-                if btn is not None:
-                    btn.configure(state=tk.DISABLED)
+                if getattr(self, "_completed_action_buttons", None):
+                    TranslatorApp._sync_completed_toolbar_state(self)
+                else:
+                    btn = getattr(self, "btn_gdrive_upload", None)
+                    if btn is not None:
+                        btn.configure(state=tk.DISABLED)
                 summary_lbl = getattr(self, "completed_summary_lbl", None)
                 if summary_lbl is not None:
                     summary_lbl.configure(
@@ -3667,9 +3890,12 @@ class TranslatorApp(tk.Tk):
 
     def _on_gdrive_upload_done(self, path, ok):
         self.gdrive_uploading = False
-        btn = getattr(self, "btn_gdrive_upload", None)
-        if btn is not None:
-            btn.configure(state=tk.NORMAL)
+        if getattr(self, "_completed_action_buttons", None):
+            TranslatorApp._sync_completed_toolbar_state(self)
+        else:
+            btn = getattr(self, "btn_gdrive_upload", None)
+            if btn is not None:
+                btn.configure(state=tk.NORMAL)
         refresh = getattr(self, "_refresh_completed_view", None)
         if callable(refresh):
             refresh()
@@ -3721,6 +3947,7 @@ class TranslatorApp(tk.Tk):
         if messagebox.askyesno(
             "Confirmar",
             "Deseja limpar o hist\u00f3rico de livros conclu\u00eddos?\n(Os arquivos traduzidos no disco N\u00c3O ser\u00e3o apagados)",
+            default=messagebox.NO,
         ):
             self.completed_books = []
             save_completed_state(self.completed_books)
@@ -3733,6 +3960,7 @@ class TranslatorApp(tk.Tk):
                 "A fila de tradu\u00e7\u00e3o ainda est\u00e1 em andamento.\n\n"
                 "Deseja pausar o progresso atual e fechar o aplicativo?\n"
                 "(Seus livros pendentes e pausados continuar\u00e3o salvos ao reabrir)",
+                default=messagebox.NO,
             ):
                 return
             self.pause_requested = True
@@ -3750,6 +3978,7 @@ class TranslatorApp(tk.Tk):
                 "Fechar aplicativo",
                 "Uma amostra ainda est\u00e1 em andamento.\n\n"
                 "Deseja interromper a amostra e fechar o aplicativo?",
+                default=messagebox.NO,
             ):
                 return
             proc = getattr(self, "running_proc", None)
@@ -3941,7 +4170,13 @@ class TranslatorApp(tk.Tk):
         self.paused = paused
         self._active_run_config = None
         save_queue_state(self.book_queue)
-        self.btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_run", None),
+            True,
+            active_bg=ACTION_BTN_RUN_BG,
+            active_fg=ACTION_BTN_RUN_FG,
+        )
         TranslatorApp._set_action_button_state(
             self,
             getattr(self, "btn_pause", None),
@@ -4074,7 +4309,13 @@ class TranslatorApp(tk.Tk):
             return
         if parsers:
             self.queue_checking = True
-            self.btn_run.configure(state=tk.DISABLED, bg="#555555")
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_run", None),
+                False,
+                active_bg=ACTION_BTN_RUN_BG,
+                active_fg=ACTION_BTN_RUN_FG,
+            )
             TranslatorApp._set_controls_locked(self, True)
             TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
             if getattr(self, "progress_lbl", None) is not None:
@@ -4098,7 +4339,13 @@ class TranslatorApp(tk.Tk):
         self.queue_checking = False
         if failed_report is not None:
             self._datalab_ok = set()
-            self.btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_run", None),
+                True,
+                active_bg=ACTION_BTN_RUN_BG,
+                active_fg=ACTION_BTN_RUN_FG,
+            )
             TranslatorApp._set_controls_locked(self, False)
             TranslatorApp._set_progress_bar(
                 self, mode="determinate", value=0, running=False
@@ -4133,7 +4380,13 @@ class TranslatorApp(tk.Tk):
         self.pause_requested = False
         self.paused = False
         self.queue_running = True
-        self.btn_run.configure(state=tk.DISABLED, bg="#555555")
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_run", None),
+            False,
+            active_bg=ACTION_BTN_RUN_BG,
+            active_fg=ACTION_BTN_RUN_FG,
+        )
         TranslatorApp._set_action_button_state(
             self,
             getattr(self, "btn_pause", None),
@@ -4848,6 +5101,7 @@ class TranslatorApp(tk.Tk):
             if not messagebox.askyesno(
                 "Arquivo ja existe",
                 "Ja existe um arquivo com esse nome na pasta. Substituir?",
+                default=messagebox.NO,
             ):
                 return
             overwrite = True
@@ -5148,6 +5402,7 @@ class TranslatorApp(tk.Tk):
             "Cancelar a fila interrompe o livro atual sem salvar checkpoint.\n\n"
             "Se quiser continuar depois do ponto atual, use 'Pausar'.\n\n"
             "Deseja cancelar a fila agora?",
+            default=messagebox.NO,
         ):
             return
         if not getattr(self, "queue_running", False) or getattr(
