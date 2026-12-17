@@ -2258,7 +2258,10 @@ def test_pdf_epub_dialog_modeless_layout_shortcuts_and_ocr_coupling(pdfs, monkey
     monkeypatch.setattr(gui, "save_queue_state", lambda q: saved.append(list(q)))
     monkeypatch.setattr(job, "pdf_page_count", lambda _p: 10)
 
-    root = gui.tk.Tk()
+    try:
+        root = gui.tk.Tk()
+    except gui.tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
     root.tk.call("tk", "scaling", 96.0 / 72.0)
     root.withdraw()
     try:
