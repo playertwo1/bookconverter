@@ -188,6 +188,17 @@ Você também pode acionar o script Python diretamente com argumentos detalhados
 | `--resume` | Retoma o trabalho exatamente de onde parou em caso de interrupção |
 | `--test` | Traduz apenas os primeiros parágrafos para smoke test rápido |
 
+<details>
+<summary>Referência completa das demais opções da CLI (detalhes em <code>docs/en/cmd.md</code>)</summary>
+
+* **Endpoint, credenciais e modelo:** `--api_base`, `--key`, `--api_key`, `--provider`, `--model_list`, `--source_lang`, `--interval`, `--proxy`, `--reasoning_effort`, `--temperature`, `--extra_body`, `--extra_headers`
+* **Contexto, prompts e glossário:** `--prompt`, `--use_context`, `--context_paragraph_limit`, `--context-compact-at`, `--no-context-compact`, `--glossary`, `--glossary-auto`, `--terminology`
+* **Lotes, concorrência e retomada:** `--accumulated_num`, `--batch_size`, `--block_size`, `--max-batch-units`, `--parallel-workers`, `--batch`, `--batch-use`, `--retranslate`, `--test_num`, `--quiet`
+* **EPUB, filtros e modo plan:** `--translate-tags`, `--exclude-translate-tags`, `--allow_navigable_strings`, `--only_filelist`, `--exclude_filelist`, `--sentence_mode`, `--plan-classify`, `--plan-dry-run`, `--plan-min-coverage`, `--classify-base-url`, `--classify-key`, `--classify-min-confidence`, `--translation_color`, `--translation_style`, `--translation-metadata`, `--no_disclosure`
+* **PDF, OCR e imagens:** `--pages`, `--device`, `--pdf_layout`, `--pdf-ocr`, `--ocr-engine`, `--ocr-lang`, `--ocr-replace-layer`, `--pdf-image-dpi`, `--no-formula-images`, `--img-model`, `--img-base-url`, `--img-key`
+
+</details>
+
 ---
 
 ## ☁️ Google Drive: Sincronização em Nuvem
@@ -230,71 +241,6 @@ git push origin main
 ```
 
 ---
-
-## 🧾 Referência de opções de linha de comando
-
-Lista de todas as opções longas aceitas pela CLI. Para a descrição de cada uma, rode `python -m book_maker.cli --help`.
-
-```text
---accumulated_num
---allow_navigable_strings
---api_base
---api_key
---batch
---batch-use
---batch_size
---block_size
---classify-base-url
---classify-key
---classify-min-confidence
---context-compact-at
---context_paragraph_limit
---device
---exclude-translate-tags
---exclude_filelist
---extra_body
---extra_headers
---glossary
---glossary-auto
---img-base-url
---img-key
---img-model
---interval
---key
---max-batch-units
---model_list
---no-context-compact
---no-formula-images
---no_disclosure
---ocr-engine
---ocr-lang
---ocr-replace-layer
---only_filelist
---pages
---parallel-workers
---pdf-image-dpi
---pdf-ocr
---pdf_layout
---plan-classify
---plan-dry-run
---plan-min-coverage
---prompt
---provider
---proxy
---quiet
---reasoning_effort
---retranslate
---sentence_mode
---source_lang
---temperature
---terminology
---test_num
---translate-tags
---translation-metadata
---translation_color
---translation_style
---use_context
-```
 
 ## 📄 Licença
 

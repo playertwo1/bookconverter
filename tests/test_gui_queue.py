@@ -948,7 +948,7 @@ def test_stop_translation_debounces_duplicate_and_idle_clicks(monkeypatch):
     from queue import Queue
     from types import SimpleNamespace
 
-    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args: True)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args, **kwargs: True)
 
     terminated = []
     btn_stop_states = []
@@ -1736,11 +1736,12 @@ def test_stop_translation_confirms_locks_buttons_and_guards_reentry(monkeypatch)
     monkeypatch.setattr(
         gui.messagebox,
         "askyesno",
-        lambda title, msg: asked.append((title, msg)) or False,
+        lambda title, msg, **kw: asked.append((title, msg, kw)) or False,
     )
     gui.TranslatorApp.stop_translation(app)
     assert len(asked) == 1
     assert "Pausar" in asked[0][1]
+    assert asked[0][2].get("default") == gui.messagebox.NO
     assert app.stop_requested is False
     assert terminated == []
     assert stop_cfg == {} and pause_cfg == {}
@@ -1748,7 +1749,7 @@ def test_stop_translation_confirms_locks_buttons_and_guards_reentry(monkeypatch)
     monkeypatch.setattr(
         gui.messagebox,
         "askyesno",
-        lambda title, msg: asked.append((title, msg)) or True,
+        lambda title, msg, **kw: asked.append((title, msg, kw)) or True,
     )
     gui.TranslatorApp.stop_translation(app)
     assert len(asked) == 2
@@ -2352,7 +2353,10 @@ def test_on_close_prompts_during_queue_checking_and_gdrive_uploading(monkeypatch
         monkeypatch.setattr(
             gui.messagebox,
             "askyesno",
-            lambda title, msg: (prompts.append((title, msg)), answer["value"])[1],
+            lambda title, msg, **kw: (
+                prompts.append((title, msg, kw)),
+                answer["value"],
+            )[1],
         )
         monkeypatch.setattr(
             gui, "save_queue_state", lambda q: saved_queue.append(list(q))
@@ -2376,6 +2380,7 @@ def test_on_close_prompts_during_queue_checking_and_gdrive_uploading(monkeypatch
         assert len(prompts) == 1
         assert prompts[0][0] == "Fechar aplicativo"
         assert expected_text in prompts[0][1]
+        assert prompts[0][2].get("default") == gui.messagebox.NO
         assert saved_queue == []
         assert saved_completed == []
         assert destroyed == []
@@ -2396,7 +2401,7 @@ def test_on_close_waits_for_running_proc_before_saving_and_destroying(monkeypatc
     from types import SimpleNamespace
 
     events = []
-    monkeypatch.setattr(gui.messagebox, "askyesno", lambda title, msg: True)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda title, msg, **kw: True)
     monkeypatch.setattr(
         gui, "save_queue_state", lambda q: events.append(("save_queue", len(q)))
     )
@@ -2447,7 +2452,7 @@ def test_on_close_handles_timeout_expired_without_hanging(monkeypatch):
     from types import SimpleNamespace
 
     events = []
-    monkeypatch.setattr(gui.messagebox, "askyesno", lambda title, msg: True)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda title, msg, **kw: True)
     monkeypatch.setattr(
         gui, "save_queue_state", lambda q: events.append(("save_queue", len(q)))
     )
