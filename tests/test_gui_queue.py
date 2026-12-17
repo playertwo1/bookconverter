@@ -948,7 +948,7 @@ def test_stop_translation_debounces_duplicate_and_idle_clicks(monkeypatch):
     from queue import Queue
     from types import SimpleNamespace
 
-    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args: True)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args, **kwargs: True)
 
     terminated = []
     btn_stop_states = []
@@ -1736,11 +1736,12 @@ def test_stop_translation_confirms_locks_buttons_and_guards_reentry(monkeypatch)
     monkeypatch.setattr(
         gui.messagebox,
         "askyesno",
-        lambda title, msg: asked.append((title, msg)) or False,
+        lambda title, msg, **kw: asked.append((title, msg, kw)) or False,
     )
     gui.TranslatorApp.stop_translation(app)
     assert len(asked) == 1
     assert "Pausar" in asked[0][1]
+    assert asked[0][2].get("default") == gui.messagebox.NO
     assert app.stop_requested is False
     assert terminated == []
     assert stop_cfg == {} and pause_cfg == {}
@@ -1748,7 +1749,7 @@ def test_stop_translation_confirms_locks_buttons_and_guards_reentry(monkeypatch)
     monkeypatch.setattr(
         gui.messagebox,
         "askyesno",
-        lambda title, msg: asked.append((title, msg)) or True,
+        lambda title, msg, **kw: asked.append((title, msg, kw)) or True,
     )
     gui.TranslatorApp.stop_translation(app)
     assert len(asked) == 2
