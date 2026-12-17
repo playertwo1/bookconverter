@@ -26,7 +26,7 @@ from rich.markup import escape
 from tqdm import tqdm
 
 from book_maker import translation_metadata as tmeta
-from book_maker.atomic import atomic_write_bytes, atomic_write_with
+from book_maker.atomic import append_bytes, atomic_write_bytes, atomic_write_with
 from book_maker.redaction import redact
 from book_maker.translator.claude_batch import PARALLEL_SET_ASIDE
 from book_maker.session_context import handoff_path
@@ -442,6 +442,7 @@ class EPUBBookLoader(BaseBookLoader):
         self._last_saved_progress = 0
         self._scheduled_save_progress = 0
         self._last_save_monotonic = time.monotonic()
+        self._checkpoint_base_initialized = False
         self._checkpoint_job_ids = []
         self._planned_job_ids = []
         self.set_parallel_workers(parallel_workers)
@@ -515,7 +516,7 @@ class EPUBBookLoader(BaseBookLoader):
         self.bin_path = f"{Path(epub_name).parent}/.{Path(epub_name).stem}.temp.bin"
         if self.resume:
             self.load_state()
-        elif os.path.exists(self.bin_path):
+        elif os.path.exists(self.bin_path) or os.path.exists(self.delta_path):
             # Overwriting is the documented behaviour; doing it silently is
             # not. A run that meant to continue has one flag to add. Worded
             # as a prospect: a plan gate or a filter typo may still end the
@@ -525,6 +526,10 @@ class EPUBBookLoader(BaseBookLoader):
                 f"and will be overwritten once translation starts; pass "
                 f"--resume to continue it instead[/yellow]"
             )
+
+    @property
+    def delta_path(self):
+        return f"{self.bin_path}.jsonl"
 
     @staticmethod
     def _is_special_text(text):
@@ -4189,7 +4194,7 @@ class EPUBBookLoader(BaseBookLoader):
                 pbar.close()
                 self._print_usage()
             if self.accumulated_num == 1 or self.plan_mode:
-                self._save_progress()
+                self._save_progress(compact=True)
             name, _ = os.path.splitext(self.epub_name)
             if self.batch_flag:
                 self.translate_model.batch()
@@ -4245,40 +4250,160 @@ class EPUBBookLoader(BaseBookLoader):
             # tell every caller the opposite
             sys.exit(1)
 
+    def _checkpoint_payload(self, job_ids, translations):
+        payload = {
+            "version": self.CHECKPOINT_VERSION,
+            "order": self.CHECKPOINT_ORDER,
+            "job_ids": job_ids,
+            "translations": translations,
+            # job ids bind a slot to its source text; this binds its
+            # contents to the language, prompt and model that wrote them
+            "run_fingerprint": self._run_fingerprint(),
+        }
+        if self._plan_mode and self._plan_fingerprint:
+            # job ids bind the slots to the book's text; the plan
+            # fingerprint binds them to the decisions that produced the
+            # unit list, which the same text can change between runs
+            payload["plan_fingerprint"] = self._plan_fingerprint
+        return payload
+
+    @staticmethod
+    def _encode_delta_lines(job_ids, translations):
+        lines = [
+            json.dumps(
+                {"job_id": job_id, "translation": translation},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            + "\n"
+            for job_id, translation in zip(job_ids, translations, strict=True)
+        ]
+        return "".join(lines).encode("utf-8")
+
+    def _load_delta_log(self, entries):
+        """Replay UTF-8 JSONL delta records into `entries` (last write wins).
+
+        A truncated or malformed trailing line from an abrupt crash is
+        discarded safely (and truncated off the tail of the file so future
+        appends start on a clean boundary) while preserving all earlier valid
+        records.
+        """
+        meta = {}
+        with open(self.delta_path, "rb") as f:
+            raw_lines = f.read().splitlines(keepends=True)
+        non_empty_indices = [idx for idx, line in enumerate(raw_lines) if line.strip()]
+        last_non_empty_idx = non_empty_indices[-1] if non_empty_indices else -1
+        valid_end_offset = 0
+        truncated_tail = False
+        for idx, raw_line in enumerate(raw_lines):
+            if not raw_line.strip():
+                valid_end_offset += len(raw_line)
+                continue
+            is_last = idx == last_non_empty_idx
+            try:
+                record = json.loads(raw_line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as err:
+                if is_last:
+                    truncated_tail = True
+                    break
+                raise ValueError("Invalid EPUB resume checkpoint") from err
+            if not isinstance(record, dict):
+                if is_last:
+                    truncated_tail = True
+                    break
+                raise ValueError("Invalid EPUB resume checkpoint")
+            if record.get("type") == "meta":
+                if record.get("version") != self.CHECKPOINT_VERSION:
+                    raise ValueError(
+                        "Legacy EPUB resume checkpoints cannot be safely reused; "
+                        f"delete {self.bin_path} and restart the translation"
+                    )
+                if record.get("order") != self.CHECKPOINT_ORDER:
+                    raise ValueError("Invalid EPUB resume checkpoint")
+                meta = record
+                valid_end_offset += len(raw_line)
+                continue
+            job_id = record.get("job_id")
+            if (
+                "job_id" not in record
+                or "translation" not in record
+                or not isinstance(job_id, str)
+                or (
+                    record["translation"] is not None
+                    and not isinstance(record["translation"], str)
+                )
+            ):
+                if is_last:
+                    truncated_tail = True
+                    break
+                raise ValueError("Invalid EPUB resume checkpoint")
+            entries[job_id] = record["translation"]
+            valid_end_offset += len(raw_line)
+        if truncated_tail:
+            with open(self.delta_path, "r+b") as f:
+                f.truncate(valid_end_offset)
+                f.flush()
+                os.fsync(f.fileno())
+        return meta
+
     def load_state(self):
         try:
-            with open(self.bin_path, "rb") as f:
-                state = pickle.load(f)
-            if (
-                not isinstance(state, dict)
-                or state.get("version") != self.CHECKPOINT_VERSION
-            ):
-                raise ValueError(
-                    "Legacy EPUB resume checkpoints cannot be safely reused; "
-                    f"delete {self.bin_path} and restart the translation"
-                )
-            if state.get("order") != self.CHECKPOINT_ORDER or not isinstance(
-                state.get("translations"), list
-            ):
-                raise ValueError("Invalid EPUB resume checkpoint")
-            if not isinstance(state.get("job_ids"), list) or len(
-                state["job_ids"]
-            ) != len(state["translations"]):
-                raise ValueError("Invalid EPUB resume checkpoint job identities")
-            self.p_to_save = state["translations"]
-            self._checkpoint_job_ids = state["job_ids"]
+            has_base = os.path.exists(self.bin_path)
+            has_delta = os.path.exists(self.delta_path)
+            if not has_base and not has_delta:
+                raise FileNotFoundError(self.bin_path)
+
+            entries = {}
+            plan_fingerprint = None
+            run_fingerprint = None
+
+            if has_base:
+                with open(self.bin_path, "rb") as f:
+                    state = pickle.load(f)
+                if (
+                    not isinstance(state, dict)
+                    or state.get("version") != self.CHECKPOINT_VERSION
+                ):
+                    raise ValueError(
+                        "Legacy EPUB resume checkpoints cannot be safely reused; "
+                        f"delete {self.bin_path} and restart the translation"
+                    )
+                if state.get("order") != self.CHECKPOINT_ORDER or not isinstance(
+                    state.get("translations"), list
+                ):
+                    raise ValueError("Invalid EPUB resume checkpoint")
+                if not isinstance(state.get("job_ids"), list) or len(
+                    state["job_ids"]
+                ) != len(state["translations"]):
+                    raise ValueError("Invalid EPUB resume checkpoint job identities")
+                for job_id, translation in zip(
+                    state["job_ids"], state["translations"], strict=True
+                ):
+                    entries[job_id] = translation
+                # plan mode (see _save_progress): which plan — overrides and
+                # schema version — these slots were written under. Absent from
+                # tag-mode checkpoints, and the fingerprint check that consumes
+                # it only runs in plan mode.
+                plan_fingerprint = state.get("plan_fingerprint")
+                # language/prompt/model (see _run_fingerprint). Absent from
+                # checkpoints written before this was recorded: those warn and
+                # continue rather than being refused.
+                run_fingerprint = state.get("run_fingerprint")
+
+            if has_delta:
+                meta = self._load_delta_log(entries)
+                if not has_base:
+                    plan_fingerprint = meta.get("plan_fingerprint")
+                    run_fingerprint = meta.get("run_fingerprint")
+
+            self._checkpoint_job_ids = list(entries.keys())
+            self.p_to_save = list(entries.values())
             self._last_saved_progress = len(self.p_to_save)
             self._scheduled_save_progress = len(self.p_to_save)
             self._last_save_monotonic = time.monotonic()
-            # plan mode (see _save_progress): which plan — overrides and
-            # schema version — these slots were written under. Absent from
-            # tag-mode checkpoints, and the fingerprint check that consumes
-            # it only runs in plan mode.
-            self._resume_plan_fingerprint = state.get("plan_fingerprint")
-            # language/prompt/model (see _run_fingerprint). Absent from
-            # checkpoints written before this was recorded: those warn and
-            # continue rather than being refused.
-            self._resume_run_fingerprint = state.get("run_fingerprint")
+            self._checkpoint_base_initialized = has_base
+            self._resume_plan_fingerprint = plan_fingerprint
+            self._resume_run_fingerprint = run_fingerprint
         except ValueError:
             raise
         except Exception as err:
@@ -4359,42 +4484,73 @@ class EPUBBookLoader(BaseBookLoader):
             )
             raise
 
-    def _save_progress(self, force=False):
+    def _save_progress(self, force=False, compact=False):
         if self._dry_run:
             return
         with self._progress_lock:
             count = len(self.p_to_save)
-            if not force and count <= self._last_saved_progress:
+            last_saved = self._last_saved_progress
+            if not force and not compact and count <= last_saved:
                 return
-            completed_job_ids = self._planned_job_ids[:count]
-            if len(completed_job_ids) != count:
+            if len(self._planned_job_ids) < count:
                 raise ValueError(
                     "Cannot save EPUB progress before planning translation jobs"
                 )
-            translations_snapshot = list(self.p_to_save)
+            if compact:
+                completed_job_ids = self._planned_job_ids[:count]
+                translations_snapshot = list(self.p_to_save[:count])
+                slice_start = 0
+                delta_job_ids = None
+                delta_translations = None
+            else:
+                slice_start = last_saved
+                delta_job_ids = self._planned_job_ids[slice_start:count]
+                delta_translations = self.p_to_save[slice_start:count]
+                completed_job_ids = None
+                translations_snapshot = None
         with self._checkpoint_io_lock:
+            if compact:
+                if count < self._last_saved_progress:
+                    return
+                if (
+                    not force
+                    and count <= self._last_saved_progress
+                    and not os.path.exists(self.delta_path)
+                ):
+                    return
+                try:
+                    payload = self._checkpoint_payload(
+                        completed_job_ids, translations_snapshot
+                    )
+                    # Atomic: a failed write keeps the last valid checkpoint instead
+                    # of leaving a truncated pickle that no resume can read.
+                    atomic_write_bytes(self.bin_path, pickle.dumps(payload))
+                    Path(self.delta_path).unlink(missing_ok=True)
+                    self._checkpoint_base_initialized = True
+                    self._last_saved_progress = count
+                    self._last_save_monotonic = time.monotonic()
+                except Exception as e:
+                    raise Exception("can not save resume file") from e
+                return
+
             if count < self._last_saved_progress or (
                 not force and count <= self._last_saved_progress
             ):
                 return
             try:
-                payload = {
-                    "version": self.CHECKPOINT_VERSION,
-                    "order": self.CHECKPOINT_ORDER,
-                    "job_ids": completed_job_ids,
-                    "translations": translations_snapshot,
-                    # job ids bind a slot to its source text; this binds its
-                    # contents to the language, prompt and model that wrote them
-                    "run_fingerprint": self._run_fingerprint(),
-                }
-                if self._plan_mode and self._plan_fingerprint:
-                    # job ids bind the slots to the book's text; the plan
-                    # fingerprint binds them to the decisions that produced the
-                    # unit list, which the same text can change between runs
-                    payload["plan_fingerprint"] = self._plan_fingerprint
-                # Atomic: a failed write keeps the last valid checkpoint instead
-                # of leaving a truncated pickle that no resume can read.
-                atomic_write_bytes(self.bin_path, pickle.dumps(payload))
+                if not self._checkpoint_base_initialized:
+                    base_payload = self._checkpoint_payload([], [])
+                    atomic_write_bytes(self.bin_path, pickle.dumps(base_payload))
+                    Path(self.delta_path).unlink(missing_ok=True)
+                    self._checkpoint_base_initialized = True
+                offset = self._last_saved_progress - slice_start
+                new_job_ids = delta_job_ids[offset:]
+                new_translations = delta_translations[offset:]
+                if new_job_ids:
+                    delta_bytes = self._encode_delta_lines(
+                        new_job_ids, new_translations
+                    )
+                    append_bytes(self.delta_path, delta_bytes)
                 self._last_saved_progress = count
                 self._last_save_monotonic = time.monotonic()
             except Exception as e:

@@ -98,7 +98,14 @@ def test_a_failed_checkpoint_write_keeps_the_last_valid_checkpoint(
     def disk_full(*_args, **_kwargs):
         raise OSError("disk full")
 
+    # Failure during compacted atomic replace keeps previous checkpoint intact.
     monkeypatch.setattr("book_maker.atomic.os.replace", disk_full)
+    with pytest.raises(Exception, match="can not save resume file"):
+        loader._save_progress(compact=True)
+    monkeypatch.undo()
+
+    # Failure during incremental delta append rolls back and keeps previous checkpoint intact.
+    monkeypatch.setattr("book_maker.atomic.os.fsync", disk_full)
     with pytest.raises(Exception, match="can not save resume file"):
         loader._save_progress()
     monkeypatch.undo()
@@ -266,23 +273,33 @@ def test_epub_sequential_batches_checkpoint_writes_and_respects_time_threshold(
     chapters = [("ch1.xhtml", paragraphs)]
 
     real_write = atomic_module.atomic_write_bytes
-    writes_seen = []
+    real_append = atomic_module.append_bytes
+    compacted_writes = []
+    delta_appends = []
 
     def tracking_write(path, data):
-        writes_seen.append(len(pickle.loads(data)["translations"]))
+        compacted_writes.append(len(pickle.loads(data)["translations"]))
         return real_write(path, data)
 
+    def tracking_append(path, data):
+        delta_appends.append(len([line for line in data.splitlines() if line.strip()]))
+        return real_append(path, data)
+
     monkeypatch.setattr(epub_loader_module, "atomic_write_bytes", tracking_write)
+    monkeypatch.setattr(epub_loader_module, "append_bytes", tracking_append)
 
     loader, _ = _make_loader(tmp_path, monkeypatch, chapters)
     assert loader.block_size == 1
     loader.make_bilingual_book()
 
-    # Batched at 20 and 40, then flushed at completion for the remaining 5.
-    assert writes_seen == [20, 40, 45]
+    # Incremental deltas batched at 20 and 40 (20 blocks each), then compacted at completion (45).
+    assert delta_appends == [20, 20]
+    assert compacted_writes == [0, 45]
+    assert not Path(loader.delta_path).exists()
 
     # Time-based flush triggers after >=10s when dirty, but never when clean.
-    writes_seen.clear()
+    delta_appends.clear()
+    compacted_writes.clear()
     now = [100.0]
     monkeypatch.setattr(epub_loader_module.time, "monotonic", lambda: now[0])
 
@@ -293,11 +310,13 @@ def test_epub_sequential_batches_checkpoint_writes_and_respects_time_threshold(
     slow_loader._last_save_monotonic = 100.0
     now[0] = 111.0
     slow_loader._maybe_save_progress()  # clean -> 0 writes
-    assert writes_seen == []
+    assert delta_appends == []
+    assert compacted_writes == []
 
     slow_loader.p_to_save.append("<T>a</T>")
-    slow_loader._maybe_save_progress()  # dirty + 11s elapsed -> writes
-    assert writes_seen == [1]
+    slow_loader._maybe_save_progress()  # dirty + 11s elapsed -> writes 1 delta
+    assert delta_appends == [1]
+    assert compacted_writes == [0]
 
 
 @pytest.mark.parametrize("failure_kind", ["interrupt", "auth", "incomplete", "fatal"])
@@ -348,7 +367,7 @@ def test_epub_parallel_record_releases_progress_lock_during_disk_io(
     )
     loader._planned_job_ids = [job.job_id for plan in plans for job in plan.jobs]
 
-    real_write = atomic_module.atomic_write_bytes
+    real_append = atomic_module.append_bytes
     lock_free_during_write = []
 
     def check_lock_free(path, data):
@@ -356,9 +375,9 @@ def test_epub_parallel_record_releases_progress_lock_during_disk_io(
         if acquired:
             loader._progress_lock.release()
         lock_free_during_write.append(acquired)
-        return real_write(path, data)
+        return real_append(path, data)
 
-    monkeypatch.setattr(epub_loader_module, "atomic_write_bytes", check_lock_free)
+    monkeypatch.setattr(epub_loader_module, "append_bytes", check_lock_free)
 
     for i in range(20):
         loader._record_translation_result(i, f"<T>para-{i}</T>")
@@ -369,7 +388,6 @@ def test_epub_parallel_record_releases_progress_lock_during_disk_io(
 def test_epub_out_of_order_disk_writers_never_overwrite_newer_checkpoint(
     tmp_path, monkeypatch
 ):
-    import pickle
     import threading
     from ebooklib import ITEM_DOCUMENT
 
@@ -402,14 +420,14 @@ def test_epub_out_of_order_disk_writers_never_overwrite_newer_checkpoint(
 
     loader._checkpoint_io_lock = StallingLock()
 
-    real_write = atomic_module.atomic_write_bytes
+    real_append = atomic_module.append_bytes
     written_counts = []
 
-    def tracking_write(path, data):
-        written_counts.append(len(pickle.loads(data)["translations"]))
-        return real_write(path, data)
+    def tracking_append(path, data):
+        written_counts.append(len([line for line in data.splitlines() if line.strip()]))
+        return real_append(path, data)
 
-    monkeypatch.setattr(epub_loader_module, "atomic_write_bytes", tracking_write)
+    monkeypatch.setattr(epub_loader_module, "append_bytes", tracking_append)
 
     loader.p_to_save = [f"<T>para-{i}</T>" for i in range(20)]
 
@@ -435,6 +453,161 @@ def test_epub_out_of_order_disk_writers_never_overwrite_newer_checkpoint(
     assert written_counts == [40]
     reloaded, _ = _make_loader(tmp_path, monkeypatch, chapters, resume=True)
     assert len(reloaded.p_to_save) == 40
+
+
+def test_epub_delta_checkpoint_writes_linear_bytes_for_4000_blocks(
+    tmp_path, monkeypatch
+):
+    import pickle
+
+    from book_maker import atomic as atomic_module
+    from book_maker.loader import epub_loader as epub_loader_module
+
+    loader, _ = _make_loader(tmp_path, monkeypatch, FIVE)
+    total_blocks = 4000
+    loader._planned_job_ids = [f"job-{i:04d}" for i in range(total_blocks)]
+
+    real_write = atomic_module.atomic_write_bytes
+    real_append = atomic_module.append_bytes
+    bytes_written = [0]
+    full_pickle_writes = [0]
+
+    def counting_write(path, data):
+        bytes_written[0] += len(data)
+        full_pickle_writes[0] += 1
+        return real_write(path, data)
+
+    def counting_append(path, data):
+        bytes_written[0] += len(data)
+        return real_append(path, data)
+
+    monkeypatch.setattr(epub_loader_module, "atomic_write_bytes", counting_write)
+    monkeypatch.setattr(epub_loader_module, "append_bytes", counting_append)
+
+    sample_text = "Translated paragraph text with typical prose length. " * 6
+    for i in range(1, total_blocks + 1):
+        loader.p_to_save.append(f"{sample_text}#{i}")
+        if i % loader.CHECKPOINT_SAVE_INTERVAL == 0:
+            loader._save_progress()
+
+    # Only the initial empty base metadata file used atomic_write_bytes.
+    assert full_pickle_writes[0] == 1
+
+    # Compare against what 200 full pickle rewrites would have written.
+    full_payload_size = len(
+        pickle.dumps(
+            loader._checkpoint_payload(loader._planned_job_ids, loader.p_to_save)
+        )
+    )
+    # Average size across 200 linear increments is ~0.5 * full_payload_size * 200.
+    estimated_quadratic_bytes = full_payload_size * 100
+    assert bytes_written[0] < estimated_quadratic_bytes * 0.10
+
+    reloaded, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert len(reloaded.p_to_save) == total_blocks
+    assert reloaded.p_to_save[0] == f"{sample_text}#1"
+    assert reloaded.p_to_save[-1] == f"{sample_text}#{total_blocks}"
+
+
+def test_epub_delta_checkpoint_discards_truncated_trailing_jsonl_line(
+    tmp_path, monkeypatch
+):
+    loader = _saved_loader(
+        tmp_path, monkeypatch, ["<T>one</T>", "<T>two</T>", "<T>three</T>"]
+    )
+    loader._save_progress()
+
+    # Simulate an abrupt crash leaving a partial JSON line at EOF.
+    with open(loader.delta_path, "ab") as handle:
+        handle.write(b'{"job_id":"job-3","translation":"<T>fou')
+
+    reloaded, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert reloaded.p_to_save == ["<T>one</T>", "<T>two</T>", "<T>three</T>"]
+
+    # Appending new deltas after recovering from a truncated tail must stay valid.
+    reloaded._planned_job_ids = list(loader._planned_job_ids)
+    reloaded.p_to_save.append("<T>four</T>")
+    reloaded._save_progress()
+
+    # Also verify a truncated multibyte UTF-8 sequence at EOF is discarded safely.
+    with open(reloaded.delta_path, "ab") as handle:
+        handle.write(b'{"job_id":"job-4","translation":"\xe4\xb8')
+
+    reloaded_utf8, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert reloaded_utf8.p_to_save == [
+        "<T>one</T>",
+        "<T>two</T>",
+        "<T>three</T>",
+        "<T>four</T>",
+    ]
+
+
+def test_epub_delta_checkpoint_duplicate_job_id_last_write_wins(tmp_path, monkeypatch):
+    loader = _saved_loader(tmp_path, monkeypatch, ["<T>one</T>", "<T>two</T>"])
+    loader._save_progress()
+
+    # Append duplicate job_ids: updating both an existing entry and a new entry.
+    dup_lines = loader._encode_delta_lines(
+        [
+            loader._planned_job_ids[1],
+            loader._planned_job_ids[2],
+            loader._planned_job_ids[2],
+        ],
+        ["<T>two-v2</T>", "<T>three-v1</T>", "<T>three-v2</T>"],
+    )
+    with open(loader.delta_path, "ab") as handle:
+        handle.write(dup_lines)
+
+    reloaded, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert reloaded._checkpoint_job_ids == loader._planned_job_ids[:3]
+    assert reloaded.p_to_save == ["<T>one</T>", "<T>two-v2</T>", "<T>three-v2</T>"]
+
+
+def test_epub_legacy_pickle_checkpoint_loads_and_transitions_to_delta_log(
+    tmp_path, monkeypatch
+):
+    import pickle
+
+    from book_maker import atomic as atomic_module
+    from book_maker.loader import epub_loader as epub_loader_module
+
+    # Seed a legacy v3 full pickle checkpoint with no sidecar delta file.
+    seed = _saved_loader(tmp_path, monkeypatch, ["<T>one</T>", "<T>two</T>"])
+    legacy_payload = seed._checkpoint_payload(seed._planned_job_ids[:2], seed.p_to_save)
+    atomic_module.atomic_write_bytes(seed.bin_path, pickle.dumps(legacy_payload))
+    assert not Path(seed.delta_path).exists()
+
+    # Resume from the legacy pickle checkpoint.
+    resumed, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert resumed.p_to_save == ["<T>one</T>", "<T>two</T>"]
+    assert resumed._checkpoint_job_ids == seed._planned_job_ids[:2]
+
+    # Translating more blocks should append to the delta log without rewriting bin_path.
+    resumed._planned_job_ids = list(seed._planned_job_ids)
+    base_rewrites = []
+    real_write = atomic_module.atomic_write_bytes
+    monkeypatch.setattr(
+        epub_loader_module,
+        "atomic_write_bytes",
+        lambda path, data: (base_rewrites.append(path), real_write(path, data))[1],
+    )
+
+    resumed.p_to_save.append("<T>three</T>")
+    resumed._save_progress()
+    assert base_rewrites == []
+    assert Path(resumed.delta_path).is_file()
+
+    # Resuming again replays legacy base pickle + new JSONL delta.
+    resumed_again, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert resumed_again.p_to_save == ["<T>one</T>", "<T>two</T>", "<T>three</T>"]
+
+    # Explicit compaction rewrites bin_path and removes the delta log.
+    resumed._save_progress(compact=True)
+    assert len(base_rewrites) == 1
+    assert not Path(resumed.delta_path).exists()
+
+    final_reload, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert final_reload.p_to_save == ["<T>one</T>", "<T>two</T>", "<T>three</T>"]
 
 
 # --------------------------------------------------------------------------
