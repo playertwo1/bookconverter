@@ -566,7 +566,10 @@ def test_disabled_action_buttons_muted_and_checkboxes_have_focus_rings(gui_app):
         assert str(chk.cget("highlightcolor")) != ""
 
 
-def test_remove_selected_last_paused_item_syncs_pause_flag_and_run_button(gui_app):
+def test_remove_selected_last_paused_item_syncs_pause_flag_and_run_button(
+    gui_app, monkeypatch
+):
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **kw: True)
     gui_app.book_queue = [
         {"path": "pausado.epub", "status": gui.STATUS_PAUSADO, "percent": 40},
         {"path": "falhou.epub", "status": gui.STATUS_ERRO, "percent": None},

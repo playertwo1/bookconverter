@@ -110,6 +110,8 @@ ACTION_BTN_PAUSE_FG = "black"
 ACTION_BTN_STOP_BG = "#c62828"
 ACTION_BTN_STOP_FG = "white"
 
+CLOSE_WAIT_TIMEOUT_S = 5.0
+
 
 @dataclass(frozen=True)
 class RunConfig:
@@ -2378,6 +2380,36 @@ class TranslatorApp(tk.Tk):
         selected = set(self.queue_listbox.curselection())
         if not selected:
             return
+        selected_items = [
+            item for i, item in enumerate(self.book_queue) if i in selected
+        ]
+        if not selected_items:
+            return
+        has_paused = any(
+            item.get("status") == STATUS_PAUSADO for item in selected_items
+        )
+        has_pdf_settings = any(
+            pdf_epub_item_settings(item) is not None for item in selected_items
+        )
+        if has_paused or has_pdf_settings:
+            count = len(selected_items)
+            if has_paused and has_pdf_settings:
+                detail = (
+                    "O progresso pausado e as configura\u00e7\u00f5es de PDF "
+                    "ser\u00e3o descartados."
+                )
+            elif has_paused:
+                detail = "O progresso pausado ser\u00e1 descartado."
+            else:
+                detail = "As configura\u00e7\u00f5es de PDF ser\u00e3o descartadas."
+            if count == 1:
+                prompt = f"Deseja remover 1 livro selecionado da fila? {detail}"
+            else:
+                prompt = f"Deseja remover {count} livros selecionados da fila? {detail}"
+            if not messagebox.askyesno("Confirmar", prompt, default=messagebox.NO):
+                return
+            if self.queue_running or getattr(self, "queue_checking", False):
+                return
         self.book_queue = [
             item for i, item in enumerate(self.book_queue) if i not in selected
         ]
@@ -2748,29 +2780,64 @@ class TranslatorApp(tk.Tk):
             self._refresh_completed_view()
 
     def on_close(self):
+        gdrive_uploading = bool(getattr(self, "gdrive_uploading", False))
+        gdrive_note = (
+            "\n\nUm envio para o Google Drive tamb\u00e9m est\u00e1 em andamento "
+            "e ser\u00e1 interrompido."
+            if gdrive_uploading
+            else ""
+        )
         if self.queue_running:
             if not messagebox.askyesno(
                 "Fechar aplicativo",
                 "A fila de tradu\u00e7\u00e3o ainda est\u00e1 em andamento.\n\n"
                 "Deseja pausar o progresso atual e fechar o aplicativo?\n"
-                "(Seus livros pendentes e pausados continuar\u00e3o salvos ao reabrir)",
+                "(Seus livros pendentes e pausados continuar\u00e3o salvos ao reabrir)"
+                f"{gdrive_note}",
             ):
                 return
             self.pause_requested = True
-            proc = self.running_proc
+            proc = getattr(self, "running_proc", None)
             if proc and proc.poll() is None:
+                progress_lbl = getattr(self, "progress_lbl", None)
+                if progress_lbl is not None:
+                    try:
+                        progress_lbl.configure(text="Pausando e salvando progresso...")
+                    except Exception:
+                        pass
+                update_idle = getattr(self, "update_idletasks", None)
+                if callable(update_idle):
+                    try:
+                        update_idle()
+                    except Exception:
+                        pass
                 try:
                     if hasattr(signal, "CTRL_BREAK_EVENT"):
                         proc.send_signal(signal.CTRL_BREAK_EVENT)
                     else:
                         proc.terminate()
                 except Exception:
-                    pass
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                wait_fn = getattr(proc, "wait", None)
+                if callable(wait_fn):
+                    try:
+                        wait_fn(timeout=CLOSE_WAIT_TIMEOUT_S)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
         elif getattr(self, "sample_running", False):
             if not messagebox.askyesno(
                 "Fechar aplicativo",
                 "Uma amostra de PDF ainda est\u00e1 em andamento.\n\n"
-                "Deseja interromper a amostra e fechar o aplicativo?",
+                "Deseja interromper a amostra e fechar o aplicativo?"
+                f"{gdrive_note}",
             ):
                 return
             proc = getattr(self, "running_proc", None)
@@ -2779,6 +2846,21 @@ class TranslatorApp(tk.Tk):
                     proc.terminate()
                 except Exception:
                     pass
+        elif getattr(self, "queue_checking", False):
+            if not messagebox.askyesno(
+                "Fechar aplicativo",
+                "A verifica\u00e7\u00e3o de requisitos do PDF ainda est\u00e1 em andamento.\n\n"
+                "Deseja interromper a verifica\u00e7\u00e3o e fechar o aplicativo?"
+                f"{gdrive_note}",
+            ):
+                return
+        elif gdrive_uploading:
+            if not messagebox.askyesno(
+                "Fechar aplicativo",
+                "Um envio para o Google Drive ainda est\u00e1 em andamento.\n\n"
+                "Deseja interromper o envio e fechar o aplicativo?",
+            ):
+                return
         save_queue_state(self.book_queue)
         save_completed_state(self.completed_books)
         TranslatorApp._save_prefs(self)
