@@ -177,7 +177,7 @@ Você também pode acionar o script Python diretamente com argumentos detalhados
 | `--book_name` | Caminho do livro (`.epub`, `.pdf`, `.txt`, `.md`, `.srt`) |
 | `--api_format` | Motor de tradução: `codex`, `openai`, `gemini`, `google`, `anthropic`, `groq`, `xai`, `qwen` |
 | `--model` / `-m` | Identificador do modelo (ex.: `gpt-6-luna`, `gpt-5-mini`, `gemini-2.5-flash`) |
-| `--effort` | Esforço de raciocínio para modelos compatíveis: `low`, `medium`, `high`, `max` |
+| `--effort` / `--reasoning_effort` | Esforço de raciocínio para modelos compatíveis: `low`, `medium`, `high`, `xhigh`, `max` |
 | `--to-epub` | Transforma PDFs em EPUBs fluidos com TOC e capítulos (novo no upstream!) |
 | `--pdf-parser` | Motor de PDF: `datalab` (nuvem, sem GPU) ou `docling` (local) |
 | `--batch-api` | Envio em lote com 50% de desconto na Anthropic (Claude) |
@@ -187,6 +187,69 @@ Você também pode acionar o script Python diretamente com argumentos detalhados
 | `--single_translate` | Gera apenas o livro traduzido (sem manter o parágrafo original lado a lado) |
 | `--resume` | Retoma o trabalho exatamente de onde parou em caso de interrupção |
 | `--test` | Traduz apenas os primeiros parágrafos para smoke test rápido |
+
+<details>
+<summary>Referência completa das demais opções da CLI</summary>
+
+| Argumento | Descrição |
+|---|---|
+| `--source_lang` | Idioma de origem (padrão: `auto`) |
+| `--no_disclosure` | Omite a nota de tradução por IA no livro gerado e desativa `--translation-metadata` |
+| `--translation-metadata` | Grava `bbm_translation_metadata.json` no EPUB com modelo, data e hash do glossário |
+| `--translate-tags` | Lista separada por vírgulas de tags EPUB a traduzir (padrão: `p`) |
+| `--exclude-translate-tags` | Tags ancestrais EPUB excluídas da tradução (padrão: `sup,code`) |
+| `--allow_navigable_strings` | Inclui strings soltas sem tag no EPUB (redundante no modo plan) |
+| `--only_filelist` | Traduz apenas os arquivos internos do EPUB listados (separados por vírgula) |
+| `--exclude_filelist` | Exclui os arquivos internos do EPUB listados (separados por vírgula) |
+| `--translation_style` | Estilo CSS aplicado aos blocos traduzidos no EPUB |
+| `--translation_color` | Atalho de cor CSS para traduções (`--translation_style` tem precedência) |
+| `--pdf_layout` | Layout adicional de saída PDF: `none`, `top-bottom`, `side-by-side` ou `all` |
+| `--pdf-ocr` | Executa OCR em páginas de PDF sem camada de texto no modo `--to-epub` |
+| `--ocr-replace-layer` | Substitui a camada de texto existente do PDF via OCR no modo `--to-epub` |
+| `--no-formula-images` | Mantém fórmulas como marcadores em vez de recortá-las como imagem |
+| `--pdf-image-dpi` | Resolução em DPI das figuras extraídas do PDF (padrão: `200`) |
+| `--img-model` | Modelo de visão para revisar papéis de região de página no `--to-epub` |
+| `--img-base-url` | Endpoint personalizado para `--img-model` |
+| `--img-key` | Chave de API para `--img-base-url` |
+| `--device` | Dispositivo de execução para modelos locais de PDF: `auto`, `cpu`, `cuda`, `mps`, `xpu` |
+| `--ocr-lang` | Idiomas lidos pelo motor de OCR no modo `--to-epub` |
+| `--ocr-engine` | Motor de OCR para `--to-epub`: `auto`, `ocrmac`, `rapidocr`, `easyocr`, `tesseract` |
+| `--pages` | Seleção de páginas do PDF a extrair (ex.: `12-30`, `1,3,5-7`) |
+| `--retranslate` | Retraduz um trecho específico de um EPUB já gerado |
+| `--plan-dry-run` | Gera o plano do EPUB (`_plan.json`) sem traduzir e encerra |
+| `--plan-classify` | Estratégia de triagem do modo plan: `auto`, `none`, `all`, `model`, `agent` |
+| `--classify-base-url` | Endpoint para `--classify-model` quando diferente do endpoint principal |
+| `--classify-key` | Chave de API para `--classify-base-url` |
+| `--classify-min-confidence` | Limiar de confiança (`0` a `1`) para classificadores compatíveis com Jev |
+| `--plan-min-coverage` | Fração mínima de texto selecionado no modo plan (padrão: `0.5`) |
+| `--test_num` | Quantidade de unidades traduzidas no modo `--test` (padrão: `10`) |
+| `--prompt` | Prompt customizado inline ou caminho para arquivo de template |
+| `--temperature` | Temperatura de amostragem para endpoints que aceitam o parâmetro |
+| `--use_context` | Envia parágrafos anteriores como contexto (`window` ou `session`) |
+| `--context_paragraph_limit` | Limite de parágrafos mantidos no histórico do modo `window` |
+| `--context-compact-at` | Orçamento estimado de tokens antes de compactar o histórico de sessão |
+| `--no-context-compact` | Desativa o relatório de handoff ao girar a janela do modo `session` |
+| `--glossary` / `--terminology` | Arquivo de glossário (`termo → tradução`) aplicado à tradução |
+| `--glossary-auto` | Controla aprendizado automático de termos em sessão (`on` ou `off`) |
+| `--accumulated_num` | Orçamento de tokens/caracteres acumulados por lote em EPUB/SRT |
+| `--max-batch-units` | Máximo de unidades por requisição no modo plan de EPUB |
+| `--batch_size` | Quantidade de linhas/parágrafos por requisição em TXT, Markdown e PDF texto |
+| `--block_size` | Agrupa parágrafos em blocos delimitados antes de traduzir |
+| `--sentence_mode` | Traduz parágrafos de EPUB frase por frase (incompatível com modo plan) |
+| `--parallel-workers` | Número de workers paralelos para capítulos EPUB ou seções Markdown |
+| `--batch` | Envia trabalho via ChatGPT Batch API (recusado em EPUB) |
+| `--batch-use` | Consome resultado de um lote enviado anteriormente com `--batch` |
+| `--extra_body` | Objeto JSON com campos extras enviados no corpo das requisições |
+| `--extra_headers` | Objeto JSON com cabeçalhos HTTP extras enviados nas requisições |
+| `--quiet` | Suprime barras de progresso e ecos de parágrafos |
+| `--proxy` | Define a URL de proxy HTTP/HTTPS para a execução |
+| `--api_base` | URL base personalizada da API |
+| `--key` / `--api_key` | Chave de API (ou várias separadas por vírgula para rotação) |
+| `--model_list` | Lista de modelos separados por vírgula para rotação |
+| `--interval` | Pausa em segundos entre requisições (usada pela rota `gemini`) |
+| `--provider` | Nome de um provider configurado em `bbm_providers.json` ou `~/.bbm/providers.json` |
+
+</details>
 
 ---
 

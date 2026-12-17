@@ -515,6 +515,14 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
   python3 make_book.py --book_name book.epub --no-thinking
   ```
 
+- `--effort` / `--reasoning_effort`:
+
+  为支持推理力度的模型指定推理级别（`low`、`medium`、`high`、`xhigh`、`max`）。两个参数等价。
+
+  ```shell
+  python3 make_book.py --book_name book.epub --effort high
+  ```
+
 - `--extra_body`:
 
   以 JSON 字符串向 ChatGPT/OpenAI 衍生请求路径透传额外参数，包括 OpenAI 请求格式的
