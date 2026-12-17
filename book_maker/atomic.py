@@ -51,6 +51,28 @@ def atomic_write_bytes(path, data, mode=None):
         raise
 
 
+def append_bytes(path, data):
+    """Append `data` to `path` and fsync, rolling back on write error."""
+    path = Path(path)
+    existed = path.exists()
+    prev_size = path.stat().st_size if existed else 0
+    try:
+        with open(path, "ab") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        try:
+            if existed:
+                with open(path, "r+b") as handle:
+                    handle.truncate(prev_size)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def atomic_write_with(path, write):
     """Let `write(temporary_path)` produce the file, then publish it once.
 

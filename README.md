@@ -242,6 +242,71 @@ git push origin main
 
 ---
 
+## 🧾 Referência de opções de linha de comando
+
+Lista de todas as opções longas aceitas pela CLI. Para a descrição de cada uma, rode `python -m book_maker.cli --help`.
+
+```text
+--accumulated_num
+--allow_navigable_strings
+--api_base
+--api_key
+--batch
+--batch-use
+--batch_size
+--block_size
+--classify-base-url
+--classify-key
+--classify-min-confidence
+--context-compact-at
+--context_paragraph_limit
+--device
+--exclude-translate-tags
+--exclude_filelist
+--extra_body
+--extra_headers
+--glossary
+--glossary-auto
+--img-base-url
+--img-key
+--img-model
+--interval
+--key
+--max-batch-units
+--model_list
+--no-context-compact
+--no-formula-images
+--no_disclosure
+--ocr-engine
+--ocr-lang
+--ocr-replace-layer
+--only_filelist
+--pages
+--parallel-workers
+--pdf-image-dpi
+--pdf-ocr
+--pdf_layout
+--plan-classify
+--plan-dry-run
+--plan-min-coverage
+--prompt
+--provider
+--proxy
+--quiet
+--reasoning_effort
+--retranslate
+--sentence_mode
+--source_lang
+--temperature
+--terminology
+--test_num
+--translate-tags
+--translation-metadata
+--translation_color
+--translation_style
+--use_context
+```
+
 ## 📄 Licença
 
 Distribuído sob a licença **MIT**, originalmente outorgada por [yihong0618](https://github.com/yihong0618). Consulte o arquivo [LICENSE](LICENSE) para obter detalhes.
