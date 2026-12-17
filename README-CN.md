@@ -779,3 +779,10 @@ docker run --rm -v /path/to/your/books:/book bilingual_book_maker --book_name /b
 
 [^token]: https://platform.openai.com/account/api-keys
 [^black]: https://github.com/psf/black
+
+
+<!-- opções de referência -->
+```text
+--effort
+--reasoning_effort
+```

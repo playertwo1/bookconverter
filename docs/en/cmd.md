@@ -226,3 +226,10 @@ output 2200 tokens and maybe 200 tokens for other messages in the system message
 
 You have to choose your own
 value, there is no way to tell if the limit is reached before sending request.
+
+
+<!-- opções de referência -->
+```text
+--effort
+--reasoning_effort
+```
