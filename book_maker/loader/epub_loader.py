@@ -4063,6 +4063,11 @@ class EPUBBookLoader(BaseBookLoader):
             sys.exit(1)
 
     def _checkpoint_payload(self, job_ids, translations):
+        run_fingerprint = (
+            self._resume_run_fingerprint
+            if self._resume_run_fingerprint is not None
+            else self._run_fingerprint()
+        )
         payload = {
             "version": self.CHECKPOINT_VERSION,
             "order": self.CHECKPOINT_ORDER,
@@ -4070,13 +4075,18 @@ class EPUBBookLoader(BaseBookLoader):
             "translations": translations,
             # job ids bind a slot to its source text; this binds its
             # contents to the language, prompt and model that wrote them
-            "run_fingerprint": self._run_fingerprint(),
+            "run_fingerprint": run_fingerprint,
         }
-        if self._plan_mode and self._plan_fingerprint:
+        plan_fingerprint = (
+            self._plan_fingerprint
+            if self._plan_mode and self._plan_fingerprint
+            else self._resume_plan_fingerprint
+        )
+        if plan_fingerprint:
             # job ids bind the slots to the book's text; the plan
             # fingerprint binds them to the decisions that produced the
             # unit list, which the same text can change between runs
-            payload["plan_fingerprint"] = self._plan_fingerprint
+            payload["plan_fingerprint"] = plan_fingerprint
         return payload
 
     @staticmethod
@@ -4308,9 +4318,16 @@ class EPUBBookLoader(BaseBookLoader):
                 raise ValueError(
                     "Cannot save EPUB progress before planning translation jobs"
                 )
-            if compact:
+            needs_base_snapshot = compact or (
+                not self._checkpoint_base_initialized and last_saved > 0
+            )
+            if needs_base_snapshot:
                 completed_job_ids = self._planned_job_ids[:count]
                 translations_snapshot = list(self.p_to_save[:count])
+            else:
+                completed_job_ids = None
+                translations_snapshot = None
+            if compact:
                 slice_start = 0
                 delta_job_ids = None
                 delta_translations = None
@@ -4318,8 +4335,6 @@ class EPUBBookLoader(BaseBookLoader):
                 slice_start = last_saved
                 delta_job_ids = self._planned_job_ids[slice_start:count]
                 delta_translations = self.p_to_save[slice_start:count]
-                completed_job_ids = None
-                translations_snapshot = None
         with self._checkpoint_io_lock:
             if compact:
                 if count < self._last_saved_progress:
@@ -4351,6 +4366,16 @@ class EPUBBookLoader(BaseBookLoader):
                 return
             try:
                 if not self._checkpoint_base_initialized:
+                    if self._last_saved_progress > 0:
+                        base_payload = self._checkpoint_payload(
+                            completed_job_ids, translations_snapshot
+                        )
+                        atomic_write_bytes(self.bin_path, pickle.dumps(base_payload))
+                        Path(self.delta_path).unlink(missing_ok=True)
+                        self._checkpoint_base_initialized = True
+                        self._last_saved_progress = count
+                        self._last_save_monotonic = time.monotonic()
+                        return
                     base_payload = self._checkpoint_payload([], [])
                     atomic_write_bytes(self.bin_path, pickle.dumps(base_payload))
                     Path(self.delta_path).unlink(missing_ok=True)

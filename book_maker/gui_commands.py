@@ -1,5 +1,6 @@
 """Pure non-Tk command building, artifact cleanup, and Google Drive upload helpers."""
 
+from dataclasses import dataclass, field
 import inspect
 import json
 import os
@@ -191,6 +192,249 @@ def build_translate_command(
                 cmd.extend(["--batch_size", "20"])
 
     return cmd
+
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_PLAN_HEADER_RE = re.compile(
+    r"Translation plan:\s*(\d+)\s+documents?,\s*(\d+)\s+chars,\s*coverage\s+([\d.]+)%",
+    re.IGNORECASE,
+)
+_PLAN_SKIPPED_RE = re.compile(r"skipped characters:\s*(.+)", re.IGNORECASE)
+_PLAN_BATCHES_RE = re.compile(
+    r"batches:\s*(\d+)\s+unit\(s\)\s+in\s+(\d+)\s+request\(s\)(?:\s*\((.+)\))?",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class PlanDryRunSummary:
+    """Resumo estruturado da saida do CLI --plan-dry-run."""
+
+    raw_output: str
+    documents: int | None = None
+    total_chars: int | None = None
+    coverage_pct: float | None = None
+    skipped_summary: str = ""
+    skipped_totals: dict[str, int] = field(default_factory=dict)
+    batched_units: int | None = None
+    estimated_requests: int | None = None
+    batch_limit: str = ""
+    fixed_layout_warning: str = ""
+    plan_table: str = ""
+
+
+def _normalize_csv_arg(value):
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        parts = [part.strip() for part in value.split(",") if part.strip()]
+    else:
+        parts = [str(part).strip() for part in value if str(part).strip()]
+    return ",".join(parts)
+
+
+def build_plan_dry_run_command(
+    python_exe,
+    book_path,
+    engine="",
+    lang="pt-br",
+    model=None,
+    prompt_arg=None,
+    batch_api=False,
+    optimize_batches=True,
+    only_filelist=None,
+    exclude_filelist=None,
+    exclude_translate_tags=None,
+    context_mode=None,
+    accumulated_num=None,
+    max_batch_units=None,
+    poetry_group_size=None,
+    base_dir=None,
+):
+    """Monta a linha de comando sem custo (--plan-dry-run) para um EPUB.
+
+    Nunca inclui credenciais (--key) e repassa filtros, tags excluidas, modo
+    de contexto e configuracoes de lote da GUI.
+    """
+    root = base_dir or BASE_DIR
+    cmd = [
+        python_exe,
+        os.path.join(root, "make_book.py"),
+        "--book_name",
+        book_path,
+        "--plan-dry-run",
+        "--language",
+        lang or "pt-br",
+    ]
+
+    eng = str(engine or "")
+    caps = engine_capabilities(eng)
+    ext = os.path.splitext(str(book_path or ""))[1].lower()
+    resolved_model = str(model or "").strip()
+
+    if "Codex" in eng:
+        cmd.extend(["--api_format", "codex"])
+    elif "Gemini" in eng:
+        cmd.extend(["--api_format", "gemini"])
+    elif "Gr\u00e1tis" in eng or "Gratis" in eng:
+        cmd.extend(["--api_format", "google"])
+    elif "OpenAI" in eng:
+        cmd.extend(["--api_format", "openai"])
+    elif "Claude" in eng:
+        cmd.extend(["--api_format", "anthropic"])
+        if not resolved_model:
+            resolved_model = "claude-sonnet-5"
+
+    if resolved_model and not ("Gr\u00e1tis" in eng or "Gratis" in eng):
+        cmd.extend(["--model", resolved_model])
+
+    resolved_prompt = resolve_prompt_arg(prompt_arg, base_dir=root)
+    if resolved_prompt and caps["prompt"]:
+        cmd.extend(["--prompt", resolved_prompt])
+
+    if batch_api and caps["batch_api"] and ext == ".epub":
+        cmd.append("--batch-api")
+
+    only_csv = _normalize_csv_arg(only_filelist)
+    if only_csv:
+        cmd.extend(["--only_filelist", only_csv])
+
+    exclude_csv = _normalize_csv_arg(exclude_filelist)
+    if exclude_csv:
+        cmd.extend(["--exclude_filelist", exclude_csv])
+
+    exclude_tags_csv = _normalize_csv_arg(exclude_translate_tags)
+    if exclude_tags_csv:
+        cmd.extend(["--exclude_translate_tags", exclude_tags_csv])
+
+    ctx = str(context_mode or "").strip()
+    if ctx:
+        cmd.extend(["--use_context", ctx])
+
+    if poetry_group_size is not None and str(poetry_group_size).strip():
+        cmd.extend(["--poetry-group-size", str(poetry_group_size).strip()])
+
+    has_explicit_batch_units = (
+        max_batch_units is not None and str(max_batch_units).strip() != ""
+    )
+    has_explicit_accumulated = (
+        accumulated_num is not None and str(accumulated_num).strip() != ""
+    )
+
+    if has_explicit_batch_units:
+        cmd.extend(["--max-batch-units", str(max_batch_units).strip()])
+    if has_explicit_accumulated:
+        cmd.extend(["--accumulated_num", str(accumulated_num).strip()])
+
+    if optimize_batches and ext == ".epub":
+        is_llm = any(x in eng for x in ("Codex", "OpenAI", "Gemini", "Claude"))
+        if is_llm:
+            if not has_explicit_batch_units:
+                cmd.extend(["--max-batch-units", "32"])
+            if not has_explicit_accumulated and "Codex" in eng:
+                cmd.extend(["--accumulated_num", "2400"])
+
+    return cmd
+
+
+def parse_plan_dry_run_output(output_text):
+    """Extrai metricas e avisos da saida textual de --plan-dry-run."""
+    clean = _ANSI_ESCAPE_RE.sub("", str(output_text or "")).replace("\r\n", "\n")
+    lines = clean.splitlines()
+
+    documents = None
+    total_chars = None
+    coverage_pct = None
+    skipped_summary = ""
+    skipped_totals = {}
+    batched_units = None
+    estimated_requests = None
+    batch_limit = ""
+    fixed_layout_lines = []
+
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        stripped = line.strip()
+
+        if not fixed_layout_lines and (
+            "fixed-layout" in stripped.lower() or "pre-paginated" in stripped.lower()
+        ):
+            fixed_layout_lines.append(stripped)
+            # Junta linhas de continuacao caso o rich tenha quebrado o aviso em 80 colunas.
+            look = idx + 1
+            while look < len(lines):
+                nxt = lines[look].strip()
+                if not nxt or nxt.lower().startswith(
+                    (
+                        "plan grouping:",
+                        "translation plan:",
+                        "note:",
+                        "warning:",
+                        "signature",
+                        "batches:",
+                    )
+                ):
+                    break
+                fixed_layout_lines.append(nxt)
+                look += 1
+            idx = look
+            continue
+
+        header_match = _PLAN_HEADER_RE.search(stripped)
+        if header_match:
+            documents = int(header_match.group(1))
+            total_chars = int(header_match.group(2))
+            coverage_pct = float(header_match.group(3))
+            idx += 1
+            continue
+
+        skipped_match = _PLAN_SKIPPED_RE.search(stripped)
+        if skipped_match:
+            skipped_summary = skipped_match.group(1).strip()
+            for part in skipped_summary.split(","):
+                if "=" in part:
+                    key, val = part.split("=", 1)
+                    key = key.strip()
+                    try:
+                        skipped_totals[key] = int(val.strip())
+                    except ValueError:
+                        pass
+            idx += 1
+            continue
+
+        batches_match = _PLAN_BATCHES_RE.search(stripped)
+        if batches_match:
+            batched_units = int(batches_match.group(1))
+            estimated_requests = int(batches_match.group(2))
+            batch_limit = (batches_match.group(3) or "").strip()
+            idx += 1
+            continue
+
+        idx += 1
+
+    fixed_layout_warning = " ".join(fixed_layout_lines).strip()
+
+    # Extrai o bloco principal do plano (a partir de "Translation plan:" se existir).
+    table_start = next(
+        (i for i, ln in enumerate(lines) if ln.strip().startswith("Translation plan:")),
+        0,
+    )
+    plan_table = "\n".join(lines[table_start:]).strip() or clean.strip()
+
+    return PlanDryRunSummary(
+        raw_output=clean.strip(),
+        documents=documents,
+        total_chars=total_chars,
+        coverage_pct=coverage_pct,
+        skipped_summary=skipped_summary,
+        skipped_totals=skipped_totals,
+        batched_units=batched_units,
+        estimated_requests=estimated_requests,
+        batch_limit=batch_limit,
+        fixed_layout_warning=fixed_layout_warning,
+        plan_table=plan_table,
+    )
 
 
 def build_pdf_epub_translate_command(
