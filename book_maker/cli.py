@@ -12,6 +12,12 @@ from urllib.parse import urlparse
 from rich import print
 from rich.markup import escape
 
+from book_maker.cli_metadata import (
+    DEFAULT_MODELS,
+    FORMAT_ENV_KEYS,
+    MODEL_EXAMPLES,
+    REASONING_EFFORT_CHOICES,
+)
 from book_maker.glossary import Glossary
 from book_maker.loader import BOOK_LOADER_DICT
 from book_maker.legacy_cli import translate_legacy_argv
@@ -134,21 +140,6 @@ def language_guidance(spec):
     )
 
 
-# Where each format looks for a key when --key is absent. $BBM_API_KEY is the
-# one this project asks for; the rest are the variables people already have
-# exported for that vendor.
-FORMAT_ENV_KEYS = {
-    "openai": ("BBM_API_KEY", "OPENAI_API_KEY", "BBM_OPENAI_API_KEY"),
-    "anthropic": ("BBM_API_KEY", "ANTHROPIC_API_KEY", "BBM_CLAUDE_API_KEY"),
-    "gemini": ("BBM_API_KEY", "BBM_GOOGLE_GEMINI_KEY", "GEMINI_API_KEY"),
-    "qwen": ("BBM_API_KEY", "BBM_QWEN_API_KEY", "DASHSCOPE_API_KEY"),
-    "groq": ("BBM_API_KEY", "BBM_GROQ_API_KEY", "GROQ_API_KEY"),
-    "xai": ("BBM_API_KEY", "BBM_XAI_API_KEY", "XAI_API_KEY"),
-    "litellm": ("BBM_API_KEY", "BBM_LITELLM_API_KEY", "LITELLM_MASTER_KEY"),
-    "caiyun": ("BBM_API_KEY", "BBM_CAIYUN_API_KEY"),
-    "deepl": ("BBM_API_KEY", "BBM_DEEPL_API_KEY"),
-}
-
 # Formats that will not work at all without a credential. The others are
 # public endpoints (google, deeplfree, tencent) or carry their own address
 # instead of a key (customapi).
@@ -175,25 +166,6 @@ CONTEXT_AWARE_BOOK_TYPES = ("epub", "md", "markdown", "pdf")
 
 # LLM formats that can resolve a model on their own, so --model is optional.
 MODEL_OPTIONAL_FORMATS = ("codex",)
-
-# The model a format falls back to when the command names none. The anthropic
-# format asks for an id; the other three name what their own route used to
-# run by default, so `--api_format gemini` alone is a working command.
-DEFAULT_MODELS = {
-    "openai": "gpt-6-luna",
-    "gemini": "gemini-flash-latest",
-    "qwen": "qwen-mt-turbo",
-}
-
-# One id each endpoint actually serves, for the "--model is required"
-# message. Naming a model from the wrong vendor there sends the reader to
-# an id that endpoint will refuse.
-MODEL_EXAMPLES = {
-    "anthropic": "claude-sonnet-4-6",
-    "groq": "llama-3.3-70b-versatile",
-    "xai": "grok-4.3",
-    "litellm": "<the model_name in your proxy's config>",
-}
 
 
 def infer_api_format(api_base, model=""):
@@ -2922,9 +2894,10 @@ off. Minimum 1.
         "--reasoning_effort",
         dest="reasoning_effort",
         type=str,
-        choices=["low", "medium", "high", "xhigh", "max"],
+        choices=list(REASONING_EFFORT_CHOICES),
         default=None,
-        help="reasoning effort for reasoning models (low, medium, high, xhigh, max)",
+        help="reasoning effort for reasoning models "
+        f"({', '.join(REASONING_EFFORT_CHOICES)})",
     )
     parser.add_argument(
         "--extra_body",
