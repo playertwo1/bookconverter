@@ -122,6 +122,8 @@ ACTION_BTN_STOP_BG = "#c62828"
 ACTION_BTN_STOP_FG = "white"
 ACTION_BTN_SAMPLE_BG = "#ffffff"
 ACTION_BTN_SAMPLE_FG = "#005cba"
+ACTION_BTN_PLAN_BG = "#ffffff"
+ACTION_BTN_PLAN_FG = "#37474f"
 
 
 @dataclass(frozen=True)
@@ -143,6 +145,12 @@ class RunConfig:
     prompt_arg: str = ""
     test_num: int = SAMPLE_PARAGRAPHS_DEFAULT
     batch_api: bool = False
+    only_filelist: str = ""
+    exclude_filelist: str = ""
+    exclude_translate_tags: str = ""
+    context_mode: str = ""
+    accumulated_num: int | None = None
+    max_batch_units: int | None = None
 
 
 _UNSET = object()
@@ -911,6 +919,38 @@ def save_completed_state(
             error_callback=error_callback,
             error_log_path=error_log_path,
         )
+
+
+def is_epub_path(path):
+    """Retorna True se o caminho aponta para um arquivo EPUB."""
+    return bool(path and str(path).strip().lower().endswith(".epub"))
+
+
+def resolve_plan_preview_target(book_queue, selection=()):
+    """Resolve o item EPUB alvo para a previa de plano (--plan-dry-run).
+
+    Usa o item selecionado na fila quando houver selecao valida; caso contrario,
+    usa o primeiro item da fila. Retorna ``(item, "")`` quando elegivel ou
+    ``(None, motivo)`` para exibir no tooltip/aviso.
+    """
+    items = list(book_queue or ())
+    if not items:
+        return None, "Adicione um arquivo EPUB \u00e0 fila para visualizar o plano."
+    valid_sel = [
+        int(idx)
+        for idx in (selection or ())
+        if isinstance(idx, int) and 0 <= idx < len(items)
+    ]
+    target = items[valid_sel[0]] if valid_sel else items[0]
+    path = target.get("path", "") if isinstance(target, dict) else ""
+    if is_epub_path(path):
+        return target, ""
+    ext = os.path.splitext(str(path))[1].upper().lstrip(".")
+    suffix = f" ({ext})" if ext else ""
+    return (
+        None,
+        f"A pr\u00e9via do plano (--plan-dry-run) aplica-se apenas a arquivos EPUB{suffix}.",
+    )
 
 
 def checkpoint_path_for(book_path):

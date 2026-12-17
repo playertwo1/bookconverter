@@ -479,3 +479,277 @@ class SamplePreviewDialog(tk.Toplevel):
             messagebox.showerror(
                 "Erro", f"Não foi possível abrir a pasta:\n{err}", parent=self
             )
+
+
+class WidgetTooltip:
+    """Tooltip leve para widgets Tk (funciona tambem quando desabilitado)."""
+
+    def __init__(self, widget, text="", delay_ms=350):
+        self.widget = widget
+        self.text = str(text or "")
+        self.delay_ms = int(delay_ms)
+        self._after_id = None
+        self._tip_window = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
+
+    def set_text(self, text):
+        self.text = str(text or "")
+        if not self.text:
+            self._hide()
+
+    def _schedule(self, _event=None):
+        self._cancel_scheduled()
+        if not self.text:
+            return
+        try:
+            self._after_id = self.widget.after(self.delay_ms, self._show)
+        except Exception:
+            self._after_id = None
+
+    def _cancel_scheduled(self):
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+
+    def _show(self):
+        self._after_id = None
+        if not self.text or self._tip_window is not None:
+            return
+        try:
+            if not self.widget.winfo_exists():
+                return
+            x = self.widget.winfo_rootx() + 12
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        except Exception:
+            return
+        tip = tk.Toplevel(self.widget)
+        tip.wm_overrideredirect(True)
+        tip.wm_geometry(f"+{x}+{y}")
+        lbl = tk.Label(
+            tip,
+            text=self.text,
+            justify=tk.LEFT,
+            background="#fffbe6",
+            foreground="#2b2b2b",
+            relief=tk.SOLID,
+            borderwidth=1,
+            font=("Segoe UI", 8),
+            padx=6,
+            pady=4,
+            wraplength=320,
+        )
+        lbl.pack()
+        self._tip_window = tip
+
+    def _hide(self, _event=None):
+        self._cancel_scheduled()
+        tip = self._tip_window
+        self._tip_window = None
+        if tip is not None:
+            try:
+                tip.destroy()
+            except Exception:
+                pass
+
+
+def _format_int_br(value):
+    if value is None:
+        return "—"
+    return f"{int(value):,}".replace(",", ".")
+
+
+class PlanPreviewDialog(tk.Toplevel):
+    """Modal somente leitura exibindo o relatorio de --plan-dry-run."""
+
+    def __init__(self, app, book_path, summary):
+        super().__init__(app)
+        self.app = app
+        self.book_path = str(book_path or "")
+        if isinstance(summary, str):
+            summary = gui_commands.parse_plan_dry_run_output(summary)
+        self.summary = summary
+        self.fixed_layout_banner = None
+
+        self.title("Prévia do Plano de Tradução (Custo Zero)")
+        self.geometry("760x560")
+        self.minsize(600, 420)
+        self.resizable(True, True)
+        self.transient(app)
+        self.grab_set()
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+
+        body = ttk.Frame(self, padding=14)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        header_frame = ttk.Frame(body)
+        header_frame.pack(fill=tk.X, pady=(0, 8))
+        book_label = os.path.basename(self.book_path) if self.book_path else "EPUB"
+        ttk.Label(
+            header_frame,
+            text=f"Plano de tradução: {book_label}",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(anchor=tk.W)
+        ttk.Label(
+            header_frame,
+            text=(
+                "Análise local (--plan-dry-run) — nenhuma chamada de API, "
+                "nenhuma chave necessária e nenhum crédito consumido."
+            ),
+            foreground="#555555",
+            wraplength=720,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(2, 0))
+
+        if self.summary.fixed_layout_warning:
+            banner = tk.Frame(
+                body,
+                bg="#fff3cd",
+                highlightbackground="#e0a800",
+                highlightthickness=1,
+                padx=10,
+                pady=8,
+            )
+            banner.pack(fill=tk.X, pady=(0, 10))
+            tk.Label(
+                banner,
+                text="\u26a0 Aviso: EPUB de layout fixo (pre-paginated)",
+                font=("Segoe UI", 9, "bold"),
+                bg="#fff3cd",
+                fg="#664d03",
+                anchor=tk.W,
+            ).pack(fill=tk.X)
+            tk.Label(
+                banner,
+                text=self.summary.fixed_layout_warning,
+                font=("Segoe UI", 9),
+                bg="#fff3cd",
+                fg="#664d03",
+                justify=tk.LEFT,
+                wraplength=700,
+                anchor=tk.W,
+            ).pack(fill=tk.X, pady=(2, 0))
+            self.fixed_layout_banner = banner
+
+        summary_box = ttk.LabelFrame(body, text="Resumo do Plano", padding=10)
+        summary_box.pack(fill=tk.X, pady=(0, 10))
+        for col in range(5):
+            summary_box.columnconfigure(col, weight=1)
+
+        docs_val = _format_int_br(self.summary.documents)
+        chars_val = _format_int_br(self.summary.total_chars)
+        cov_val = (
+            f"{self.summary.coverage_pct:.1f}%"
+            if self.summary.coverage_pct is not None
+            else "—"
+        )
+        skipped_val = self.summary.skipped_summary or "0 (nenhum)"
+        req_val = _format_int_br(self.summary.estimated_requests)
+
+        metrics = [
+            ("documents", "Documentos", docs_val),
+            ("chars", "Caracteres", chars_val),
+            ("coverage", "Cobertura", cov_val),
+            ("skipped", "Caracteres ignorados", skipped_val),
+            ("requests", "Requisições estimadas", req_val),
+        ]
+        self.metrics_labels = {}
+        for col, (key, title, val) in enumerate(metrics):
+            cell = ttk.Frame(summary_box, padding=(4, 0))
+            cell.grid(row=0, column=col, sticky="nsew")
+            ttk.Label(
+                cell, text=title, foreground="#555555", font=("Segoe UI", 8)
+            ).pack(anchor=tk.W)
+            val_lbl = ttk.Label(
+                cell,
+                text=val,
+                font=("Segoe UI", 10, "bold"),
+                wraplength=150,
+                justify=tk.LEFT,
+            )
+            val_lbl.pack(anchor=tk.W, pady=(2, 0))
+            self.metrics_labels[key] = val_lbl
+
+        if self.summary.batched_units is not None or self.summary.batch_limit:
+            detail_parts = []
+            if self.summary.batched_units is not None:
+                detail_parts.append(
+                    f"{_format_int_br(self.summary.batched_units)} unidade(s) agrupadas"
+                )
+            if self.summary.batch_limit:
+                detail_parts.append(f"limite: {self.summary.batch_limit}")
+            ttk.Label(
+                summary_box,
+                text=" · ".join(detail_parts),
+                foreground="#555555",
+                font=("Segoe UI", 8),
+            ).grid(row=1, column=0, columnspan=5, sticky="w", padx=4, pady=(6, 0))
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        self.btn_copy_report = ttk.Button(
+            btn_row, text="Copiar Relatório", command=self.copy_report
+        )
+        self.btn_copy_report.pack(side=tk.LEFT)
+        self.copy_status_lbl = ttk.Label(
+            btn_row, text="", foreground="#1b6e2d", font=("Segoe UI", 8)
+        )
+        self.copy_status_lbl.pack(side=tk.LEFT, padx=(8, 0))
+        self.btn_close = ttk.Button(btn_row, text="Fechar", command=self.destroy)
+        self.btn_close.pack(side=tk.RIGHT)
+
+        table_frame = ttk.LabelFrame(
+            body, text="Relatório Completo do Plano", padding=6
+        )
+        table_frame.pack(fill=tk.BOTH, expand=True)
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
+
+        self.report_text = tk.Text(
+            table_frame,
+            height=10,
+            wrap=tk.NONE,
+            font=("Consolas", 9),
+            bg="#f8f9fa",
+            fg="#1f2328",
+            relief=tk.FLAT,
+            padx=6,
+            pady=6,
+        )
+        v_scroll = ttk.Scrollbar(
+            table_frame, orient=tk.VERTICAL, command=self.report_text.yview
+        )
+        h_scroll = ttk.Scrollbar(
+            table_frame, orient=tk.HORIZONTAL, command=self.report_text.xview
+        )
+        self.report_text.configure(
+            yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set
+        )
+        self.report_text.grid(row=0, column=0, sticky="nsew")
+        v_scroll.grid(row=0, column=1, sticky="ns")
+        h_scroll.grid(row=1, column=0, sticky="ew")
+
+        report_content = self.summary.raw_output or self.summary.plan_table or ""
+        self.report_text.insert("1.0", report_content)
+        self.report_text.configure(state=tk.DISABLED)
+
+    def copy_report(self):
+        text = self.summary.raw_output or self.summary.plan_table or ""
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.update_idletasks()
+        self.copy_status_lbl.configure(text="Relatório copiado!")
+
+    def destroy(self):
+        if getattr(self.app, "_plan_preview_dialog", None) is self:
+            self.app._plan_preview_dialog = None
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        super().destroy()
