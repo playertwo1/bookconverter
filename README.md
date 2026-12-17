@@ -188,6 +188,70 @@ Você também pode acionar o script Python diretamente com argumentos detalhados
 | `--resume` | Retoma o trabalho exatamente de onde parou em caso de interrupção |
 | `--test` | Traduz apenas os primeiros parágrafos para smoke test rápido |
 
+<details>
+<summary>📋 Ver todos os argumentos avançados da CLI</summary>
+
+| Argumento | Descrição |
+|---|---|
+| `--source_lang` | Idioma de origem do texto (padrão: `auto`) |
+| `--key` / `--api_key` | Chave de API (use vírgula para rotacionar múltiplas chaves) |
+| `--api_base` | URL base personalizada do endpoint compatível |
+| `--provider` | Nome de um provedor configurado em `bbm_providers.json` ou `~/.bbm/providers.json` |
+| `--model_list` | Lista de modelos separados por vírgula para rotação |
+| `--reasoning_effort` | Alias de `--effort` (`low`, `medium`, `high`, `xhigh`, `max`) |
+| `--test_num` | Quantidade de unidades/parágrafos traduzidos no modo `--test` (padrão: `10`) |
+| `--prompt` | Prompt personalizado ou caminho para arquivo de template (`user`, `system`, `style`) |
+| `--temperature` | Temperatura de amostragem do modelo (padrão: `1.0`) |
+| `--interval` | Pausa em segundos entre requisições (ex.: rota `gemini`) |
+| `--proxy` | URL de proxy HTTP/HTTPS para as requisições |
+| `--quiet` | Oculta barras de progresso e pré-visualizações de parágrafos |
+| `--extra_body` | Campos JSON extras adicionados ao corpo de cada requisição |
+| `--extra_headers` | Cabeçalhos HTTP extras em formato JSON |
+| `--use_context` | Envia parágrafos anteriores como contexto (`window` ou `session`) |
+| `--context_paragraph_limit` | Limite de parágrafos de histórico no modo `window` |
+| `--context-compact-at` | Orçamento estimado de tokens para compactação de histórico no modo `session` |
+| `--no-context-compact` | Desativa o relatório de handoff ao rolar a janela no modo `session` |
+| `--glossary` / `--terminology` | Arquivo de glossário (`termo -> tradução`) aplicado à tradução |
+| `--glossary-auto` | Controla aprendizado automático de termos no modo sessão (`on` ou `off`) |
+| `--accumulated_num` | Orçamento de tokens/caracteres acumulados por requisição (EPUB e SRT) |
+| `--max-batch-units` | Número máximo de unidades agrupadas por requisição no modo plan do EPUB |
+| `--batch_size` | Número de linhas/parágrafos por lote (TXT, Markdown e PDF texto) |
+| `--block_size` | Mescla parágrafos em blocos delimitados para tradução |
+| `--sentence_mode` | Traduz parágrafos de EPUB frase por frase (incompatível com modo plan) |
+| `--parallel-workers` | Número de workers paralelos para capítulos EPUB ou lotes Markdown |
+| `--batch` | Submete trabalho para a ChatGPT Batch API |
+| `--batch-use` | Consome resultado de um lote enviado anteriormente com `--batch` |
+| `--no_disclosure` | Omite a linha de crédito de tradução por IA no EPUB (também desativa `--translation-metadata`) |
+| `--translation-metadata` | Grava `bbm_translation_metadata.json` dentro do EPUB traduzido |
+| `--translate-tags` | Tags HTML/EPUB traduzidas no modo clássico (padrão: `p`) |
+| `--exclude-translate-tags` | Tags ancestrais EPUB excluídas da tradução (padrão: `sup,code`) |
+| `--allow_navigable_strings` | Inclui strings navegáveis soltas no EPUB fora de tags |
+| `--only_filelist` | Lista separada por vírgula dos arquivos internos do EPUB a traduzir |
+| `--exclude_filelist` | Lista separada por vírgula dos arquivos internos do EPUB a ignorar |
+| `--translation_style` | CSS personalizado aplicado aos blocos traduzidos no EPUB |
+| `--translation_color` | Atalho de cor CSS para o texto traduzido no EPUB |
+| `--retranslate` | Retraduz um intervalo específico de um EPUB já gerado |
+| `--plan-dry-run` | Gera e imprime o plano do EPUB (`<livro>_plan.json`) sem traduzir |
+| `--plan-classify` | Estratégia de classificação do modo plan (`auto`, `none`, `all`, `model`, `agent`) |
+| `--classify-base-url` | Endpoint personalizado para o modelo classificador (`--classify-model`) |
+| `--classify-key` | Chave de API dedicada para `--classify-base-url` |
+| `--classify-min-confidence` | Limite mínimo de confiança (0 a 1) para classificadores compatíveis com Jev |
+| `--plan-min-coverage` | Cobertura mínima exigida no plano EPUB (0 a 1; padrão: `0.5`) |
+| `--pdf_layout` | Layout adicional para saída PDF (`none`, `top-bottom`, `side-by-side`, `all`) |
+| `--pdf-ocr` | Ativa OCR em páginas de PDF sem camada de texto no fluxo `--to-epub` |
+| `--ocr-replace-layer` | Substitui a camada de texto existente do PDF pelo resultado do OCR |
+| `--ocr-engine` | Motor de OCR para `--to-epub --pdf-ocr` (`auto`, `ocrmac`, `rapidocr`, `easyocr`, `tesseract`) |
+| `--ocr-lang` | Idiomas de leitura do OCR separados por vírgula |
+| `--no-formula-images` | Mantém fórmulas como placeholders em vez de recortar imagens no `--to-epub` |
+| `--pdf-image-dpi` | Resolução em DPI das figuras extraídas no `--to-epub` (padrão: `200`) |
+| `--img-model` | Modelo de visão para revisar papéis de layout de páginas no `--to-epub` |
+| `--img-base-url` | Endpoint dedicado para `--img-model` |
+| `--img-key` | Chave de API dedicada para `--img-base-url` |
+| `--device` | Dispositivo de execução dos modelos locais de PDF (`auto`, `cpu`, `cuda`, `mps`, `xpu`) |
+| `--pages` | Seleção de páginas do PDF a extrair no `--to-epub` (ex.: `12-30` ou `1,3,5-7`) |
+
+</details>
+
 ---
 
 ## ☁️ Google Drive: Sincronização em Nuvem
