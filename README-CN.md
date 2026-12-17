@@ -517,10 +517,10 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--effort` / `--reasoning_effort`:
 
-  设置推理模型的思考深度，可选值：`low`、`medium`、`high`、`xhigh`、`max`。
+  为支持推理的模型指定推理强度（`low`、`medium`、`high`、`xhigh`、`max`）。
 
   ```shell
-  python3 make_book.py --book_name book.epub --effort medium
+  python3 make_book.py --book_name book.epub --effort high
   ```
 
 - `--extra_body`:

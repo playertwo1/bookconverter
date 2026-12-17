@@ -188,6 +188,17 @@ Você também pode acionar o script Python diretamente com argumentos detalhados
 | `--resume` | Retoma o trabalho exatamente de onde parou em caso de interrupção |
 | `--test` | Traduz apenas os primeiros parágrafos para smoke test rápido |
 
+<details>
+<summary>Referência completa das demais opções da CLI (detalhes em <code>docs/en/cmd.md</code>)</summary>
+
+* **Endpoint, credenciais e modelo:** `--api_base`, `--key`, `--api_key`, `--provider`, `--model_list`, `--source_lang`, `--interval`, `--proxy`, `--reasoning_effort`, `--temperature`, `--extra_body`, `--extra_headers`
+* **Contexto, prompts e glossário:** `--prompt`, `--use_context`, `--context_paragraph_limit`, `--context-compact-at`, `--no-context-compact`, `--glossary`, `--glossary-auto`, `--terminology`
+* **Lotes, concorrência e retomada:** `--accumulated_num`, `--batch_size`, `--block_size`, `--max-batch-units`, `--parallel-workers`, `--batch`, `--batch-use`, `--retranslate`, `--test_num`, `--quiet`
+* **EPUB, filtros e modo plan:** `--translate-tags`, `--exclude-translate-tags`, `--allow_navigable_strings`, `--only_filelist`, `--exclude_filelist`, `--sentence_mode`, `--plan-classify`, `--plan-dry-run`, `--plan-min-coverage`, `--classify-base-url`, `--classify-key`, `--classify-min-confidence`, `--translation_color`, `--translation_style`, `--translation-metadata`, `--no_disclosure`
+* **PDF, OCR e imagens:** `--pages`, `--device`, `--pdf_layout`, `--pdf-ocr`, `--ocr-engine`, `--ocr-lang`, `--ocr-replace-layer`, `--pdf-image-dpi`, `--no-formula-images`, `--img-model`, `--img-base-url`, `--img-key`
+
+</details>
+
 ---
 
 ## ☁️ Google Drive: Sincronização em Nuvem
@@ -197,89 +208,6 @@ O tradutor possui integração nativa com o **Google Drive** via `gdrive` CLI pa
 * **Pasta padrão de destino:** `Livros` (ID: `1OVIEEYK-Gl8xNkkU-4sOo-Rwd09UGLm2`)
 * **Na GUI:** A opção vem marcada por padrão, e cada livro traduzido conta com o botão `☁️ Enviar para Google Drive` na aba de concluídos.
 * **No terminal:** Após a conclusão, o script pergunta se deseja fazer o envio com um simples Enter.
-
----
-
-## 🧾 Referência Completa de Opções da CLI
-
-Para o inventário detalhado em inglês, consulte [`docs/en/cmd.md`](docs/en/cmd.md) ou execute `python3 make_book.py --help`.
-
-<details>
-<summary>Expandir lista completa de opções de linha de comando</summary>
-
-### Entrada, escopo e saída
-| Opção | Descrição |
-|---|---|
-| `--source_lang LANG` | Idioma de origem (padrão `auto`). |
-| `--no_disclosure` | Omite o crédito de tradução por IA no EPUB e desativa `--translation-metadata`. |
-| `--translation-metadata` | Grava `bbm_translation_metadata.json` no livro gerado. |
-| `--translate-tags TAGS` | Tags HTML do EPUB a traduzir (padrão `p`; ignorado no modo plan). |
-| `--exclude-translate-tags TAGS` | Tags ancestrais do EPUB excluídas da tradução (padrão `sup,code`). |
-| `--allow_navigable_strings` | Inclui strings soltas fora de tags no EPUB. |
-| `--only_filelist FILES` | Traduz apenas os arquivos internos do EPUB listados (separados por vírgula). |
-| `--exclude_filelist FILES` | Ignora os arquivos internos do EPUB listados (separados por vírgula). |
-| `--translation_style CSS` | Estilo CSS aplicado aos blocos traduzidos no EPUB. |
-| `--translation_color COLOR` | Atalho de cor para tradução (`--translation_style` tem precedência). |
-| `--pdf_layout MODE` | Layout extra de saída PDF (`none`, `top-bottom`, `side-by-side`, `all`). |
-| `--pdf-ocr` | Habilita OCR em páginas de PDF sem camada de texto no fluxo `--to-epub`. |
-| `--ocr-replace-layer` | Substitui a camada de texto existente do PDF via OCR em todas as páginas. |
-| `--no-formula-images` | Mantém marcadores de fórmulas em vez de recortá-las como imagens no `--to-epub`. |
-| `--pdf-image-dpi N` | Resolução em DPI das figuras extraídas do PDF (padrão `200`). |
-| `--img-model MODEL` | Modelo de visão para revisar papéis de região em páginas PDF. |
-| `--img-base-url URL` | Endpoint OpenAI-compatível dedicado para `--img-model`. |
-| `--img-key KEY` | Chave de API para `--img-base-url`. |
-| `--device DEVICE` | Dispositivo de execução dos modelos de extração PDF (`auto`, `cpu`, `cuda`, `mps`, `xpu`). |
-| `--ocr-lang LANGS` | Idiomas para o motor OCR no `--to-epub` (ex.: `en`, `latin`, `iso:pt`). |
-| `--ocr-engine ENGINE` | Motor OCR (`auto`, `ocrmac`, `rapidocr`, `easyocr`, `tesseract`). |
-| `--pages PAGES` | Faixa de páginas do PDF a extrair (ex.: `12-30`, `1,3,5-7`). |
-| `--retranslate OUT FILE START END` | Retraduz um intervalo específico de um EPUB já gerado. |
-
-### Modo Plan (EPUB)
-| Opção | Descrição |
-|---|---|
-| `--plan-dry-run` | Gera o plano `<livro>_plan.json` sem executar traduções. |
-| `--plan-classify MODE` | Estratégia de triagem do plano (`auto`, `none`, `all`, `model`, `agent`). |
-| `--classify-base-url URL` | Endpoint dedicado para o classificador de tags. |
-| `--classify-key KEY` | Chave de API para `--classify-base-url`. |
-| `--classify-min-confidence P` | Limiar mínimo de confiança do classificador Jev (0 a 1, padrão `0.95`). |
-| `--plan-min-coverage FRACTION` | Fração mínima de texto coberto pelo plano (padrão `0.5`). |
-
-### Tradução, contexto e execução
-| Opção | Descrição |
-|---|---|
-| `--test_num N` | Número de unidades traduzidas no modo `--test` (padrão `10`). |
-| `--prompt VALUE_OR_FILE` | Prompt customizado inline ou caminho para arquivo JSON/texto. |
-| `--temperature FLOAT` | Temperatura de amostragem do modelo (padrão `1.0`). |
-| `--use_context [window\|session]` | Envia contexto anterior em janela deslizante (`window`) ou sessão contínua (`session`). |
-| `--context_paragraph_limit N` | Limite de parágrafos no modo de contexto `window`. |
-| `--context-compact-at N` | Orçamento estimado de tokens para compactação do histórico em modo `session`. |
-| `--no-context-compact` | Desativa o relatório de handoff ao compactar o histórico da sessão. |
-| `--glossary FILE` / `--terminology FILE` | Arquivo de glossário/terminologia obrigatória (`termo → tradução`). |
-| `--glossary-auto on\|off` | Controla aprendizado automático de termos nos relatórios de handoff. |
-| `--accumulated_num N` | Orçamento de tokens/caracteres acumulados por requisição (EPUB/SRT). |
-| `--max-batch-units N` | Limite máximo de unidades por requisição no modo plan (padrão `16`). |
-| `--batch_size N` | Linhas ou parágrafos por requisição nos loaders TXT, Markdown e PDF texto (padrão `10`). |
-| `--block_size N` | Agrupa parágrafos em blocos delimitados para tradução. |
-| `--sentence_mode` | Traduz parágrafos do EPUB frase por frase (incompatível com modo plan). |
-| `--parallel-workers N` | Número de workers paralelos para capítulos EPUB ou seções Markdown (padrão `1`). |
-| `--batch` | Submete job na ChatGPT Batch API. |
-| `--batch-use` | Consome resultados de um job submetido anteriormente com `--batch`. |
-| `--effort LEVEL` / `--reasoning_effort LEVEL` | Nível de esforço de raciocínio (`low`, `medium`, `high`, `xhigh`, `max`). |
-| `--extra_body JSON` | Campos JSON extras mesclados no corpo das requisições. |
-| `--extra_headers JSON` | Cabeçalhos HTTP extras em formato JSON enviados nas requisições. |
-| `--quiet` | Suprime barras de progresso e eco de parágrafos no terminal. |
-| `--proxy URL` | Define proxy HTTP/HTTPS para as requisições da execução. |
-
-### Endpoint e credenciais
-| Opção | Descrição |
-|---|---|
-| `--api_base URL` | URL base customizada da API. |
-| `--key KEY` / `--api_key KEY` | Chave de API (ou múltiplas separadas por vírgula para rotação). |
-| `--model_list IDS` | Lista de modelos separados por vírgula para rotação. |
-| `--interval SECONDS` | Pausa em segundos entre requisições (padrão `0.01`, usado no Gemini). |
-| `--provider NAME` | Nome do provedor configurado em `bbm_providers.json` ou `~/.bbm/providers.json`. |
-
-</details>
 
 ---
 
