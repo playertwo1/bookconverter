@@ -1979,7 +1979,7 @@ def test_on_close_prompts_and_terminates_active_sample_without_pause_requested(
     monkeypatch.setattr(
         gui.messagebox,
         "askyesno",
-        lambda title, msg: (prompts.append((title, msg)), answer["value"])[1],
+        lambda title, msg, **kw: (prompts.append((title, msg, kw)), answer["value"])[1],
     )
     monkeypatch.setattr(gui, "save_queue_state", lambda q: saved_queue.append(list(q)))
     monkeypatch.setattr(

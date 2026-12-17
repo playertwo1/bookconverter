@@ -948,7 +948,7 @@ def test_stop_translation_debounces_duplicate_and_idle_clicks(monkeypatch):
     from queue import Queue
     from types import SimpleNamespace
 
-    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args: True)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args, **kwargs: True)
 
     terminated = []
     btn_stop_states = []
@@ -1137,6 +1137,11 @@ def test_load_saved_prefs_defaults_and_corrupted_fallback(tmp_path):
         "cleanup_var": False,
         "gdrive_var": False,
         "gdrive_folder_id": "",
+        "glossary_path": "",
+        "glossary_auto": False,
+        "prompt_arg": "",
+        "test_num": 10,
+        "batch_api": False,
     }
     assert gui.GDRIVE_FOLDER_ID == ""
 
@@ -1200,6 +1205,11 @@ def test_save_and_load_prefs_roundtrip(tmp_path):
         "cleanup_var": True,
         "gdrive_var": True,
         "gdrive_folder_id": "my_drive_folder_42",
+        "glossary_path": "",
+        "glossary_auto": False,
+        "prompt_arg": "",
+        "test_num": 10,
+        "batch_api": False,
     }
 
 
@@ -1736,11 +1746,12 @@ def test_stop_translation_confirms_locks_buttons_and_guards_reentry(monkeypatch)
     monkeypatch.setattr(
         gui.messagebox,
         "askyesno",
-        lambda title, msg: asked.append((title, msg)) or False,
+        lambda title, msg, **kw: asked.append((title, msg, kw)) or False,
     )
     gui.TranslatorApp.stop_translation(app)
     assert len(asked) == 1
     assert "Pausar" in asked[0][1]
+    assert asked[0][2].get("default") == gui.messagebox.NO
     assert app.stop_requested is False
     assert terminated == []
     assert stop_cfg == {} and pause_cfg == {}
@@ -1748,7 +1759,7 @@ def test_stop_translation_confirms_locks_buttons_and_guards_reentry(monkeypatch)
     monkeypatch.setattr(
         gui.messagebox,
         "askyesno",
-        lambda title, msg: asked.append((title, msg)) or True,
+        lambda title, msg, **kw: asked.append((title, msg, kw)) or True,
     )
     gui.TranslatorApp.stop_translation(app)
     assert len(asked) == 2
@@ -2219,3 +2230,344 @@ def test_start_queue_allows_env_keys_and_blocks_when_both_missing(
             assert started == [engine]
         finally:
             monkeypatch.delenv(env_var, raising=False)
+
+
+def test_build_translate_command_emits_glossary_prompt_test_num_and_batch_api(tmp_path):
+    glossary_file = tmp_path / "glossario.txt"
+    glossary_file.write_text("Arrakis -> Arrakis\n", encoding="utf-8")
+
+    # OpenAI supports glossary, glossary-auto, prompt; ignores batch-api
+    cmd_openai = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "OpenAI (API Key)",
+        "pt-br",
+        api_key="sk-1",
+        glossary_path=str(glossary_file),
+        glossary_auto=True,
+        prompt_arg="prompt_template.json",
+        batch_api=True,
+    )
+    assert "--glossary" in cmd_openai
+    assert cmd_openai[cmd_openai.index("--glossary") + 1] == str(glossary_file)
+    assert "--glossary-auto" in cmd_openai
+    assert cmd_openai[cmd_openai.index("--glossary-auto") + 1] == "on"
+    assert "--prompt" in cmd_openai
+    assert cmd_openai[cmd_openai.index("--prompt") + 1].endswith("prompt_template.json")
+    assert "--batch-api" not in cmd_openai
+
+    # Claude supports prompt and batch-api (suppresses parallel-workers), ignores glossary
+    cmd_claude = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "Claude (Anthropic API Key)",
+        "pt-br",
+        api_key="sk-ant",
+        glossary_path=str(glossary_file),
+        glossary_auto=True,
+        prompt_arg="prompt_template.json",
+        batch_api=True,
+    )
+    assert "--glossary" not in cmd_claude
+    assert "--glossary-auto" not in cmd_claude
+    assert "--prompt" in cmd_claude
+    assert "--batch-api" in cmd_claude
+    assert "--parallel-workers" not in cmd_claude
+
+    # Google Tradutor ignores glossary, prompt, and batch-api
+    cmd_google = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "Google Tradutor (Grátis / Sem API Key)",
+        "pt-br",
+        glossary_path=str(glossary_file),
+        glossary_auto=True,
+        prompt_arg="prompt_template.json",
+        batch_api=True,
+    )
+    assert "--glossary" not in cmd_google
+    assert "--glossary-auto" not in cmd_google
+    assert "--prompt" not in cmd_google
+    assert "--batch-api" not in cmd_google
+
+    # Test mode emits --test and --test_num, disables batch optimization and --batch-api
+    cmd_sample = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "Claude (Anthropic API Key)",
+        "pt-br",
+        api_key="sk-ant",
+        test_mode=True,
+        test_num=15,
+        optimize_batches=True,
+        batch_api=True,
+    )
+    assert "--test" in cmd_sample
+    assert cmd_sample[cmd_sample.index("--test_num") + 1] == "15"
+    assert "--batch-api" not in cmd_sample
+    assert "--max-batch-units" not in cmd_sample
+    assert "--parallel-workers" not in cmd_sample
+
+
+def test_build_pdf_epub_translate_command_forwards_quality_and_batch_api(tmp_path):
+    glossary_file = tmp_path / "gloss.txt"
+    glossary_file.write_text("Dune -> Duna\n", encoding="utf-8")
+    settings = gui.pej.PdfEpubSettings(mode=gui.pej.MODE_TRANSLATE)
+
+    cmd_codex = gui.build_pdf_epub_translate_command(
+        "py.exe",
+        "manual.pdf",
+        "Codex CLI (ChatGPT Plus)",
+        "pt-br",
+        settings,
+        glossary_path=str(glossary_file),
+        glossary_auto=True,
+        prompt_arg="prompt_template.json",
+        batch_api=True,
+    )
+    assert "--glossary" in cmd_codex
+    assert "--glossary-auto" in cmd_codex
+    assert "--prompt" in cmd_codex
+    assert "--batch-api" not in cmd_codex
+
+    cmd_claude = gui.build_pdf_epub_translate_command(
+        "py.exe",
+        "manual.pdf",
+        "Claude (Anthropic API Key)",
+        "pt-br",
+        settings,
+        api_key="sk-ant",
+        prompt_arg="prompt_template.json",
+        batch_api=True,
+    )
+    assert "--prompt" in cmd_claude
+    assert "--batch-api" in cmd_claude
+    assert "--glossary" not in cmd_claude
+
+
+def test_save_and_load_prefs_quality_fields_and_test_num_clamping(tmp_path):
+    prefs_file = tmp_path / ".gui_prefs.json"
+    gui.save_prefs(
+        {
+            "glossary_path": "  /tmp/gloss.txt  ",
+            "glossary_auto": True,
+            "prompt_arg": "  prompt_template.json  ",
+            "test_num": 999,
+            "batch_api": True,
+        },
+        filepath=str(prefs_file),
+    )
+    loaded = gui.load_saved_prefs(filepath=str(prefs_file))
+    assert loaded["glossary_path"] == "/tmp/gloss.txt"
+    assert loaded["glossary_auto"] is True
+    assert loaded["prompt_arg"] == "prompt_template.json"
+    assert loaded["test_num"] == gui.SAMPLE_PARAGRAPHS_MAX
+    assert loaded["batch_api"] is True
+
+    gui.save_prefs({"test_num": 0, "prompt_arg": "(Padrão)"}, filepath=str(prefs_file))
+    loaded2 = gui.load_saved_prefs(filepath=str(prefs_file))
+    assert loaded2["test_num"] == gui.SAMPLE_PARAGRAPHS_MIN
+    assert loaded2["prompt_arg"] == ""
+
+
+def test_validate_glossary_and_prompt_helpers(tmp_path):
+    good_gloss = tmp_path / "good.txt"
+    good_gloss.write_text("Paul Atreides -> Paul Atreides # hero\n", encoding="utf-8")
+    glossary, err = gui.validate_glossary_file(str(good_gloss))
+    assert err is None
+    assert len(glossary) == 1
+
+    bad_gloss = tmp_path / "bad.txt"
+    bad_gloss.write_text("linha sem seta\n", encoding="utf-8")
+    glossary, err = gui.validate_glossary_file(str(bad_gloss))
+    assert glossary is None
+    assert err and "termo -> tradução" in err
+
+    # Repository presets validate cleanly
+    for preset in (
+        "prompt_template.json",
+        "prompt_md.prompt.md",
+        "prompt_template_sample.txt",
+    ):
+        parsed, p_err = gui.validate_prompt_input(preset)
+        assert p_err is None, f"{preset} failed: {p_err}"
+        assert parsed and "{text}" in parsed["user"]
+
+    # Missing {text} fails clearly in Portuguese
+    bad_prompt = tmp_path / "bad_prompt.json"
+    bad_prompt.write_text('{"user": "Translate to {language}"}', encoding="utf-8")
+    parsed, p_err = gui.validate_prompt_input(str(bad_prompt))
+    assert parsed is None
+    assert p_err and "{text}" in p_err
+
+    # Unknown placeholder fails clearly
+    parsed_unk, err_unk = gui.validate_prompt_input(
+        "Translate {text} for {unknown_var}"
+    )
+    assert parsed_unk is None
+    assert err_unk is not None
+
+    # Google Tradutor skips glossary/prompt validation since they are unsupported
+    assert (
+        gui.validate_quality_inputs(
+            "Google Tradutor (Grátis / Sem API Key)",
+            glossary_path=str(bad_gloss),
+            prompt_value=str(bad_prompt),
+        )
+        == []
+    )
+    # OpenAI catches both
+    errs = gui.validate_quality_inputs(
+        "OpenAI (API Key)",
+        glossary_path=str(bad_gloss),
+        prompt_value=str(bad_prompt),
+    )
+    assert len(errs) == 2
+
+
+def test_start_queue_blocks_before_subprocess_on_invalid_glossary_or_prompt(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    book = tmp_path / "livro.epub"
+    book.write_text("epub", encoding="utf-8")
+    bad_gloss = tmp_path / "bad.txt"
+    bad_gloss.write_text("malformed line\n", encoding="utf-8")
+
+    errors = []
+    started = []
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+    )
+    monkeypatch.setattr(
+        gui.TranslatorApp,
+        "_begin_queue_execution",
+        lambda self: started.append(True),
+    )
+
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        paused=False,
+        book_queue=[
+            {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+        ],
+        engine_var=SimpleNamespace(get=lambda: "OpenAI (API Key)"),
+        key_var=SimpleNamespace(get=lambda: "sk-test"),
+        glossary_path_var=SimpleNamespace(get=lambda: str(bad_gloss)),
+        prompt_var=SimpleNamespace(get=lambda: "Translate without placeholder"),
+    )
+    gui.TranslatorApp.start_queue(app)
+    assert started == []
+    assert len(errors) == 1
+    assert "{text}" in errors[0][1]
+    assert "Glossário inválido" in errors[0][1]
+
+
+def test_start_sample_preview_runs_isolated_and_preserves_queue_state(
+    tmp_path, monkeypatch
+):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    book = tmp_path / "livro.epub"
+    book.write_text("epub", encoding="utf-8")
+    sample_out = tmp_path / "livro_bilingual.epub"
+    sample_out.write_text("sample translated", encoding="utf-8")
+    gloss = tmp_path / "gloss.txt"
+    gloss.write_text("Spice -> Especiaria\n", encoding="utf-8")
+
+    captured_cmds = []
+    cleanup_calls = []
+    gdrive_calls = []
+
+    monkeypatch.setattr(
+        gui,
+        "cleanup_translation_artifacts",
+        lambda *a, **kw: cleanup_calls.append((a, kw)),
+    )
+    monkeypatch.setattr(
+        gui,
+        "upload_to_gdrive",
+        lambda *a, **kw: gdrive_calls.append((a, kw)),
+    )
+
+    class ImmediateThread:
+        def __init__(self, target=None, daemon=None):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(gui.threading, "Thread", ImmediateThread)
+
+    log_q = Queue()
+    queue_item = {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+
+    def fake_run_process(cmd, index_or_path, env=None, line_hook=None):
+        captured_cmds.append((cmd, index_or_path))
+        return True, str(sample_out)
+
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        stop_requested=False,
+        pause_requested=False,
+        last_stop_status=None,
+        book_queue=[queue_item],
+        queue_listbox=SimpleNamespace(curselection=lambda: (0,)),
+        engine_var=SimpleNamespace(get=lambda: "OpenAI (API Key)"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: "sk-test"),
+        model_var=SimpleNamespace(get=lambda: "gpt-5-mini"),
+        effort_var=SimpleNamespace(get=lambda: "medium"),
+        deliver_dir=SimpleNamespace(get=lambda: ""),
+        single_var=SimpleNamespace(get=lambda: True),
+        resume_var=SimpleNamespace(get=lambda: True),
+        continue_on_error_var=SimpleNamespace(get=lambda: True),
+        cleanup_var=SimpleNamespace(get=lambda: True),
+        gdrive_var=SimpleNamespace(get=lambda: True),
+        gdrive_folder_id_var=SimpleNamespace(get=lambda: "folder-1"),
+        glossary_path_var=SimpleNamespace(get=lambda: str(gloss)),
+        glossary_auto_var=SimpleNamespace(get=lambda: True),
+        prompt_var=SimpleNamespace(get=lambda: "prompt_template.json"),
+        sample_count_var=SimpleNamespace(get=lambda: "12"),
+        batch_api_var=SimpleNamespace(get=lambda: False),
+        log_queue=log_q,
+        log=lambda text: log_q.put(("log", text)),
+        _run_process=fake_run_process,
+    )
+
+    gui.TranslatorApp.start_sample_preview(app)
+
+    assert len(captured_cmds) == 1
+    cmd, target_idx = captured_cmds[0]
+    assert target_idx is None
+    assert "--test" in cmd
+    assert cmd[cmd.index("--test_num") + 1] == "12"
+    assert "--resume" not in cmd
+    assert "--max-batch-units" not in cmd
+    assert "--parallel-workers" not in cmd
+    assert "--batch-api" not in cmd
+    assert "--glossary" in cmd
+    assert "--glossary-auto" in cmd
+    assert "--prompt" in cmd
+
+    # Queue item remains untouched in pendente, no cleanup, no gdrive upload
+    assert queue_item["status"] == gui.STATUS_PENDENTE
+    assert queue_item["percent"] is None
+    assert cleanup_calls == []
+    assert gdrive_calls == []
+    assert book.exists()
+
+    events = []
+    while not log_q.empty():
+        events.append(log_q.get_nowait())
+    done_events = [e for e in events if e[0] == "translation_sample_done"]
+    assert len(done_events) == 1
+    assert done_events[0][1] == str(sample_out)
+    assert done_events[0][2] == 12
+    assert done_events[0][3] == str(book)

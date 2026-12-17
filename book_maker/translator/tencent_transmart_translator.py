@@ -70,10 +70,10 @@ class TencentTranSmart(Base):
             "normalize": {"merge_broken_line": "false"},
         }
         r = self.session.post(
-            self.api_url, json=analysis_request_data, headers=self.header
+            self.api_url, json=analysis_request_data, headers=self.header, timeout=3
         )
         if not r.ok:
-            return text
+            r.raise_for_status()
         response_json_data = r.json()
         text_list = [item["tgt_str"] for item in response_json_data["sentence_list"]]
         language = response_json_data["language"]
