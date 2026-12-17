@@ -53,12 +53,20 @@ class Caiyun(Base):
             self.api_url,
             data=json.dumps(payload),
             headers=self.headers,
+            timeout=30,
         )
         try:
             t_text = response.json()["target"]
         except Exception as e:
             print(str(e), response.text, "will sleep 60s for the time limit")
-            if "limit" in response.json()["message"]:
+            try:
+                error_data = response.json()
+            except Exception:
+                error_data = {}
+            message = (
+                error_data.get("message", "") if isinstance(error_data, dict) else ""
+            )
+            if "limit" in str(message):
                 print("will sleep 60s for the time limit")
             time.sleep(60)
             response = requests.request(
@@ -66,6 +74,7 @@ class Caiyun(Base):
                 self.api_url,
                 data=json.dumps(payload),
                 headers=self.headers,
+                timeout=30,
             )
             t_text = response.json()["target"]
 

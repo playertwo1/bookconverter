@@ -14,6 +14,8 @@ timestamps along with the line, and the file then does not parse as srt.
 import pytest
 
 from book_maker.loader.srt_loader import DEFAULT_PROMPT_CONFIG, SRTBookLoader
+from book_maker.run_status import STATUS_INCOMPLETE, status_line
+from book_maker.translator.base_translator import IncompleteTranslation
 
 SRT = """1
 00:00:01,000 --> 00:00:02,000
@@ -107,3 +109,70 @@ class TestParsing:
         assert loader._get_block_text(block) == (
             "1\n00:00:01,000 --> 00:00:02,000\nHello there."
         )
+
+
+class TestErrorAndInterruptHandling:
+    def test_runtime_error_propagates_with_status_and_saves_checkpoint(
+        self, srt_file, capsys
+    ):
+        class FailingTranslator(FakeTranslator):
+            def __init__(self, key, language, **kwargs):
+                super().__init__(key, language, **kwargs)
+                self.calls = 0
+
+            def translate(self, text, needprint=True):
+                self.calls += 1
+                if self.calls == 1:
+                    return "1\nOla."
+                raise IncompleteTranslation("truncated subtitle")
+
+        loader = SRTBookLoader(
+            str(srt_file),
+            FailingTranslator,
+            "k",
+            False,
+            "portuguese",
+        )
+
+        with pytest.raises(Exception, match="Something is wrong when translate"):
+            loader.make_bilingual_book()
+
+        out = capsys.readouterr().out
+        assert status_line(STATUS_INCOMPLETE) in out
+
+        bin_path = srt_file.parent / f".{srt_file.stem}.temp.bin"
+        temp_path = srt_file.parent / f"{srt_file.stem}_bilingual_temp.srt"
+        assert bin_path.exists()
+        assert "Ola." in bin_path.read_text(encoding="utf-8")
+        assert temp_path.exists()
+        assert "Ola." in temp_path.read_text(encoding="utf-8")
+
+    def test_keyboard_interrupt_saves_checkpoint_and_exits_zero(self, srt_file):
+        class InterruptTranslator(FakeTranslator):
+            def __init__(self, key, language, **kwargs):
+                super().__init__(key, language, **kwargs)
+                self.calls = 0
+
+            def translate(self, text, needprint=True):
+                self.calls += 1
+                if self.calls == 1:
+                    return "1\nOla."
+                raise KeyboardInterrupt
+
+        loader = SRTBookLoader(
+            str(srt_file),
+            InterruptTranslator,
+            "k",
+            False,
+            "portuguese",
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            loader.make_bilingual_book()
+        assert exc_info.value.code == 0
+
+        bin_path = srt_file.parent / f".{srt_file.stem}.temp.bin"
+        temp_path = srt_file.parent / f"{srt_file.stem}_bilingual_temp.srt"
+        assert bin_path.exists()
+        assert "Ola." in bin_path.read_text(encoding="utf-8")
+        assert temp_path.exists()

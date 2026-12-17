@@ -1,8 +1,10 @@
+import html
 import sys
 from pathlib import Path
 
 from tqdm import tqdm
 
+from book_maker.run_status import classify_exception, status_line
 from book_maker.session_context import handoff_path
 from book_maker.utils import prompt_config_to_kwargs
 
@@ -221,16 +223,16 @@ class PDFBookLoader(BaseBookLoader):
         self.pdf_layout = pdf_layout
 
         try:
-            doc = fitz.open(self.pdf_name)
-            lines = []
-            total_pages = len(doc)
-            with tqdm(total=total_pages, desc="Extracting text", unit="pg") as pbar:
-                for page in doc:
-                    text = page.get_text("text")
-                    if text:
-                        lines.extend(text.splitlines())
-                    pbar.update(1)
-            self.origin_book = lines
+            with fitz.open(self.pdf_name) as doc:
+                lines = []
+                total_pages = len(doc)
+                with tqdm(total=total_pages, desc="Extracting text", unit="pg") as pbar:
+                    for page in doc:
+                        text = page.get_text("text")
+                        if text:
+                            lines.extend(text.splitlines())
+                        pbar.update(1)
+                self.origin_book = lines
         except Exception as e:
             raise Exception("can not load file") from e
 
@@ -287,14 +289,14 @@ class PDFBookLoader(BaseBookLoader):
                     content += (
                         '<div class="original">'
                         + "<p>"
-                        + orig.replace("\n", "<br/>")
+                        + html.escape(orig).replace("\n", "<br/>")
                         + "</p></div>"
                     )
                 if trans:
                     content += (
                         '<div class="translation">'
                         + "<p>"
-                        + trans.replace("\n", "<br/>")
+                        + html.escape(trans).replace("\n", "<br/>")
                         + "</p></div>"
                     )
 
@@ -352,7 +354,8 @@ class PDFBookLoader(BaseBookLoader):
                 print(f"created pdf: {out_path.name}")
 
     def make_bilingual_book(self):
-        index = 0
+        batch_index = 0
+        processed_lines = 0
         p_to_save_len = len(self.p_to_save)
 
         try:
@@ -361,13 +364,13 @@ class PDFBookLoader(BaseBookLoader):
                 for i in range(0, len(self.origin_book), self.batch_size)
             ]
             with tqdm(total=len(sliced_list), desc="Translating", unit="b") as pbar:
-                for i in sliced_list:
+                for batch in sliced_list:
                     # fix the format thanks https://github.com/tudoujunha
-                    batch_text = "\n".join(i)
+                    batch_text = "\n".join(batch)
                     if not batch_text.strip():
                         pbar.update(1)
                         continue
-                    if not self.resume or index >= p_to_save_len:
+                    if not self.resume or batch_index >= p_to_save_len:
                         try:
                             temp = self.translate_model.translate(batch_text)
                         except Exception as e:
@@ -378,9 +381,14 @@ class PDFBookLoader(BaseBookLoader):
                             self.bilingual_result.append(batch_text)
                         self.bilingual_result.append(temp)
                         self._save_progress()
-                    index += self.batch_size
+                    else:
+                        if not self.single_translate:
+                            self.bilingual_result.append(batch_text)
+                        self.bilingual_result.append(self.p_to_save[batch_index])
+                    batch_index += 1
+                    processed_lines += len(batch)
                     pbar.update(1)
-                    if self.is_test and index > self.test_num:
+                    if self.is_test and processed_lines > self.test_num:
                         break
 
             txt_out = (
@@ -407,22 +415,33 @@ class PDFBookLoader(BaseBookLoader):
                 else txt_out
             )
 
-        except (KeyboardInterrupt, Exception) as e:
-            print(e)
-            print("you can resume it next time")
+        except KeyboardInterrupt:
+            print("Interrupted. Saving progress so you can resume later.")
             self._save_progress()
             self._save_temp_book()
             sys.exit(0)
+        except Exception as e:
+            print(f"Error: {e}")
+            stop = classify_exception(e)
+            if stop:
+                print(status_line(stop), flush=True)
+            print("Saving progress so you can resume later.")
+            self._save_progress()
+            self._save_temp_book()
+            raise
 
     def _save_temp_book(self):
         index = 0
+        self.bilingual_temp_result = []
         sliced_list = [
             self.origin_book[i : i + self.batch_size]
             for i in range(0, len(self.origin_book), self.batch_size)
         ]
 
-        for i in range(len(sliced_list)):
-            batch_text = "".join(sliced_list[i])
+        for batch in sliced_list:
+            batch_text = "\n".join(batch)
+            if not batch_text.strip():
+                continue
             self.bilingual_temp_result.append(batch_text)
             if index < len(self.p_to_save):
                 self.bilingual_temp_result.append(self.p_to_save[index])
@@ -432,17 +451,3 @@ class PDFBookLoader(BaseBookLoader):
             f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual_temp.txt",
             self.bilingual_temp_result,
         )
-
-    def _save_progress(self):
-        try:
-            with open(self.bin_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(self.p_to_save))
-        except Exception as e:
-            raise Exception("can not save resume file") from e
-
-    def load_state(self):
-        try:
-            with open(self.bin_path, encoding="utf-8") as f:
-                self.p_to_save = f.read().splitlines()
-        except Exception as e:
-            raise Exception("can not load resume file") from e

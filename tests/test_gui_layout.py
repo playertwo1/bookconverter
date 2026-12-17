@@ -597,6 +597,143 @@ def test_remove_selected_last_paused_item_syncs_pause_flag_and_run_button(
     assert [item["path"] for item in gui_app.book_queue] == ["falhou.epub"]
 
 
+def test_sample_button_and_quality_controls_fit_at_700x580_and_150_dpi(gui_app):
+    base_scaling = float(gui_app.tk.call("tk", "scaling"))
+    try:
+        for scale_factor in (1.0, 1.5):
+            gui_app.tk.call("tk", "scaling", base_scaling * scale_factor)
+            gui_app.geometry("700x580")
+            gui_app.update()
+            win_right = gui_app.winfo_rootx() + 700
+            bf_right = gui_app.btn_frame.winfo_rootx() + gui_app.btn_frame.winfo_width()
+            for widget in (
+                gui_app.btn_run,
+                gui_app.btn_sample,
+                gui_app.btn_pause,
+                gui_app.btn_stop,
+            ):
+                assert widget.winfo_width() > 0
+                assert widget.winfo_rootx() + widget.winfo_width() <= bf_right + 2
+                assert widget.winfo_rootx() + widget.winfo_width() <= win_right + 2
+
+            opts_right = (
+                gui_app.opts_frame.winfo_rootx() + gui_app.opts_frame.winfo_width()
+            )
+            for widget in (
+                gui_app.btn_glossary_clear,
+                gui_app.btn_prompt_edit,
+                gui_app.sample_count_spin,
+            ):
+                assert widget.winfo_width() > 0
+                assert widget.winfo_rootx() + widget.winfo_width() <= opts_right + 2
+    finally:
+        if gui_app.winfo_exists():
+            gui_app.tk.call("tk", "scaling", base_scaling)
+
+
+def test_engine_switch_updates_quality_and_batch_api_controls(gui_app):
+    # OpenAI: glossary + prompt enabled, batch_api disabled
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    assert str(gui_app.glossary_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.glossary_auto_chk.cget("state")) == tk.NORMAL
+    assert str(gui_app.prompt_combo.cget("state")) == "normal"
+    assert str(gui_app.batch_api_chk.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_sample.cget("state")) == tk.NORMAL
+
+    # Claude: prompt + batch_api enabled, glossary disabled
+    gui_app.engine_var.set("Claude (Anthropic API Key)")
+    gui_app.on_engine_change()
+    assert str(gui_app.glossary_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.glossary_auto_chk.cget("state")) == tk.DISABLED
+    assert str(gui_app.prompt_combo.cget("state")) == "normal"
+    assert str(gui_app.batch_api_chk.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_sample.cget("state")) == tk.NORMAL
+
+    # Google Tradutor: glossary + prompt + batch_api disabled, sample enabled
+    gui_app.engine_var.set("Google Tradutor (Grátis / Sem API Key)")
+    gui_app.on_engine_change()
+    assert str(gui_app.glossary_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.prompt_combo.cget("state")) == tk.DISABLED
+    assert str(gui_app.batch_api_chk.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_sample.cget("state")) == tk.NORMAL
+
+    # Antigravity: all quality controls and sample disabled
+    gui_app.engine_var.set("Antigravity CLI (Agent / bbm-plan)")
+    gui_app.on_engine_change()
+    assert str(gui_app.glossary_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.prompt_combo.cget("state")) == tk.DISABLED
+    assert str(gui_app.batch_api_chk.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_sample.cget("state")) == tk.DISABLED
+
+
+def test_quality_prefs_persist_across_restart_and_sample_dialog(monkeypatch, tmp_path):
+    prefs_file = tmp_path / ".gui_prefs.json"
+    keys_file = tmp_path / ".gui_keys.json"
+    gloss_file = tmp_path / "termos.txt"
+    gloss_file.write_text(
+        "Fremen -> Fremen\nShai-Hulud -> Shai-Hulud\n", encoding="utf-8"
+    )
+
+    monkeypatch.setattr(gui, "load_saved_queue", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_completed", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_key", lambda *a, **kw: "")
+    monkeypatch.setattr(gui, "load_saved_dir", lambda *a, **kw: str(tmp_path))
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "PREFS_FILE", str(prefs_file))
+    monkeypatch.setattr(gui, "KEYS_FILE", str(keys_file))
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / ".gui_config.txt"))
+
+    try:
+        app1 = gui.TranslatorApp()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+
+    try:
+        app1.engine_var.set("OpenAI (API Key)")
+        app1.on_engine_change()
+        app1.glossary_path_var.set(str(gloss_file))
+        app1.glossary_auto_var.set(True)
+        app1.prompt_var.set("prompt_template.json")
+        app1.sample_count_var.set("15")
+        app1.batch_api_var.set(True)
+        app1._save_prefs()
+        app1.update()
+
+        assert "2 termos válidos" in app1.glossary_status_lbl.cget("text")
+        assert "{text}" in app1.prompt_status_lbl.cget("text")
+        assert app1.btn_sample.cget("text") == "Testar Amostra (15)"
+    finally:
+        if app1.winfo_exists():
+            app1.destroy()
+
+    app2 = gui.TranslatorApp()
+    try:
+        app2.update()
+        assert app2.glossary_path_var.get() == str(gloss_file)
+        assert app2.glossary_auto_var.get() is True
+        assert app2.prompt_var.get() == "prompt_template.json"
+        assert app2.sample_count_var.get() == "15"
+        assert app2.batch_api_var.get() is True
+
+        sample_file = tmp_path / "livro_bilingual.epub"
+        sample_file.write_text("preview", encoding="utf-8")
+        dlg = gui.SamplePreviewDialog(
+            app2, str(sample_file), 15, source_path=str(tmp_path / "livro.epub")
+        )
+        app2.update()
+        assert dlg.path_var.get() == str(sample_file)
+        assert "15" in dlg.count_lbl.cget("text")
+        assert str(dlg.path_entry.cget("state")) == "readonly"
+        assert str(dlg.btn_open_file.cget("state")) == tk.NORMAL
+        assert str(dlg.btn_open_folder.cget("state")) == tk.NORMAL
+        dlg.destroy()
+    finally:
+        if app2.winfo_exists():
+            app2.destroy()
+
+
 def _relative_luminance(hex_color):
     hex_color = hex_color.lstrip("#")
     rgb = [int(hex_color[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
