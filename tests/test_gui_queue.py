@@ -1901,6 +1901,7 @@ def test_remove_selected_last_paused_resets_pause_and_retries_failed_and_cancele
         p.write_text("data", encoding="utf-8")
 
     monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **kw: True)
 
     btn_run_cfg = {}
     app = SimpleNamespace(
@@ -1966,6 +1967,7 @@ def test_remove_selected_keeps_paused_true_when_another_paused_item_remains(
     from types import SimpleNamespace
 
     monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **kw: True)
     btn_run_cfg = {}
     app = SimpleNamespace(
         queue_running=False,
@@ -2571,3 +2573,274 @@ def test_start_sample_preview_runs_isolated_and_preserves_queue_state(
     assert done_events[0][1] == str(sample_out)
     assert done_events[0][2] == 12
     assert done_events[0][3] == str(book)
+
+
+def test_remove_selected_skips_prompt_for_plain_pending_items(monkeypatch):
+    from types import SimpleNamespace
+
+    prompts = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda *a, **kw: prompts.append((a, kw)) or True,
+    )
+    saved = []
+    monkeypatch.setattr(gui, "save_queue_state", lambda q: saved.append(list(q)))
+
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        paused=False,
+        book_queue=[
+            {"path": "livro1.epub", "status": gui.STATUS_PENDENTE, "percent": None},
+            {"path": "livro2.pdf", "status": gui.STATUS_PENDENTE, "percent": None},
+        ],
+        queue_listbox=SimpleNamespace(
+            curselection=lambda: (0, 1),
+            selection_clear=lambda *a: None,
+        ),
+        _refresh_queue_view=lambda: None,
+        _update_run_button_label=lambda: None,
+    )
+
+    gui.TranslatorApp.remove_selected(app)
+
+    assert prompts == []
+    assert app.book_queue == []
+    assert saved == [[]]
+
+
+def test_remove_selected_prompts_for_paused_or_custom_pdf_items(monkeypatch):
+    from types import SimpleNamespace
+
+    saved = []
+    monkeypatch.setattr(gui, "save_queue_state", lambda q: saved.append(list(q)))
+
+    def _make_app(items, sel):
+        return SimpleNamespace(
+            queue_running=False,
+            queue_checking=False,
+            paused=any(i.get("status") == gui.STATUS_PAUSADO for i in items),
+            book_queue=list(items),
+            queue_listbox=SimpleNamespace(
+                curselection=lambda: sel,
+                selection_clear=lambda *a: None,
+            ),
+            _refresh_queue_view=lambda: None,
+            _update_run_button_label=lambda: None,
+        )
+
+    # 1) Paused item: declines -> kept; confirms -> removed
+    paused_items = [
+        {"path": "pausado.epub", "status": gui.STATUS_PAUSADO, "percent": 35},
+        {"path": "pendente.epub", "status": gui.STATUS_PENDENTE, "percent": None},
+    ]
+    prompts = []
+    answer = {"value": False}
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda title, msg, **kw: (prompts.append((title, msg, kw)), answer["value"])[1],
+    )
+    app_paused = _make_app(paused_items, (0,))
+    gui.TranslatorApp.remove_selected(app_paused)
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Confirmar"
+    assert prompts[0][2].get("default") == gui.messagebox.NO
+    assert "progresso pausado" in prompts[0][1]
+    assert len(app_paused.book_queue) == 2
+    assert saved == []
+
+    answer["value"] = True
+    gui.TranslatorApp.remove_selected(app_paused)
+    assert len(prompts) == 2
+    assert [i["path"] for i in app_paused.book_queue] == ["pendente.epub"]
+    assert app_paused.paused is False
+    assert len(saved) == 1
+
+    # 2) Custom PDF settings item (pending): declines -> kept; confirms -> removed
+    pdf_items = [
+        {
+            "path": "artigo.pdf",
+            "status": gui.STATUS_PENDENTE,
+            "percent": None,
+            "pdf_epub": {
+                "mode": gui.pej.MODE_CONVERT,
+                "parser": gui.pej.PARSER_DOCLING,
+                "pages": "1-5",
+            },
+        },
+        {"path": "normal.epub", "status": gui.STATUS_PENDENTE, "percent": None},
+    ]
+    prompts.clear()
+    saved.clear()
+    answer["value"] = False
+    app_pdf = _make_app(pdf_items, (0,))
+    gui.TranslatorApp.remove_selected(app_pdf)
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Confirmar"
+    assert prompts[0][2].get("default") == gui.messagebox.NO
+    assert "PDF" in prompts[0][1]
+    assert len(app_pdf.book_queue) == 2
+    assert saved == []
+
+    answer["value"] = True
+    gui.TranslatorApp.remove_selected(app_pdf)
+    assert len(prompts) == 2
+    assert [i["path"] for i in app_pdf.book_queue] == ["normal.epub"]
+    assert len(saved) == 1
+
+
+def test_on_close_prompts_during_queue_checking_and_gdrive_uploading(monkeypatch):
+    from types import SimpleNamespace
+
+    def _verify_flag(flag, expected_text):
+        prompts = []
+        saved_queue = []
+        saved_completed = []
+        destroyed = []
+        answer = {"value": False}
+
+        monkeypatch.setattr(
+            gui.messagebox,
+            "askyesno",
+            lambda title, msg, **kw: (
+                prompts.append((title, msg, kw)),
+                answer["value"],
+            )[1],
+        )
+        monkeypatch.setattr(
+            gui, "save_queue_state", lambda q: saved_queue.append(list(q))
+        )
+        monkeypatch.setattr(
+            gui, "save_completed_state", lambda c: saved_completed.append(list(c))
+        )
+
+        app = SimpleNamespace(
+            queue_running=False,
+            sample_running=False,
+            queue_checking=(flag == "queue_checking"),
+            gdrive_uploading=(flag == "gdrive_uploading"),
+            book_queue=[{"path": "a.epub", "status": gui.STATUS_PENDENTE}],
+            completed_books=[],
+            destroy=lambda: destroyed.append(True),
+        )
+
+        # User declines -> stays open
+        gui.TranslatorApp.on_close(app)
+        assert len(prompts) == 1
+        assert prompts[0][0] == "Fechar aplicativo"
+        assert expected_text in prompts[0][1]
+        assert prompts[0][2].get("default") == gui.messagebox.NO
+        assert saved_queue == []
+        assert saved_completed == []
+        assert destroyed == []
+
+        # User confirms -> saves state and destroys window
+        answer["value"] = True
+        gui.TranslatorApp.on_close(app)
+        assert len(prompts) == 2
+        assert len(saved_queue) == 1
+        assert len(saved_completed) == 1
+        assert destroyed == [True]
+
+    _verify_flag("queue_checking", "PDF")
+    _verify_flag("gdrive_uploading", "Google Drive")
+
+
+def test_on_close_waits_for_running_proc_before_saving_and_destroying(monkeypatch):
+    from types import SimpleNamespace
+
+    events = []
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda title, msg, **kw: True)
+    monkeypatch.setattr(
+        gui, "save_queue_state", lambda q: events.append(("save_queue", len(q)))
+    )
+    monkeypatch.setattr(
+        gui,
+        "save_completed_state",
+        lambda c: events.append(("save_completed", len(c))),
+    )
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+        def send_signal(self, sig):
+            events.append(("signal", sig))
+
+        def terminate(self):
+            events.append(("terminate",))
+
+        def wait(self, timeout=None):
+            events.append(("wait", timeout))
+            return 0
+
+    app = SimpleNamespace(
+        queue_running=True,
+        sample_running=False,
+        queue_checking=False,
+        gdrive_uploading=False,
+        pause_requested=False,
+        running_proc=FakeProc(),
+        book_queue=[{"path": "livro.epub", "status": gui.STATUS_TRADUZINDO}],
+        completed_books=[],
+        destroy=lambda: events.append(("destroy",)),
+    )
+
+    gui.TranslatorApp.on_close(app)
+
+    assert app.pause_requested is True
+    wait_idx = next(i for i, ev in enumerate(events) if ev[0] == "wait")
+    save_idx = next(i for i, ev in enumerate(events) if ev[0] == "save_queue")
+    destroy_idx = next(i for i, ev in enumerate(events) if ev[0] == "destroy")
+    assert events[wait_idx] == ("wait", gui.CLOSE_WAIT_TIMEOUT_S)
+    assert wait_idx < save_idx < destroy_idx
+
+
+def test_on_close_handles_timeout_expired_without_hanging(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    events = []
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda title, msg, **kw: True)
+    monkeypatch.setattr(
+        gui, "save_queue_state", lambda q: events.append(("save_queue", len(q)))
+    )
+    monkeypatch.setattr(
+        gui,
+        "save_completed_state",
+        lambda c: events.append(("save_completed", len(c))),
+    )
+
+    class HungProc:
+        def poll(self):
+            return None
+
+        def send_signal(self, sig):
+            events.append(("signal", sig))
+
+        def terminate(self):
+            events.append(("terminate",))
+
+        def wait(self, timeout=None):
+            events.append(("wait", timeout))
+            raise subprocess.TimeoutExpired(cmd="make_book.py", timeout=timeout)
+
+    app = SimpleNamespace(
+        queue_running=True,
+        sample_running=False,
+        queue_checking=False,
+        gdrive_uploading=False,
+        pause_requested=False,
+        running_proc=HungProc(),
+        book_queue=[{"path": "livro.epub", "status": gui.STATUS_TRADUZINDO}],
+        completed_books=[],
+        destroy=lambda: events.append(("destroy",)),
+    )
+
+    gui.TranslatorApp.on_close(app)
+
+    assert ("wait", gui.CLOSE_WAIT_TIMEOUT_S) in events
+    assert ("terminate",) in events
+    assert events[-1] == ("destroy",)
