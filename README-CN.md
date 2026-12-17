@@ -517,7 +517,7 @@ codex "你好，请使用bbm-plan帮我将这本书：test_books/animal_farm.epu
 
 - `--effort` / `--reasoning_effort`:
 
-  为支持推理强度的模型设置推理努力级别（`low`、`medium`、`high`、`xhigh`、`max`）。
+  为支持推理的模型指定推理强度（`low`、`medium`、`high`、`xhigh`、`max`）。
 
   ```shell
   python3 make_book.py --book_name book.epub --effort high
