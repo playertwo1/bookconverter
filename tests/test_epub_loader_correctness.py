@@ -730,10 +730,6 @@ def test_epub_parallel_test_num_limits_requests(tmp_path, monkeypatch):
     assert len(loader.translate_model.calls) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="EPUB chapters currently share the same mutable translator instance",
-)
 def test_epub_parallel_creates_an_isolated_translator_per_chapter(
     tmp_path, monkeypatch
 ):
@@ -745,8 +741,8 @@ def test_epub_parallel_creates_an_isolated_translator_per_chapter(
         context_flag=True,
     )
 
-    first = loader._create_chapter_translator()
-    second = loader._create_chapter_translator()
+    first = loader._clone_translator_for_context()
+    second = loader._clone_translator_for_context()
 
     assert first is not loader.translate_model
     assert second is not loader.translate_model
@@ -965,6 +961,221 @@ def test_epub_parallel_block_size_isolates_context_per_chapter(tmp_path, monkeyp
     assert observed["b2"] == ["b1"]
     assert observed["b3"] == ["b1", "b2"]
     assert observed["b4"] == ["b1", "b2", "b3"]
+
+
+def test_epub_parallel_accumulated_isolates_context_and_oversized_chunk(
+    tmp_path, monkeypatch
+):
+    barrier = threading.Barrier(2)
+    lock = threading.Lock()
+    observed = {}
+    oversized_a = (
+        "alpha oversized paragraph exceeding the accumulated token budget by plenty "
+        "of extra words so it must travel alone in its own single item chunk"
+    )
+    oversized_b = (
+        "beta oversized paragraph exceeding the accumulated token budget by plenty "
+        "of extra words so it must travel alone in its own single item chunk"
+    )
+
+    class IsolatedAccModel(RecordingModel):
+        def translate_list(self, texts):
+            plain_texts = [str(text) for text in texts]
+            if plain_texts[0] in ("a1", "b1"):
+                barrier.wait(timeout=2)
+            with lock:
+                self.list_calls.append(plain_texts)
+            return [self.translate(text) for text in plain_texts]
+
+        def translate(self, text):
+            with lock:
+                observed[text] = list(self.context_list)
+            return super().translate(text)
+
+    loader, output = _make_loader(
+        tmp_path,
+        monkeypatch,
+        [
+            ("a.xhtml", ["a1", "a2", oversized_a, "a3"]),
+            ("b.xhtml", ["b1", "b2", oversized_b, "b3"]),
+        ],
+        model=IsolatedAccModel,
+        parallel_workers=2,
+        context_flag=True,
+    )
+    loader.accumulated_num = 25
+
+    loader.make_bilingual_book()
+
+    assert sorted(loader.translate_model.list_calls) == [
+        ["a1", "a2"],
+        ["b1", "b2"],
+    ]
+    assert oversized_a in loader.translate_model.calls
+    assert oversized_b in loader.translate_model.calls
+    assert observed["a1"] == []
+    assert observed["a2"] == ["a1"]
+    assert observed[oversized_a] == ["a1", "a2"]
+    assert observed["a3"] == ["a1", "a2", oversized_a]
+    assert observed["b1"] == []
+    assert observed["b2"] == ["b1"]
+    assert observed[oversized_b] == ["b1", "b2"]
+    assert observed["b3"] == ["b1", "b2", oversized_b]
+    docs = _document_texts(output)
+    assert f"&lt;T&gt;{oversized_a}&lt;/T&gt;" in docs["a.xhtml"]
+    assert f"&lt;T&gt;{oversized_b}&lt;/T&gt;" in docs["b.xhtml"]
+
+
+def test_epub_parallel_accumulated_records_and_resumes_checkpoints(
+    tmp_path, monkeypatch
+):
+    chapters = [
+        ("a.xhtml", ["one", "two", "three"]),
+        ("b.xhtml", ["four", "five", "six"]),
+    ]
+    fresh_loader, _ = _make_loader(
+        tmp_path,
+        monkeypatch,
+        chapters,
+        parallel_workers=2,
+    )
+    fresh_loader.accumulated_num = 30
+    fresh_loader.make_bilingual_book()
+    assert fresh_loader.p_to_save == [
+        "<T>one</T>",
+        "<T>two</T>",
+        "<T>three</T>",
+        "<T>four</T>",
+        "<T>five</T>",
+        "<T>six</T>",
+    ]
+
+    seed_loader, _ = _make_loader(
+        tmp_path,
+        monkeypatch,
+        chapters,
+        parallel_workers=2,
+    )
+    seed_loader.accumulated_num = 30
+    document_items = list(seed_loader.origin_book.get_items_of_type(ITEM_DOCUMENT))
+    plans = seed_loader._build_translation_plan(document_items, ["p"])
+    seed_loader._planned_job_ids = [job.job_id for plan in plans for job in plan.jobs]
+    seed_loader.p_to_save = ["<CACHED>one</CACHED>"]
+    seed_loader._save_progress()
+
+    resumed, output = _make_loader(
+        tmp_path,
+        monkeypatch,
+        chapters,
+        resume=True,
+        parallel_workers=2,
+    )
+    resumed.accumulated_num = 30
+
+    resumed.make_bilingual_book()
+
+    assert sorted(resumed.translate_model.list_calls) == [
+        ["four", "five", "six"],
+        ["two", "three"],
+    ]
+    assert "one" not in resumed.translate_model.calls
+    texts = _document_texts(output)
+    assert "&lt;CACHED&gt;one&lt;/CACHED&gt;" in texts["a.xhtml"]
+    assert "&lt;T&gt;two&lt;/T&gt;" in texts["a.xhtml"]
+    assert "&lt;T&gt;three&lt;/T&gt;" in texts["a.xhtml"]
+    assert "&lt;T&gt;four&lt;/T&gt;" in texts["b.xhtml"]
+    assert "&lt;T&gt;five&lt;/T&gt;" in texts["b.xhtml"]
+    assert "&lt;T&gt;six&lt;/T&gt;" in texts["b.xhtml"]
+
+
+def test_epub_parallel_accumulated_stops_on_fatal_error(tmp_path, monkeypatch):
+    lock = threading.Lock()
+
+    class FatalOnFirstChunkModel(RecordingModel):
+        def translate_list(self, texts):
+            plain_texts = [str(text) for text in texts]
+            with lock:
+                self.list_calls.append(plain_texts)
+            self._fatal_error_detected = True
+            return [self.TRANSLATION_ERROR_MARKER] * len(plain_texts)
+
+        def translate(self, text):
+            with lock:
+                self.calls.append(text)
+            self._fatal_error_detected = True
+            return self.TRANSLATION_ERROR_MARKER
+
+    loader, _ = _make_loader(
+        tmp_path,
+        monkeypatch,
+        [
+            ("a.xhtml", ["a1", "a2", "a3", "a4", "a5", "a6"]),
+            ("b.xhtml", ["b1", "b2", "b3", "b4", "b5", "b6"]),
+        ],
+        model=FatalOnFirstChunkModel,
+        parallel_workers=2,
+        context_flag=True,
+    )
+    loader.accumulated_num = 20
+
+    loader.make_bilingual_book()
+
+    assert loader.translate_model._fatal_error_detected is True
+    # Each chapter has 3 chunks of 2 paragraphs; fatal error on chunk 1 stops remaining chunks.
+    assert 1 <= len(loader.translate_model.list_calls) <= 2
+    assert not any(
+        "a5" in batch or "b5" in batch for batch in loader.translate_model.list_calls
+    )
+
+
+def test_epub_parallel_accumulated_navigable_string_single_translate(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "book.epub"
+    book = epub.EpubBook()
+    book.set_identifier("nav-string-parallel-acc")
+    book.set_title("NavString parallel accumulated")
+    book.set_language("en")
+    items = []
+    for name, texts in [
+        ("a.xhtml", ("alpha", "beta")),
+        ("b.xhtml", ("gamma", "delta")),
+    ]:
+        item = epub.EpubHtml(title=name, file_name=name, lang="en")
+        body = "".join(f"<div>{text}</div>" for text in texts)
+        item.content = f"<html><body>{body}</body></html>"
+        book.add_item(item)
+        items.append(item)
+    book.toc = tuple(items)
+    book.spine = items
+    epub.write_epub(str(source), book)
+
+    loader = EPUBBookLoader(
+        str(source),
+        RecordingModel,
+        key="",
+        resume=False,
+        language="zh-hans",
+        single_translate=True,
+        parallel_workers=2,
+    )
+    loader.allow_navigable_strings = True
+    loader.accumulated_num = 25
+
+    loader.make_bilingual_book()
+
+    assert sorted(loader.translate_model.list_calls) == [
+        ["alpha", "beta"],
+        ["gamma", "delta"],
+    ]
+    docs = _document_texts(source.with_name("book_bilingual.epub"))
+    assert "<div>&lt;T&gt;alpha&lt;/T&gt;</div>" in docs["a.xhtml"]
+    assert "<div>&lt;T&gt;beta&lt;/T&gt;</div>" in docs["a.xhtml"]
+    assert "<div>alpha</div>" not in docs["a.xhtml"]
+    assert "<div>&lt;T&gt;gamma&lt;/T&gt;</div>" in docs["b.xhtml"]
+    assert "<div>&lt;T&gt;delta&lt;/T&gt;</div>" in docs["b.xhtml"]
+    assert "<div>gamma</div>" not in docs["b.xhtml"]
 
 
 # --------------------------------------------- EPUB validity of the output
