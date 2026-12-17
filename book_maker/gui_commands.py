@@ -1,5 +1,6 @@
 """Pure non-Tk command building, artifact cleanup, and Google Drive upload helpers."""
 
+import inspect
 import json
 import os
 import re
@@ -237,37 +238,134 @@ def build_pdf_epub_translate_command(
     return cmd + pej.pdf_route_args(settings)
 
 
-def run_pdf_preflight(python_exe, parser, runner=subprocess.run, base_dir=None):
+def _terminate_process(proc):
+    """Termina um subprocesso ativo de forma segura em Windows e POSIX."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+    except Exception:
+        pass
+
+
+def _invoke_pdf_preflight(
+    preflight_fn, python_exe, parser, *, cancel_event=None, on_process=None
+):
+    """Chama preflight_fn passando cancel_event/on_process quando suportado."""
+    try:
+        sig = inspect.signature(preflight_fn)
+        params = sig.parameters
+        has_varkw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        kwargs = {}
+        if has_varkw or "cancel_event" in params:
+            kwargs["cancel_event"] = cancel_event
+        if has_varkw or "on_process" in params:
+            kwargs["on_process"] = on_process
+    except (TypeError, ValueError):
+        kwargs = {}
+    return preflight_fn(python_exe, parser, **kwargs)
+
+
+def run_pdf_preflight(
+    python_exe,
+    parser,
+    runner=None,
+    *,
+    cancel_event=None,
+    on_process=None,
+    timeout=120,
+    base_dir=None,
+):
     """Confere extra PDF, modelos e Pandoc no Python que fara a conversao.
 
     Nao instala nada. Falha ao conferir vira um item "faltando" explicito.
+    Retorna None quando cancelado via ``cancel_event``.
     """
     root = base_dir or BASE_DIR
+    argv = [
+        python_exe,
+        "-m",
+        "book_maker.pipeline.pdf_convert",
+        "--check",
+        "--pdf-parser",
+        parser,
+    ]
+    env = pej.child_environment(os.environ, pej.PdfEpubSettings(parser=parser))
+    if cancel_event is not None and cancel_event.is_set():
+        return None
+    proc = None
     try:
-        result = runner(
-            [
-                python_exe,
-                "-m",
-                "book_maker.pipeline.pdf_convert",
-                "--check",
-                "--pdf-parser",
-                parser,
-            ],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-            env=pej.child_environment(os.environ, pej.PdfEpubSettings(parser=parser)),
-        )
-        lines = [
-            ln
-            for ln in (result.stdout or "").splitlines()
-            if ln.strip().startswith("{")
-        ]
+        if runner is not None:
+            result = runner(
+                argv,
+                cwd=root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                env=env,
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                return None
+            stdout = result.stdout or ""
+        else:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.Popen(
+                argv,
+                cwd=root,
+                env=env,
+                creationflags=flags,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if on_process is not None:
+                on_process(proc)
+            deadline = time.monotonic() + timeout
+            stdout = ""
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    _terminate_process(proc)
+                    try:
+                        proc.communicate(timeout=1.0)
+                    except Exception:
+                        try:
+                            proc.kill()
+                            proc.communicate(timeout=1.0)
+                        except Exception:
+                            pass
+                    return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _terminate_process(proc)
+                    try:
+                        proc.communicate(timeout=1.0)
+                    except Exception:
+                        try:
+                            proc.kill()
+                            proc.communicate(timeout=1.0)
+                        except Exception:
+                            pass
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                try:
+                    stdout, _ = proc.communicate(timeout=min(0.1, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if cancel_event is not None and cancel_event.is_set():
+                return None
+        lines = [ln for ln in (stdout or "").splitlines() if ln.strip().startswith("{")]
         return pej.PreflightReport.from_dict(json.loads(lines[-1]))
     except Exception as err:
+        if cancel_event is not None and cancel_event.is_set():
+            return None
         return pej.PreflightReport(
             missing=[
                 pej.Missing(
@@ -275,6 +373,9 @@ def run_pdf_preflight(python_exe, parser, runner=subprocess.run, base_dir=None):
                 )
             ]
         )
+    finally:
+        if proc is not None and on_process is not None:
+            on_process(None)
 
 
 def _is_valid_epub(path):
