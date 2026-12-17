@@ -1164,7 +1164,9 @@ def test_run_sample_counts_pages_once_off_ui_thread_and_surfaces_error(
     monkeypatch.setattr(job, "pdf_page_count", fake_page_count)
     monkeypatch.setattr(gui, "run_pdf_preflight", fake_preflight)
     monkeypatch.setattr(
-        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, **kw: errors.append((title, msg)),
     )
 
     dialog = SimpleNamespace(
@@ -1423,7 +1425,15 @@ def test_pdf_epub_dialog_datalab_disables_ocr_and_save_checks_real_env(
     dlg.parser_var.set(job.PARSER_DOCLING)
     gui.PdfEpubDialog._on_parser_change(dlg)
     assert dlg.ocr_check.config["state"] == gui.tk.NORMAL
+    assert dlg.ocr_lang_entry.config["state"] == gui.tk.DISABLED
+
+    dlg.ocr_var.set(True)
+    gui.PdfEpubDialog._on_parser_change(dlg)
     assert dlg.ocr_lang_entry.config["state"] == gui.tk.NORMAL
+
+    dlg.ocr_var.set(False)
+    gui.PdfEpubDialog._on_parser_change(dlg)
+    assert dlg.ocr_lang_entry.config["state"] == gui.tk.DISABLED
 
 
 def test_pdf_epub_dialog_check_runs_async_and_guards_destroyed_dialog(monkeypatch):
@@ -1786,28 +1796,64 @@ def test_run_pdf_epub_book_uses_run_config_without_live_tk_reads(pdfs):
     assert "high" in calls[0]
 
 
-def test_pdf_epub_dialog_on_close_blocks_while_busy_or_sample_running():
+def test_pdf_epub_dialog_on_close_prompts_while_busy_or_sample_running(monkeypatch):
     destroyed = []
-    app = SimpleNamespace(sample_running=False)
+    prompts = []
+    cancelled_samples = []
+    answer = {"value": False}
+
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda title, msg, parent=None: (
+            prompts.append((title, msg, parent)),
+            answer["value"],
+        )[1],
+    )
+
+    app = SimpleNamespace(
+        sample_running=False,
+        cancel_sample=lambda: cancelled_samples.append(True) or True,
+    )
     dlg = SimpleNamespace(
         app=app,
         _busy=True,
+        _active_task="preflight",
+        _preflight_cancel_event=None,
+        _preflight_proc=None,
+        _preflight_token=1,
+        set_busy=lambda busy, text="": setattr(dlg, "_busy", bool(busy)),
         destroy=lambda: destroyed.append(True),
     )
 
-    # Blocked while dialog is busy
+    # Declining the prompt keeps the dialog open while busy
     gui.PdfEpubDialog._on_close(dlg)
+    assert len(prompts) == 1
+    assert prompts[0][2] is dlg
     assert destroyed == []
 
-    # Blocked while a sample is running even if dialog._busy is False
+    # Declining while sample is running also keeps the dialog open
     dlg._busy = False
+    dlg._active_task = None
     app.sample_running = True
     gui.PdfEpubDialog._on_close(dlg)
+    assert len(prompts) == 2
+    assert cancelled_samples == []
     assert destroyed == []
 
-    # Allowed when neither busy nor running a sample
-    app.sample_running = False
+    # Confirming while sample is running cancels the sample and closes the dialog
+    answer["value"] = True
     gui.PdfEpubDialog._on_close(dlg)
+    assert len(prompts) == 3
+    assert cancelled_samples == [True]
+    assert destroyed == [True]
+
+    # Allowed immediately without prompt when neither busy nor running a sample
+    destroyed.clear()
+    app.sample_running = False
+    dlg._busy = False
+    gui.PdfEpubDialog._on_close(dlg)
+    assert len(prompts) == 3
     assert destroyed == [True]
 
 
@@ -2026,8 +2072,12 @@ def test_run_sample_keeps_sample_running_until_drain_and_blocks_overlap(
     monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
     infos = []
     errors = []
-    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *args: infos.append(args))
-    monkeypatch.setattr(gui.messagebox, "showerror", lambda *args: errors.append(args))
+    monkeypatch.setattr(
+        gui.messagebox, "showinfo", lambda *args, **kw: infos.append(args)
+    )
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda *args, **kw: errors.append(args)
+    )
 
     busy_calls = []
     dialog = SimpleNamespace(
@@ -2092,7 +2142,9 @@ def test_run_sample_queues_fallback_error_on_unexpected_worker_exit(pdfs, monkey
     monkeypatch.setattr(threading, "excepthook", lambda _args: None)
     monkeypatch.setattr(gui.threading, "Thread", capture_thread)
     monkeypatch.setattr(job, "pdf_page_count", abort_worker)
-    monkeypatch.setattr(gui.messagebox, "showerror", lambda *args: errors.append(args))
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda *args, **kw: errors.append(args)
+    )
 
     app = SimpleNamespace(
         queue_running=False,
@@ -2142,3 +2194,357 @@ def test_collect_pdf_epub_parsers_defaults_to_runnable_retry_items(
     assert parsers == {job.PARSER_DATALAB}
     assert app._datalab_ok == {str(a)}
     assert len(asked) == 1 and "Datalab" in asked[0]
+
+
+def test_run_pdf_preflight_popen_tracks_process_and_cancels(monkeypatch):
+    import subprocess
+    import threading
+
+    seen = {"procs": [], "terminated": False, "kwargs": None}
+    started = threading.Event()
+    cancel_event = threading.Event()
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            seen["argv"] = argv
+            seen["kwargs"] = kwargs
+            self._alive = True
+            started.set()
+
+        def poll(self):
+            return None if self._alive else -15
+
+        def terminate(self):
+            seen["terminated"] = True
+            self._alive = False
+
+        def kill(self):
+            self._alive = False
+
+        def communicate(self, timeout=None):
+            if self._alive:
+                raise subprocess.TimeoutExpired(seen["argv"], timeout or 0.1)
+            return ("", "")
+
+    monkeypatch.setattr(gui.subprocess, "Popen", FakePopen)
+
+    result_holder = {}
+
+    def worker():
+        result_holder["report"] = gui.run_pdf_preflight(
+            "py",
+            "docling",
+            cancel_event=cancel_event,
+            on_process=lambda p: seen["procs"].append(p),
+        )
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    assert started.wait(timeout=2)
+    cancel_event.set()
+    t.join(timeout=2)
+    assert not t.is_alive()
+    assert result_holder["report"] is None
+    assert seen["terminated"] is True
+    assert seen["kwargs"]["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    assert len(seen["procs"]) == 2
+    assert seen["procs"][0] is not None and seen["procs"][1] is None
+
+
+def test_pdf_epub_dialog_modeless_layout_shortcuts_and_ocr_coupling(pdfs, monkeypatch):
+    a, _ = pdfs
+    saved = []
+    refreshed = []
+    monkeypatch.setattr(gui, "save_queue_state", lambda q: saved.append(list(q)))
+    monkeypatch.setattr(job, "pdf_page_count", lambda _p: 10)
+
+    root = gui.tk.Tk()
+    root.tk.call("tk", "scaling", 96.0 / 72.0)
+    root.withdraw()
+    try:
+        item = {"path": str(a), "status": gui.STATUS_PENDENTE}
+        root.book_queue = [item]
+        root._refresh_queue_view = lambda: refreshed.append(True)
+        root.sample_running = False
+        root._pdf_epub_dialog = None
+
+        dlg = gui.PdfEpubDialog(root, item)
+        root._pdf_epub_dialog = dlg
+        dlg.update_idletasks()
+
+        # Modeless and transient
+        assert dlg.grab_current() is None
+        assert bool(dlg.transient())
+        assert tuple(bool(x) for x in dlg.resizable()) == (True, False)
+
+        # Fits within 700x580 minimum window bounds
+        assert dlg.winfo_reqwidth() <= 700
+        assert dlg.winfo_reqheight() <= 580
+        min_w, min_h = dlg.minsize()
+        assert min_w <= 700 and min_h <= 580
+
+        # Stacked wrapped hints and Cancel button
+        assert int(dlg.pages_hint_lbl.cget("wraplength")) >= 200
+        assert int(dlg.src_lang_hint_lbl.cget("wraplength")) >= 200
+        assert dlg.btn_cancel.cget("text") == "Cancelar"
+        assert dlg.btn_cancel not in dlg._action_buttons
+
+        # OCR coupling: disabled by default under Docling until Ativar OCR is checked
+        assert str(dlg.ocr_check.cget("state")) == "normal"
+        assert str(dlg.ocr_lang_entry.cget("state")) == "disabled"
+        dlg.ocr_var.set(True)
+        assert str(dlg.ocr_lang_entry.cget("state")) == "normal"
+        dlg.ocr_var.set(False)
+        assert str(dlg.ocr_lang_entry.cget("state")) == "disabled"
+
+        # Datalab disables both
+        dlg.ocr_var.set(True)
+        dlg.ocr_lang_var.set("por")
+        dlg.parser_var.set(job.PARSER_DATALAB)
+        assert dlg.ocr_var.get() is False
+        assert dlg.ocr_lang_var.get() == ""
+        assert str(dlg.ocr_check.cget("state")) == "disabled"
+        assert str(dlg.ocr_lang_entry.cget("state")) == "disabled"
+
+        # Switching back to Docling keeps ocr_lang_entry disabled until OCR toggled on
+        dlg.parser_var.set(job.PARSER_DOCLING)
+        assert str(dlg.ocr_check.cget("state")) == "normal"
+        assert str(dlg.ocr_lang_entry.cget("state")) == "disabled"
+
+        # Escape / Cancel closes idle dialog without mutating item["pdf_epub"]
+        dlg.pages_var.set("1-2")
+        dlg._on_close()
+        assert not dlg.winfo_exists()
+        assert "pdf_epub" not in item
+        assert saved == []
+
+        # Re-open and press Return -> saves settings to item["pdf_epub"]
+        dlg2 = gui.PdfEpubDialog(root, item)
+        dlg2.pages_var.set("1-2")
+        dlg2._on_return()
+        assert not dlg2.winfo_exists()
+        assert item["pdf_epub"]["pages"] == "1-2"
+        assert len(saved) == 1
+        assert refreshed == [True]
+    finally:
+        root.destroy()
+
+
+def test_pdf_epub_dialog_cancel_preflight_suppresses_late_callback(monkeypatch):
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+    shown = []
+    terminated = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            terminated.append(True)
+
+    fake_proc = FakeProc()
+
+    def fake_preflight(py, parser, *, cancel_event=None, on_process=None):
+        if on_process is not None:
+            on_process(fake_proc)
+        started.set()
+        release.wait(timeout=3)
+        # Simulate a late report returned even after cancellation
+        return job.PreflightReport(notes=["Stale report"])
+
+    monkeypatch.setattr(gui, "run_pdf_preflight", fake_preflight)
+    monkeypatch.setattr(
+        gui.messagebox, "showinfo", lambda t, m, parent=None: shown.append(m)
+    )
+
+    btn = _FakeWidget()
+    cancel_task_btn = _FakeWidget()
+    status_lbl = _FakeWidget()
+    logs = []
+    app = SimpleNamespace(
+        sample_running=False,
+        log_queue=Queue(),
+        log=lambda text: logs.append(text),
+        log_text=_FakeText(),
+        _append_log_text=lambda text: None,
+        winfo_exists=lambda: True,
+        after=lambda *args: None,
+        _drain_log_queue=lambda: None,
+    )
+    dlg = SimpleNamespace(
+        app=app,
+        _busy=False,
+        _active_task=None,
+        _preflight_cancel_event=None,
+        _preflight_proc=None,
+        _preflight_token=0,
+        parser_var=_FakeVar(job.PARSER_DOCLING),
+        _action_buttons=[btn],
+        btn_cancel_task=cancel_task_btn,
+        status_lbl=status_lbl,
+        winfo_exists=lambda: True,
+    )
+    dlg.set_busy = lambda busy, text="": gui.PdfEpubDialog.set_busy(dlg, busy, text)
+    dlg._on_preflight_done = lambda report, token=None: (
+        gui.PdfEpubDialog._on_preflight_done(dlg, report, token=token)
+    )
+
+    gui.PdfEpubDialog._check(dlg)
+    assert started.wait(timeout=3)
+    assert dlg._busy is True
+    assert cancel_task_btn.config["state"] == gui.tk.NORMAL
+    stale_token = dlg._preflight_token
+
+    # Cancel active preflight
+    assert gui.PdfEpubDialog._cancel_active_task(dlg) is True
+    assert terminated == [True]
+    assert dlg._busy is False
+    assert btn.config["state"] == gui.tk.NORMAL
+    assert cancel_task_btn.config["state"] == gui.tk.DISABLED
+
+    # Release worker and also enqueue a late pdf_preflight_done with the stale token
+    release.set()
+    app.log_queue.put(
+        ("pdf_preflight_done", dlg, job.PreflightReport(notes=["Late"]), stale_token)
+    )
+    _drain_until_empty(app)
+    assert shown == []
+
+
+def test_cancel_sample_terminates_process_clears_ui_and_suppresses_stale_events(
+    pdfs, monkeypatch
+):
+    import threading
+
+    a, _ = pdfs
+    proc_started = threading.Event()
+    proc_release = threading.Event()
+    terminated = []
+    shown_results = []
+    shown_errors = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            terminated.append(True)
+            proc_release.set()
+
+    monkeypatch.setattr(job, "pdf_page_count", lambda _p: 2)
+    monkeypatch.setattr(gui, "run_pdf_preflight", lambda *a, **k: job.PreflightReport())
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showerror",
+        lambda *args, **kw: shown_errors.append((args, kw)),
+    )
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showwarning",
+        lambda *args, **kw: shown_errors.append((args, kw)),
+    )
+
+    busy_calls = []
+    dialog = SimpleNamespace(
+        winfo_exists=lambda: True,
+        set_busy=lambda busy, text="": busy_calls.append((busy, text)),
+    )
+    progress_lbl = _FakeWidget()
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        _sample_cancel_event=None,
+        _sample_preflight_proc=None,
+        _sample_token=0,
+        running_proc=None,
+        _pdf_epub_dialog=dialog,
+        progress_lbl=progress_lbl,
+        log_queue=Queue(),
+        _append_log_text=lambda _text: None,
+        _show_sample_result=lambda src, summ: shown_results.append((src, summ)),
+        winfo_exists=lambda: False,
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+
+    def fake_run_process(cmd, book_path, env=None, line_hook=None):
+        app.running_proc = FakeProc()
+        proc_started.set()
+        proc_release.wait(timeout=3)
+        app.running_proc = None
+        return False, None
+
+    app._run_process = fake_run_process
+
+    gui.TranslatorApp.run_sample(
+        app, str(a), job.PdfEpubSettings(mode=job.MODE_SAMPLE, pages="1-2")
+    )
+    assert proc_started.wait(timeout=3)
+    stale_token = app._sample_token
+    assert app.sample_running is True
+
+    # Cancel active sample
+    assert gui.TranslatorApp.cancel_sample(app) is True
+    assert terminated == [True]
+    assert app.sample_running is False
+    assert busy_calls[-1] == (False, "")
+    assert progress_lbl.config["text"] == ""
+
+    # Late stale events must be ignored
+    app.log_queue.put(("progress_label", "Stale label", stale_token))
+    app.log_queue.put(("sample_done", "/tmp/source.md", {}, stale_token))
+    app.log_queue.put(("sample_error", "Amostra", "Stale error", "error", stale_token))
+    gui.TranslatorApp._drain_log_queue(app)
+
+    assert progress_lbl.config["text"] == ""
+    assert shown_results == []
+    assert shown_errors == []
+
+
+def test_sample_error_and_result_messageboxes_parent_to_dialog_or_app(monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, parent=None: calls.append(("error", title, parent)),
+    )
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showwarning",
+        lambda title, msg, parent=None: calls.append(("warning", title, parent)),
+    )
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda title, msg, parent=None: calls.append(("askyesno", title, parent))
+        or True,
+    )
+    monkeypatch.setattr(
+        gui.os,
+        "startfile",
+        lambda _p: (_ for _ in ()).throw(OSError("no viewer")),
+        raising=False,
+    )
+
+    dialog = SimpleNamespace(winfo_exists=lambda: True)
+    app = SimpleNamespace(
+        _pdf_epub_dialog=dialog,
+        log=lambda _text: None,
+    )
+
+    gui.TranslatorApp._show_sample_error(app, "Amostra", "erro", level="error")
+    gui.TranslatorApp._show_sample_error(app, "Req", "aviso", level="warning")
+    gui.TranslatorApp._show_sample_result(app, "/tmp/source.md", {"pages": "1-2"})
+
+    assert [c[2] for c in calls] == [dialog, dialog, dialog, dialog]
+
+    # When dialog is closed, parent falls back to app
+    calls.clear()
+    app._pdf_epub_dialog = None
+    gui.TranslatorApp._show_sample_error(app, "Amostra", "erro", level="error")
+    gui.TranslatorApp._show_sample_result(app, "/tmp/source.md", {"pages": "1-2"})
+    assert [c[2] for c in calls] == [app, app, app]
