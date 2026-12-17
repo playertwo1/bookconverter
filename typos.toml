@@ -17,6 +17,7 @@ mis = "mis" # test fixture token
 nd = "nd" # test fixture token
 ue = "ue" # test fixture token
 ot = "ot" # test fixture token
+wronly = "wronly" # POSIX os.O_WRONLY file open flag
 [files]
 extend-exclude = [
     "LICENSE",
@@ -33,6 +34,7 @@ extend-exclude = [
     "docs/img/architecture.svg",
     "*.bat",
     "tradutor_gui.py",
+    "book_maker/gui_*.py",
     "book_maker/pdf_epub_job.py",
     "tests/test_gui_*.py",
     "tests/test_pdf_convert.py",

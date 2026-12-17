@@ -15,14 +15,36 @@ def _sibling(path):
     return path.with_name(f".{path.name}.{os.getpid()}.part")
 
 
-def atomic_write_bytes(path, data):
-    """Replace `path` with `data`, or leave `path` as it was."""
+def atomic_write_bytes(path, data, mode=None):
+    """Replace `path` with `data`, or leave `path` as it was.
+
+    When `mode` is given on POSIX systems, the temporary file is created with
+    that permission mode (and `os.fchmod` is applied before writing) so the
+    destination never appears with broader permissions.
+    """
     temporary = _sibling(path)
     try:
-        with open(temporary, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
+        if mode is not None and os.name == "posix":
+            fd = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                mode,
+            )
+            try:
+                os.fchmod(fd, mode)
+                handle = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            with handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+        else:
+            with open(temporary, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
         os.replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)

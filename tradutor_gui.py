@@ -1,17 +1,13 @@
 import os
-import re
 import sys
-import json
 import inspect
 import shutil
 import signal
-import string
 import datetime
 import subprocess
 import threading
 import queue
 import traceback
-from dataclasses import dataclass
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -19,49 +15,90 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-# Logica pura (sem Tk, sem docling) do fluxo PDF -> EPUB; ver book_maker/pdf_epub_job.py
-from book_maker import pdf_epub_job as pej  # noqa: E402
-from book_maker.glossary import Glossary  # noqa: E402
-from book_maker.prompt_file import parse_prompt_markdown  # noqa: E402
-
-_FALLBACK_FORMAT_ENV_KEYS = {
-    "openai": ("BBM_API_KEY", "OPENAI_API_KEY", "BBM_OPENAI_API_KEY"),
-    "anthropic": ("BBM_API_KEY", "ANTHROPIC_API_KEY", "BBM_CLAUDE_API_KEY"),
-    "gemini": ("BBM_API_KEY", "BBM_GOOGLE_GEMINI_KEY", "GEMINI_API_KEY"),
-}
-try:
-    from book_maker.cli import FORMAT_ENV_KEYS as _CLI_FORMAT_ENV_KEYS  # noqa: E402
-    from book_maker.cli import parse_prompt_arg as _CLI_PARSE_PROMPT_ARG  # noqa: E402
-except Exception:
-    _CLI_FORMAT_ENV_KEYS = None
-    _CLI_PARSE_PROMPT_ARG = None
-
-FORMAT_ENV_KEYS = _CLI_FORMAT_ENV_KEYS or _FALLBACK_FORMAT_ENV_KEYS
+# Modulos puros extraidos sob book_maker/ (sem Tk, exceto gui_dialogs).
+from book_maker import (  # noqa: E402
+    gui_commands as _gui_commands,
+    gui_state as _gui_state,
+    pdf_epub_job as pej,
+)
+from book_maker.gui_commands import (  # noqa: E402
+    GDRIVE_BIN_ENV as GDRIVE_BIN_ENV,
+    GDRIVE_FOLDER_ID as GDRIVE_FOLDER_ID,
+    GDRIVE_FOLDER_ID_ENV as GDRIVE_FOLDER_ID_ENV,
+    GDRIVE_UPLOAD_TIMEOUT as GDRIVE_UPLOAD_TIMEOUT,
+    _is_valid_epub as _is_valid_epub,
+    _open_file_in_os as _open_file_in_os,
+    _open_folder_in_os as _open_folder_in_os,
+    find_gdrive_cmd as find_gdrive_cmd,
+    find_translated_book as find_translated_book,
+)
+from book_maker.gui_dialogs import (  # noqa: E402
+    PdfEpubDialog as PdfEpubDialog,
+    PromptEditorDialog as PromptEditorDialog,
+    SamplePreviewDialog as SamplePreviewDialog,
+)
+from book_maker.gui_state import (  # noqa: E402
+    ACTION_BTN_DISABLED_BG as ACTION_BTN_DISABLED_BG,
+    ACTION_BTN_DISABLED_FG as ACTION_BTN_DISABLED_FG,
+    ACTION_BTN_PAUSE_BG as ACTION_BTN_PAUSE_BG,
+    ACTION_BTN_PAUSE_FG as ACTION_BTN_PAUSE_FG,
+    ACTION_BTN_RUN_BG as ACTION_BTN_RUN_BG,
+    ACTION_BTN_RUN_FG as ACTION_BTN_RUN_FG,
+    ACTION_BTN_SAMPLE_BG as ACTION_BTN_SAMPLE_BG,
+    ACTION_BTN_SAMPLE_FG as ACTION_BTN_SAMPLE_FG,
+    ACTION_BTN_STOP_BG as ACTION_BTN_STOP_BG,
+    ACTION_BTN_STOP_FG as ACTION_BTN_STOP_FG,
+    API_KEY_PROVIDERS as API_KEY_PROVIDERS,
+    DEFAULT_GUI_PREFS as DEFAULT_GUI_PREFS,
+    DEFAULT_MODELS as DEFAULT_MODELS,
+    ENGINE_MODELS as ENGINE_MODELS,
+    ENGINE_STOP_WORDS as ENGINE_STOP_WORDS,
+    FORMAT_ENV_KEYS as FORMAT_ENV_KEYS,
+    MODEL_EXAMPLES as MODEL_EXAMPLES,
+    PERCENT_RE as PERCENT_RE,
+    PROMPT_DEFAULT_LABEL as PROMPT_DEFAULT_LABEL,
+    PROMPT_PRESETS as PROMPT_PRESETS,
+    PROVIDER_PRIMARY_ENV as PROVIDER_PRIMARY_ENV,
+    REASONING_EFFORT_CHOICES as REASONING_EFFORT_CHOICES,
+    SAMPLE_PARAGRAPHS_DEFAULT as SAMPLE_PARAGRAPHS_DEFAULT,
+    SAMPLE_PARAGRAPHS_MAX as SAMPLE_PARAGRAPHS_MAX,
+    SAMPLE_PARAGRAPHS_MIN as SAMPLE_PARAGRAPHS_MIN,
+    STATUS_CANCELADO as STATUS_CANCELADO,
+    STATUS_CONCLUIDO as STATUS_CONCLUIDO,
+    STATUS_ERRO as STATUS_ERRO,
+    STATUS_ICON as STATUS_ICON,
+    STATUS_PAUSADO as STATUS_PAUSADO,
+    STATUS_PENDENTE as STATUS_PENDENTE,
+    STATUS_TRADUZINDO as STATUS_TRADUZINDO,
+    STOP_NOTES as STOP_NOTES,
+    STOP_PREFIX as STOP_PREFIX,
+    VALID_EFFORTS as VALID_EFFORTS,
+    RunConfig as RunConfig,
+    _PROMPT_SECTIONS as _PROMPT_SECTIONS,
+    _UNSET as _UNSET,
+    _USER_TEMPLATE_PLACEHOLDERS as _USER_TEMPLATE_PLACEHOLDERS,
+    _fallback_parse_prompt_arg as _fallback_parse_prompt_arg,
+    _format_error_note as _format_error_note,
+    _infer_provider_from_key as _infer_provider_from_key,
+    active_env_key_name as active_env_key_name,
+    checkpoint_path_for as checkpoint_path_for,
+    clamp_test_num as clamp_test_num,
+    engine_capabilities as engine_capabilities,
+    engine_to_api_format as engine_to_api_format,
+    format_queue_item as format_queue_item,
+    format_queue_summary as format_queue_summary,
+    parse_stop_status as parse_stop_status,
+    pdf_epub_item_settings as pdf_epub_item_settings,
+    pdf_epub_label as pdf_epub_label,
+    queue_item_label as queue_item_label,
+    resolve_prompt_arg as resolve_prompt_arg,
+    runnable_statuses as runnable_statuses,
+    validate_glossary_file as validate_glossary_file,
+    validate_prompt_input as validate_prompt_input,
+    validate_quality_inputs as validate_quality_inputs,
+)
 
 ERROR_LOG = os.path.join(BASE_DIR, "gui_error.log")
-
-# Casa com a barra de progresso padrao do tqdm, com ou sem "desc:" na
-# frente (ex.: "45%|###   | 90/200" ou "Extracting text:  45%|###|...").
-PERCENT_RE = re.compile(r"(\d{1,3})%\|")
-
-
-def find_python():
-    # Prefere python.exe (console) do .venv local; pythonw.exe nao serve para subprocessos com saida
-    for cand in (
-        os.path.join(BASE_DIR, ".venv", "Scripts", "python.exe"),
-        os.path.join(BASE_DIR, ".venv", "bin", "python"),
-    ):
-        if os.path.exists(cand):
-            return cand
-    exe = sys.executable
-    if os.path.basename(exe).lower() == "pythonw.exe":
-        console = os.path.join(os.path.dirname(exe), "python.exe")
-        if os.path.exists(console):
-            return console
-    return exe
-
-
-VENV_PYTHON = find_python()
 
 CONFIG_FILE = os.path.join(BASE_DIR, ".gui_config.txt")
 KEYS_FILE = os.path.join(BASE_DIR, ".gui_keys.json")
@@ -70,855 +107,95 @@ QUEUE_FILE = os.path.join(BASE_DIR, ".gui_queue.json")
 COMPLETED_FILE = os.path.join(BASE_DIR, ".gui_completed.json")
 PREFS_FILE = os.path.join(BASE_DIR, ".gui_prefs.json")
 
-API_KEY_PROVIDERS = ("gemini", "openai", "anthropic")
-PROVIDER_PRIMARY_ENV = {
-    "openai": "OPENAI_API_KEY",
-    "anthropic": "ANTHROPIC_API_KEY",
-    "gemini": "GEMINI_API_KEY",
-}
-VALID_EFFORTS = (
-    "medium",
-    "low",
-    "high",
-    "max",
-    "none (--no-thinking)",
-    "(Padrão)",
-)
 
-PROMPT_DEFAULT_LABEL = "(Padrão)"
-PROMPT_PRESETS = (
-    PROMPT_DEFAULT_LABEL,
-    "prompt_template.json",
-    "prompt_md.prompt.md",
-    "prompt_template_sample.txt",
-)
-SAMPLE_PARAGRAPHS_MIN = 1
-SAMPLE_PARAGRAPHS_MAX = 50
-SAMPLE_PARAGRAPHS_DEFAULT = 10
+def find_python():
+    return _gui_commands.find_python(base_dir=BASE_DIR)
 
-_PROMPT_SECTIONS = ("user", "system", "style")
-_USER_TEMPLATE_PLACEHOLDERS = ("text", "language", "crlf")
 
-DEFAULT_GUI_PREFS = {
-    "engine": "Codex CLI (ChatGPT Plus)",
-    "model": "gpt-6.2-sol",
-    "effort": "medium",
-    "lang": "pt-br",
-    "deliver_dir": "",
-    "single_var": True,
-    "resume_var": True,
-    "continue_on_error_var": True,
-    "cleanup_var": False,
-    "gdrive_var": False,
-    "gdrive_folder_id": "",
-    "glossary_path": "",
-    "glossary_auto": False,
-    "prompt_arg": "",
-    "test_num": SAMPLE_PARAGRAPHS_DEFAULT,
-    "batch_api": False,
-}
+VENV_PYTHON = find_python()
 
-# Status possiveis de um item da fila
-STATUS_PENDENTE = "pendente"
-STATUS_TRADUZINDO = "traduzindo"
-STATUS_PAUSADO = "pausado"
-STATUS_CONCLUIDO = "concluido"
-STATUS_ERRO = "erro"
-STATUS_CANCELADO = "cancelado"
 
+def load_saved_key(filepath=None):
+    return _gui_state.load_saved_key(filepath=filepath or CONFIG_FILE)
 
-ACTION_BTN_DISABLED_BG = "#e2e2e2"
-ACTION_BTN_DISABLED_FG = "#4a4a4a"
-ACTION_BTN_RUN_BG = "#2e7d32"
-ACTION_BTN_RUN_FG = "white"
-ACTION_BTN_PAUSE_BG = "#f9a825"
-ACTION_BTN_PAUSE_FG = "black"
-ACTION_BTN_STOP_BG = "#c62828"
-ACTION_BTN_STOP_FG = "white"
-ACTION_BTN_SAMPLE_BG = "#ffffff"
-ACTION_BTN_SAMPLE_FG = "#005cba"
 
-
-@dataclass(frozen=True)
-class RunConfig:
-    engine: str
-    lang: str
-    api_key: str
-    model: str
-    effort: str
-    deliver_dir: str
-    single_mode: bool
-    resume_wanted: bool
-    continue_on_error: bool
-    cleanup: bool
-    gdrive_upload: bool
-    gdrive_folder_id: str = ""
-    glossary_path: str = ""
-    glossary_auto: bool = False
-    prompt_arg: str = ""
-    test_num: int = SAMPLE_PARAGRAPHS_DEFAULT
-    batch_api: bool = False
-
-
-_UNSET = object()
-
-
-def format_queue_item(item):
-    icon = STATUS_ICON.get(item["status"], "?")
-    name = os.path.basename(item["path"])
-    percent = item.get("percent")
-    if item.get("status") == STATUS_CONCLUIDO and item.get("translated_path"):
-        trans_name = os.path.basename(item["translated_path"])
-        return f"{icon}  {trans_name} (conclu\u00eddo)"
-    if queue_item_label(item):
-        suffix = (
-            f" \u2014 {percent}%"
-            if percent is not None and item.get("status") == STATUS_PAUSADO
-            else ""
-        )
-        return f"{icon}  {name}{suffix} \u2014 {queue_item_label(item)}"
-    if percent is not None and item["status"] in (
-        STATUS_TRADUZINDO,
-        STATUS_PAUSADO,
-    ):
-        return f"{icon}  {name} \u2014 {percent}%"
-    return f"{icon}  {name}{pdf_epub_label(pdf_epub_item_settings(item))}"
-
-
-ENGINE_MODELS = {
-    "Codex CLI (ChatGPT Plus)": [
-        "gpt-6.2-sol",
-        "gpt-6.2-astra",
-        "gpt-6.1-sol",
-        "gpt-6.1-terra",
-        "gpt-6-sol",
-        "gpt-6-astra",
-        "gpt-6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
-        "gpt-5-mini",
-        "o3-mini",
-    ],
-    "Antigravity CLI (Agent / bbm-plan)": [
-        "gemini-3.8-flash-high",
-        "gemini-4-argon-high",
-        "claude-sonnet-5-5-high",
-        "claude-opus-5-5-high",
-        "gpt-oss-120b-medium",
-    ],
-    "Google Gemini API": [
-        "gemini-2.5-flash",
-        "gemini-2.5-pro",
-        "gemini-1.5-flash",
-        "gemini-1.5-pro",
-    ],
-    "Google Tradutor (Grátis / Sem API Key)": [],
-    "OpenAI (API Key)": ["gpt-6-luna", "gpt-5-mini", "o3-mini", "gpt-4o", "o1"],
-    "Claude (Anthropic API Key)": [
-        "claude-sonnet-5",
-        "claude-3-7-sonnet-20250219",
-        "claude-3-5-sonnet-20241022",
-        "claude-3-5-haiku-20241022",
-    ],
-}
-
-STATUS_ICON = {
-    STATUS_PENDENTE: "\u23f3",
-    STATUS_TRADUZINDO: "\u25b6",
-    STATUS_PAUSADO: "\u23f8",
-    STATUS_CONCLUIDO: "\u2714",
-    STATUS_ERRO: "\u2716",
-    STATUS_CANCELADO: "\u23f9",
-}
-
-
-def engine_to_api_format(engine):
-    """Mapeia o rotulo da ferramenta na GUI para o formato de API que usa chave."""
-    text = str(engine or "")
-    if "Gemini" in text:
-        return "gemini"
-    if "OpenAI" in text:
-        return "openai"
-    if "Claude" in text:
-        return "anthropic"
-    return None
-
-
-def active_env_key_name(api_format, environ=None):
-    """Retorna o nome da primeira variavel de ambiente ativa para o provedor."""
-    if not api_format:
-        return None
-    env_map = os.environ if environ is None else environ
-    for name in FORMAT_ENV_KEYS.get(api_format, ()):
-        if str(env_map.get(name) or "").strip():
-            return name
-    return None
-
-
-def _infer_provider_from_key(key, default_provider="gemini"):
-    cleaned = str(key or "").strip()
-    if cleaned.startswith("sk-ant-"):
-        return "anthropic"
-    if cleaned.startswith("sk-"):
-        return "openai"
-    if cleaned.startswith("AIza"):
-        return "gemini"
-    return default_provider if default_provider in API_KEY_PROVIDERS else "gemini"
-
-
-def load_saved_key():
-    if os.path.exists(CONFIG_FILE):
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                return f.read().strip()
-        except Exception:
-            pass
-    return ""
-
-
-def save_saved_keys(keys, filepath=None):
-    """Persiste chaves por provedor de forma atomica com permissao 0o600 no POSIX."""
-    path = filepath or KEYS_FILE
-    try:
-        payload = {}
-        if isinstance(keys, dict):
-            for provider in API_KEY_PROVIDERS:
-                val = keys.get(provider)
-                if isinstance(val, str):
-                    cleaned = val.strip()
-                    if cleaned:
-                        payload[provider] = cleaned
-        tmp_path = f"{path}.tmp"
-        if os.name == "posix":
-            fd = os.open(
-                tmp_path,
-                os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-                0o600,
-            )
-            try:
-                os.chmod(tmp_path, 0o600)
-            except Exception:
-                pass
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-        else:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, path)
-        if os.name == "posix":
-            try:
-                os.chmod(path, 0o600)
-            except Exception:
-                pass
-    except Exception:
-        pass
-
-
-def load_saved_keys(filepath=None, legacy_filepath=None, default_provider="gemini"):
-    """Carrega chaves por provedor de .gui_keys.json, migrando .gui_config.txt uma vez."""
-    path = filepath or KEYS_FILE
-    legacy_path = CONFIG_FILE if legacy_filepath is None else legacy_filepath
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                return {}
-            result = {}
-            for provider in API_KEY_PROVIDERS:
-                val = data.get(provider)
-                if isinstance(val, str):
-                    cleaned = val.strip()
-                    if cleaned:
-                        result[provider] = cleaned
-            return result
-        except Exception:
-            return {}
-
-    if legacy_path and os.path.exists(legacy_path):
-        try:
-            with open(legacy_path, "r", encoding="utf-8") as f:
-                legacy_key = f.read().strip()
-        except Exception:
-            legacy_key = ""
-        if legacy_key:
-            provider = _infer_provider_from_key(
-                legacy_key, default_provider=default_provider
-            )
-            migrated = {provider: legacy_key}
-            save_saved_keys(migrated, filepath=path)
-            return migrated
-    return {}
-
-
-def load_saved_dir():
-    """Recupera o ultimo diretorio utilizado para abrir livros."""
-    if os.path.exists(DIR_CONFIG_FILE):
-        try:
-            with open(DIR_CONFIG_FILE, "r", encoding="utf-8") as f:
-                d = f.read().strip()
-                if os.path.isdir(d):
-                    return d
-        except Exception:
-            pass
-    test_books = os.path.join(BASE_DIR, "test_books")
-    if os.path.isdir(test_books):
-        return test_books
-    return BASE_DIR
-
-
-def save_last_dir(directory):
-    """Salva o ultimo diretorio selecionado para as proximas aberturas."""
-    try:
-        if directory and os.path.isdir(directory):
-            with open(DIR_CONFIG_FILE, "w", encoding="utf-8") as f:
-                f.write(directory.strip())
-    except Exception:
-        pass
-
-
-def load_saved_prefs(filepath=None):
-    """Recupera as preferencias de opcoes da GUI salvas em disco.
-
-    Cai de forma segura nos padroes caso o arquivo nao exista ou esteja corrompido.
-    """
-    prefs = dict(DEFAULT_GUI_PREFS)
-    path = filepath or PREFS_FILE
-    if not os.path.exists(path):
-        return prefs
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            return prefs
-        engine = data.get("engine")
-        if isinstance(engine, str):
-            engine_clean = engine.strip()
-            if engine_clean in ENGINE_MODELS:
-                prefs["engine"] = engine_clean
-        model = data.get("model")
-        if isinstance(model, str):
-            prefs["model"] = model.strip()
-        effort = data.get("effort")
-        if isinstance(effort, str):
-            effort_clean = effort.strip()
-            if effort_clean in VALID_EFFORTS:
-                prefs["effort"] = effort_clean
-        lang = data.get("lang")
-        if isinstance(lang, str):
-            lang_clean = lang.strip()
-            if lang_clean:
-                prefs["lang"] = lang_clean
-        deliver_dir = data.get("deliver_dir")
-        if isinstance(deliver_dir, str):
-            prefs["deliver_dir"] = deliver_dir.strip()
-        for key in (
-            "single_var",
-            "resume_var",
-            "continue_on_error_var",
-            "cleanup_var",
-            "gdrive_var",
-            "glossary_auto",
-            "batch_api",
-        ):
-            val = data.get(key)
-            if isinstance(val, bool):
-                prefs[key] = val
-        folder_id = data.get("gdrive_folder_id")
-        if isinstance(folder_id, str):
-            prefs["gdrive_folder_id"] = folder_id.strip()
-        glossary_path = data.get("glossary_path")
-        if isinstance(glossary_path, str):
-            prefs["glossary_path"] = glossary_path.strip()
-        prompt_arg = data.get("prompt_arg")
-        if isinstance(prompt_arg, str):
-            cleaned_prompt = prompt_arg.strip()
-            prefs["prompt_arg"] = (
-                "" if cleaned_prompt == PROMPT_DEFAULT_LABEL else cleaned_prompt
-            )
-        if "test_num" in data:
-            prefs["test_num"] = clamp_test_num(data.get("test_num"))
-        return prefs
-    except Exception:
-        return dict(DEFAULT_GUI_PREFS)
-
-
-def save_prefs(prefs, filepath=None):
-    """Persiste as preferencias da GUI de forma atomica via arquivo temporario."""
-    path = filepath or PREFS_FILE
-    try:
-        engine = prefs.get("engine", DEFAULT_GUI_PREFS["engine"])
-        engine = (
-            engine.strip()
-            if isinstance(engine, str) and engine.strip() in ENGINE_MODELS
-            else DEFAULT_GUI_PREFS["engine"]
-        )
-        model = prefs.get("model", DEFAULT_GUI_PREFS["model"])
-        model = model.strip() if isinstance(model, str) else DEFAULT_GUI_PREFS["model"]
-        effort = prefs.get("effort", DEFAULT_GUI_PREFS["effort"])
-        effort = (
-            effort.strip()
-            if isinstance(effort, str) and effort.strip() in VALID_EFFORTS
-            else DEFAULT_GUI_PREFS["effort"]
-        )
-        lang = prefs.get("lang", DEFAULT_GUI_PREFS["lang"])
-        lang = (
-            lang.strip()
-            if isinstance(lang, str) and lang.strip()
-            else DEFAULT_GUI_PREFS["lang"]
-        )
-        deliver_dir = prefs.get("deliver_dir", DEFAULT_GUI_PREFS["deliver_dir"])
-        deliver_dir = deliver_dir.strip() if isinstance(deliver_dir, str) else ""
-        glossary_path = prefs.get("glossary_path", DEFAULT_GUI_PREFS["glossary_path"])
-        glossary_path = glossary_path.strip() if isinstance(glossary_path, str) else ""
-        prompt_arg = prefs.get("prompt_arg", DEFAULT_GUI_PREFS["prompt_arg"])
-        prompt_arg = prompt_arg.strip() if isinstance(prompt_arg, str) else ""
-        if prompt_arg == PROMPT_DEFAULT_LABEL:
-            prompt_arg = ""
-        payload = {
-            "engine": engine,
-            "model": model,
-            "effort": effort,
-            "lang": lang,
-            "deliver_dir": deliver_dir,
-            "single_var": bool(
-                prefs.get("single_var", DEFAULT_GUI_PREFS["single_var"])
-            ),
-            "resume_var": bool(
-                prefs.get("resume_var", DEFAULT_GUI_PREFS["resume_var"])
-            ),
-            "continue_on_error_var": bool(
-                prefs.get(
-                    "continue_on_error_var",
-                    DEFAULT_GUI_PREFS["continue_on_error_var"],
-                )
-            ),
-            "cleanup_var": bool(
-                prefs.get("cleanup_var", DEFAULT_GUI_PREFS["cleanup_var"])
-            ),
-            "gdrive_var": bool(
-                prefs.get("gdrive_var", DEFAULT_GUI_PREFS["gdrive_var"])
-            ),
-            "gdrive_folder_id": str(prefs.get("gdrive_folder_id") or "").strip(),
-            "glossary_path": glossary_path,
-            "glossary_auto": bool(
-                prefs.get("glossary_auto", DEFAULT_GUI_PREFS["glossary_auto"])
-            ),
-            "prompt_arg": prompt_arg,
-            "test_num": clamp_test_num(
-                prefs.get("test_num", DEFAULT_GUI_PREFS["test_num"])
-            ),
-            "batch_api": bool(prefs.get("batch_api", DEFAULT_GUI_PREFS["batch_api"])),
-        }
-        tmp_path = f"{path}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, path)
-    except Exception:
-        pass
-
-
-def clamp_test_num(value, default=SAMPLE_PARAGRAPHS_DEFAULT):
-    """Normaliza a quantidade de paragrafos da amostra para [1, 50]."""
-    try:
-        parsed = int(str(value).strip())
-    except (TypeError, ValueError):
-        return default
-    return max(SAMPLE_PARAGRAPHS_MIN, min(SAMPLE_PARAGRAPHS_MAX, parsed))
-
-
-def engine_capabilities(engine):
-    """Capacidades de qualidade e lote suportadas por cada motor da GUI.
-
-    Alinhado com book_maker/cli.py:
-    - glossary / glossary_auto: rotas OpenAI e Codex (SUPPORTS_GLOSSARY)
-    - prompt: rotas LLM via make_book.py (Codex, OpenAI, Gemini, Claude)
-    - batch_api: apenas Claude / Anthropic (SUPPORTS_MESSAGE_BATCHES)
-    - sample_preview: qualquer rota executada via make_book.py (exceto Antigravity)
-    """
-    eng = str(engine or "")
-    is_codex = "Codex" in eng
-    is_openai = "OpenAI" in eng
-    is_claude = "Claude" in eng
-    is_gemini = "Gemini" in eng
-    is_google = "Grátis" in eng or "Gratis" in eng
-    is_antigravity = "Antigravity" in eng
-    return {
-        "glossary": is_codex or is_openai,
-        "glossary_auto": is_codex or is_openai,
-        "prompt": is_codex or is_openai or is_gemini or is_claude,
-        "batch_api": is_claude,
-        "sample_preview": not is_antigravity,
-        "is_google": is_google,
-        "is_antigravity": is_antigravity,
-    }
-
-
-def resolve_prompt_arg(prompt_value, base_dir=BASE_DIR):
-    """Resolve preset ou caminho de prompt; retorna '' quando padrao/vazio."""
-    raw = str(prompt_value or "").strip()
-    if not raw or raw == PROMPT_DEFAULT_LABEL:
-        return ""
-    lowered = raw.lower()
-    if lowered.endswith((".json", ".txt", ".md")) and not os.path.isabs(raw):
-        if os.path.exists(raw):
-            return raw
-        candidate = os.path.join(base_dir, raw)
-        if os.path.exists(candidate):
-            return candidate
-    return raw
-
-
-def _fallback_parse_prompt_arg(prompt_arg, announce=False):
-    """Fallback stdlib com a mesma validacao de book_maker.cli.parse_prompt_arg."""
-    if prompt_arg is None:
-        return None
-    lowered = prompt_arg.lower()
-    is_path_shaped = lowered.endswith((".json", ".txt", ".md"))
-    if lowered.endswith(".md") and os.path.exists(prompt_arg):
-        with open(prompt_arg, encoding="utf-8") as f:
-            prompt = parse_prompt_markdown(f.read(), prompt_arg)
-    elif not is_path_shaped:
-        try:
-            prompt = json.loads(prompt_arg)
-        except json.JSONDecodeError:
-            prompt = {"user": prompt_arg}
-    elif os.path.exists(prompt_arg):
-        if lowered.endswith(".txt"):
-            with open(prompt_arg, encoding="utf-8") as f:
-                prompt = {"user": f.read()}
-        else:
-            with open(prompt_arg, encoding="utf-8") as f:
-                prompt = json.load(f)
-    else:
-        raise FileNotFoundError(f"{prompt_arg} not found")
-
-    if prompt is None or not isinstance(prompt, dict):
-        raise ValueError("prompt must be an object carrying a `user` key")
-    if not prompt.get("user"):
-        raise ValueError("prompt must contain the key of `user`")
-    if (prompt.keys() - set(_PROMPT_SECTIONS)) != set():
-        raise ValueError(
-            "prompt can only contain the keys of `user`, `system` and `style`"
-        )
-    if "{text}" not in prompt["user"]:
-        raise ValueError("prompt must contain `{text}`")
-
-    template = prompt["user"]
-    try:
-        fields = [
-            f for _, f, _, _ in string.Formatter().parse(template) if f is not None
-        ]
-    except ValueError as err:
-        raise ValueError(
-            f"prompt's `user` template is not a usable format string ({err})"
-        ) from err
-    for field in fields:
-        root = field.split(".")[0].split("[")[0]
-        if field != root or root not in _USER_TEMPLATE_PLACEHOLDERS:
-            raise ValueError(
-                f"prompt's `user` template names {{{field}}}, which no run can fill."
-            )
-    try:
-        template.format(**dict.fromkeys(_USER_TEMPLATE_PLACEHOLDERS, ""))
-    except Exception as err:
-        raise ValueError(
-            f"prompt's `user` template is not a usable format string ({err})"
-        ) from err
-    return prompt
-
-
-def validate_glossary_file(glossary_path):
-    """Valida arquivo de glossario via Glossary.from_file().
-
-    Retorna (Glossary|None, mensagem_erro_pt_br|None).
-    """
-    path = str(glossary_path or "").strip()
-    if not path:
-        return None, None
-    if not os.path.isfile(path):
-        return None, f"Arquivo de glossário não encontrado:\n{path}"
-    try:
-        glossary = Glossary.from_file(path)
-    except ValueError as err:
-        return (
-            None,
-            "Glossário inválido: cada linha deve usar o formato 'termo -> tradução' "
-            f"(ou 'termo → tradução').\nDetalhe: {err}",
-        )
-    except (OSError, UnicodeDecodeError) as err:
-        return None, f"Não foi possível ler o arquivo de glossário:\n{err}"
-    return glossary, None
-
-
-def validate_prompt_input(prompt_value, base_dir=BASE_DIR):
-    """Valida prompt via parse_prompt_arg(..., announce=False).
-
-    Retorna (dict|None, mensagem_erro_pt_br|None).
-    """
-    resolved = resolve_prompt_arg(prompt_value, base_dir=base_dir)
-    if not resolved:
-        return None, None
-    parser_fn = _CLI_PARSE_PROMPT_ARG or _fallback_parse_prompt_arg
-    try:
-        parsed = parser_fn(resolved, announce=False)
-    except FileNotFoundError:
-        return None, f"Arquivo de prompt não encontrado:\n{resolved}"
-    except json.JSONDecodeError as err:
-        return None, f"Arquivo ou JSON de prompt inválido:\n{err}"
-    except ValueError as err:
-        detail = str(err)
-        if "`{text}`" in detail or "{text}" in detail:
-            return (
-                None,
-                "Prompt inválido: o campo `user` precisa conter o marcador obrigatório {text}.\n"
-                f"Detalhe: {detail}",
-            )
-        return None, f"Prompt personalizado inválido:\n{detail}"
-    except (OSError, UnicodeDecodeError) as err:
-        return None, f"Não foi possível ler o arquivo de prompt:\n{err}"
-    return parsed, None
-
-
-def validate_quality_inputs(
-    engine, glossary_path="", prompt_value="", base_dir=BASE_DIR
-):
-    """Valida glossario e prompt apenas quando suportados pelo motor ativo.
-
-    Retorna lista de mensagens de erro em portugues (vazia se tudo estiver valido).
-    """
-    caps = engine_capabilities(engine)
-    errors = []
-    if caps["glossary"] and str(glossary_path or "").strip():
-        _, err = validate_glossary_file(glossary_path)
-        if err:
-            errors.append(err)
-    if caps["prompt"] and resolve_prompt_arg(prompt_value, base_dir=base_dir):
-        _, err = validate_prompt_input(prompt_value, base_dir=base_dir)
-        if err:
-            errors.append(err)
-    return errors
-
-
-def _open_file_in_os(path):
-    """Abre um arquivo no aplicativo padrao do sistema operacional."""
-    norm = os.path.normpath(path)
-    if hasattr(os, "startfile"):
-        os.startfile(norm)
-    elif sys.platform == "darwin":
-        subprocess.run(["open", norm], check=False)
-    else:
-        subprocess.run(["xdg-open", norm], check=False)
-
-
-def _open_folder_in_os(path):
-    """Abre a pasta do arquivo (selecionando o item no Windows Explorer)."""
-    norm = os.path.normpath(path)
-    if sys.platform.startswith("win"):
-        if os.path.exists(norm):
-            subprocess.run(["explorer", f"/select,{norm}"], check=False)
-        else:
-            subprocess.run(["explorer", os.path.dirname(norm)], check=False)
-    elif sys.platform == "darwin":
-        subprocess.run(["open", "-R", norm], check=False)
-    else:
-        folder = norm if os.path.isdir(norm) else os.path.dirname(norm)
-        subprocess.run(["xdg-open", folder], check=False)
-
-
-# A run que parou por causa do provedor (chave, modelo, permissao, conexao)
-# ou por um trecho que nao voltou inteiro imprime uma linha estavel
-# (book_maker/run_status.py). Aqui ela vira o rotulo da fila: nunca "sucesso".
-STOP_PREFIX = "BBM_STATUS:"
-STOP_NOTES = {
-    "paused": "Pausado: reconecte ou ajuste o provedor",
-    "incomplete": "Trecho incompleto",
-    # Nao vem do motor: e o aviso local de PDF -> EPUB quando o source.md foi editado.
-    "edited": "Pausado: source.md editado - escolha continuar com ele ou gerar bundle novo",
-}
-ENGINE_STOP_WORDS = ("paused", "incomplete")
-
-
-def parse_stop_status(line):
-    """'paused' ou 'incomplete' se a linha for o aviso de parada, senao None."""
-    text = (line or "").strip()
-    if not text.startswith(STOP_PREFIX):
-        return None
-    word = text[len(STOP_PREFIX) :].strip().split(" ", 1)[0]
-    return word if word in ENGINE_STOP_WORDS else None
-
-
-def runnable_statuses(paused=False):
-    """Status elegiveis para execucao na fila (inclui erro/cancelado fora de pausa)."""
-    if paused:
-        return (STATUS_PENDENTE, STATUS_PAUSADO)
-    return (STATUS_PENDENTE, STATUS_PAUSADO, STATUS_CANCELADO, STATUS_ERRO)
-
-
-def _format_error_note(message, max_len=120):
-    """Normaliza um motivo de erro em uma linha curta para exibir na fila."""
-    text = " ".join(str(message or "").split())
-    if not text:
-        return ""
-    if len(text) > max_len:
-        return text[: max_len - 3].rstrip() + "..."
-    return text
-
-
-def format_queue_summary(summary):
-    """Formata o resumo final da fila para exibicao persistente em progress_lbl."""
-    if not isinstance(summary, dict):
-        return ""
-    completed = int(summary.get("completed", 0) or 0)
-    failed = int(summary.get("failed", 0) or 0)
-    canceled = int(summary.get("canceled", 0) or 0)
-    if completed == 0 and failed == 0 and canceled == 0:
-        return "Fila finalizada."
-    return (
-        f"Conclu\u00eddo: {completed} sucesso(s), "
-        f"{failed} erro(s), {canceled} cancelado(s)"
+def save_saved_keys(keys, filepath=None, error_callback=None):
+    return _gui_state.save_saved_keys(
+        keys,
+        filepath=filepath or KEYS_FILE,
+        error_callback=error_callback,
+        error_log_path=ERROR_LOG,
     )
 
 
-def queue_item_label(item):
-    """Texto auxiliar de um item pausado, com erro ou cancelado."""
-    note = item.get("note")
-    if note and item.get("status") in (
-        STATUS_PAUSADO,
-        STATUS_ERRO,
-        STATUS_CANCELADO,
-    ):
-        return note
-    return None
+def load_saved_keys(
+    filepath=None, legacy_filepath=None, default_provider="gemini", error_callback=None
+):
+    return _gui_state.load_saved_keys(
+        filepath=filepath or KEYS_FILE,
+        legacy_filepath=CONFIG_FILE if legacy_filepath is None else legacy_filepath,
+        default_provider=default_provider,
+        error_callback=error_callback,
+        error_log_path=ERROR_LOG,
+    )
+
+
+def load_saved_dir(filepath=None):
+    return _gui_state.load_saved_dir(
+        filepath=filepath or DIR_CONFIG_FILE, base_dir=BASE_DIR
+    )
+
+
+def save_last_dir(directory, filepath=None, error_callback=None):
+    return _gui_state.save_last_dir(
+        directory,
+        filepath=filepath or DIR_CONFIG_FILE,
+        error_callback=error_callback,
+        error_log_path=ERROR_LOG,
+    )
+
+
+def load_saved_prefs(filepath=None):
+    return _gui_state.load_saved_prefs(filepath=filepath or PREFS_FILE)
+
+
+def save_prefs(prefs, filepath=None, error_callback=None):
+    return _gui_state.save_prefs(
+        prefs,
+        filepath=filepath or PREFS_FILE,
+        error_callback=error_callback,
+        error_log_path=ERROR_LOG,
+    )
 
 
 def load_saved_queue(filepath=None):
-    """Recupera a fila de livros salva anteriormente.
-
-    Itens com status 'traduzindo' sao convertidos para 'pausado',
-    e arquivos que nao existem mais no disco sao ignorados.
-    """
-    path = filepath or QUEUE_FILE
-    if not os.path.exists(path):
-        return []
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, list):
-            return []
-        loaded = []
-        for item in data:
-            if not isinstance(item, dict) or "path" not in item:
-                continue
-            book_path = item["path"]
-            if not os.path.exists(book_path):
-                continue
-            status = item.get("status", STATUS_PENDENTE)
-            if status == STATUS_TRADUZINDO:
-                status = STATUS_PAUSADO
-            percent = item.get("percent")
-            entry = {
-                "path": book_path,
-                "status": status,
-                "percent": percent,
-            }
-            if isinstance(item.get("note"), str) and item["note"]:
-                entry["note"] = item["note"]
-            # Parametros PDF -> EPUB do item; jobs antigos nao tem a chave.
-            settings = pej.PdfEpubSettings.from_dict(item.get("pdf_epub"))
-            if settings is not None:
-                entry["pdf_epub"] = settings.to_dict()
-            loaded.append(entry)
-        return loaded
-    except Exception:
-        return []
+    return _gui_state.load_saved_queue(filepath=filepath or QUEUE_FILE)
 
 
-def save_queue_state(items, filepath=None):
-    """Persiste a fila atual no disco em formato JSON."""
-    path = filepath or QUEUE_FILE
-    try:
-        serialized = []
-        for item in items:
-            st = item.get("status", STATUS_PENDENTE)
-            if st == STATUS_TRADUZINDO:
-                st = STATUS_PAUSADO
-            entry = {
-                "path": item.get("path"),
-                "status": st,
-                "percent": item.get("percent"),
-            }
-            if item.get("note"):
-                entry["note"] = item["note"]
-            # So os campos tipados vao para o disco: nunca chave, consentimento
-            # ou marcadores de execucao (os que comecam com "_").
-            settings = pej.PdfEpubSettings.from_dict(item.get("pdf_epub"))
-            if settings is not None:
-                entry["pdf_epub"] = settings.to_dict()
-            serialized.append(entry)
-        tmp_path = f"{path}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(serialized, f, ensure_ascii=False, indent=2)
-        if os.path.exists(path):
-            os.replace(tmp_path, path)
-        else:
-            os.rename(tmp_path, path)
-    except Exception:
-        pass
+def save_queue_state(items, filepath=None, error_callback=None):
+    return _gui_state.save_queue_state(
+        items,
+        filepath=filepath or QUEUE_FILE,
+        error_callback=error_callback,
+        error_log_path=ERROR_LOG,
+    )
 
 
 def load_saved_completed(filepath=None):
-    """Recupera o historico de livros concluidos salvo no disco."""
-    path = filepath or COMPLETED_FILE
-    if not os.path.exists(path):
-        return []
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, list):
-            return []
-        return [item for item in data if isinstance(item, dict) and "path" in item]
-    except Exception:
-        return []
+    return _gui_state.load_saved_completed(filepath=filepath or COMPLETED_FILE)
 
 
-def save_completed_state(items, filepath=None):
-    """Persiste a lista de livros concluidos no disco."""
-    path = filepath or COMPLETED_FILE
-    try:
-        tmp_path = f"{path}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(items, f, ensure_ascii=False, indent=2)
-        if os.path.exists(path):
-            os.replace(tmp_path, path)
-        else:
-            os.rename(tmp_path, path)
-    except Exception:
-        pass
-
-
-def checkpoint_path_for(book_path):
-    """Caminho do arquivo de checkpoint (.temp.bin) associado a um livro."""
-    dirname = os.path.dirname(book_path)
-    stem = os.path.splitext(os.path.basename(book_path))[0]
-    return os.path.join(dirname, f".{stem}.temp.bin")
+def save_completed_state(items, filepath=None, error_callback=None):
+    return _gui_state.save_completed_state(
+        items,
+        filepath=filepath or COMPLETED_FILE,
+        error_callback=error_callback,
+        error_log_path=ERROR_LOG,
+    )
 
 
 def parse_progress_percent(line):
-    """Extrai a porcentagem de uma linha de barra de progresso do tqdm.
-
-    Retorna um int 0-100, ou None se a linha nao contiver progresso.
-    Funcao pura, sem dependencia do Tk, para poder ser testada isoladamente.
-    """
-    match = PERCENT_RE.search(line)
-    if not match:
-        return None
-    try:
-        value = int(match.group(1))
-    except ValueError:
-        return None
-    return max(0, min(100, value))
+    return _gui_state.parse_progress_percent(line)
 
 
 def build_translate_command(
@@ -941,108 +218,27 @@ def build_translate_command(
     prompt_arg=None,
     batch_api=False,
 ):
-    """Monta a linha de comando do make_book.py para um unico livro.
-
-    Funcao pura (sem Tk) para ser testada isoladamente: dado o motor
-    escolhido na combobox, o idioma e as flags, retorna a lista de
-    argumentos exatamente como seria passada ao subprocess.Popen.
-    """
-    cmd = [
+    return _gui_commands.build_translate_command(
         python_exe,
-        os.path.join(BASE_DIR, "make_book.py"),
-        "--book_name",
         book_path,
-        "--language",
-        lang or "pt-br",
-    ]
-
-    use_resume = has_checkpoint and resume_wanted
-    caps = engine_capabilities(engine)
-    ext = os.path.splitext(book_path)[1].lower()
-
-    key_value = str(api_key or "").strip()
-
-    if "Codex" in engine:
-        cmd.extend(["--api_format", "codex"])
-    elif "Gemini" in engine:
-        cmd.extend(["--api_format", "gemini"])
-        if key_value:
-            cmd.extend(["--key", key_value])
-    elif "Grátis" in engine or "Gratis" in engine:
-        cmd.extend(["--api_format", "google"])
-    elif "OpenAI" in engine:
-        cmd.extend(["--api_format", "openai"])
-        if key_value:
-            cmd.extend(["--key", key_value])
-    elif "Claude" in engine:
-        cmd.extend(["--api_format", "anthropic"])
-        if key_value:
-            cmd.extend(["--key", key_value])
-        if not model:
-            model = "claude-sonnet-5"
-
-    if model and not ("Grátis" in engine or "Gratis" in engine):
-        cmd.extend(["--model", model])
-
-    if effort and ("none" in effort.lower() or "no-thinking" in effort.lower()):
-        if any(x in engine for x in ("OpenAI", "Claude")):
-            cmd.append("--no-thinking")
-        elif "Codex" in engine:
-            cmd.extend(["--effort", "low"])
-    elif (
-        effort
-        and effort != "(Padrão)"
-        and any(x in engine for x in ("Codex", "OpenAI"))
-    ):
-        cmd.extend(["--effort", effort])
-
-    glossary_val = str(glossary_path or "").strip()
-    if glossary_val and caps["glossary"]:
-        cmd.extend(["--glossary", glossary_val])
-    if glossary_auto and caps["glossary_auto"]:
-        cmd.extend(["--glossary-auto", "on"])
-
-    resolved_prompt = resolve_prompt_arg(prompt_arg)
-    if resolved_prompt and caps["prompt"]:
-        cmd.extend(["--prompt", resolved_prompt])
-
-    use_batch_api = bool(
-        batch_api and caps["batch_api"] and not test_mode and ext in (".epub", ".md")
+        engine,
+        lang,
+        api_key=api_key,
+        test_mode=test_mode,
+        single_mode=single_mode,
+        has_checkpoint=has_checkpoint,
+        resume_wanted=resume_wanted,
+        model=model,
+        effort=effort,
+        optimize_batches=optimize_batches,
+        parallel_workers=parallel_workers,
+        test_num=test_num,
+        glossary_path=glossary_path,
+        glossary_auto=glossary_auto,
+        prompt_arg=prompt_arg,
+        batch_api=batch_api,
+        base_dir=BASE_DIR,
     )
-    if use_batch_api:
-        cmd.append("--batch-api")
-
-    if use_resume:
-        cmd.append("--resume")
-    elif test_mode:
-        cmd.append("--test")
-        if test_num is not None:
-            cmd.extend(["--test_num", str(clamp_test_num(test_num))])
-
-    if single_mode:
-        cmd.append("--single_translate")
-
-    if optimize_batches and not test_mode:
-        is_llm = any(x in engine for x in ("Codex", "OpenAI", "Gemini", "Claude"))
-        is_parallel_api = (
-            any(x in engine for x in ("OpenAI", "Gemini", "Claude"))
-            and not use_batch_api
-        )
-        if is_llm:
-            if ext == ".epub":
-                cmd.extend(["--max-batch-units", "32"])
-                if "Codex" in engine:
-                    cmd.extend(["--accumulated_num", "2400"])
-                elif is_parallel_api:
-                    cmd.extend(["--parallel-workers", str(parallel_workers or 4)])
-            elif ext == ".md":
-                cmd.extend(["--batch_size", "20"])
-                if is_parallel_api:
-                    cmd.extend(["--parallel-workers", str(parallel_workers or 4)])
-            elif ext in (".txt", ".pdf"):
-                cmd.extend(["--batch_size", "20"])
-
-    return cmd
 
 
 def build_pdf_epub_translate_command(
@@ -1059,278 +255,37 @@ def build_pdf_epub_translate_command(
     prompt_arg=None,
     batch_api=False,
 ):
-    """Comando da rota --to-epub (EPUB bilingue) para um PDF da fila.
-
-    Reaproveita build_translate_command e acrescenta so as flags da rota de
-    PDF. Nunca "apenas traducao" e sem checkpoint do carregador antigo: a
-    retomada e a do bundle, feita pela propria rota.
-    """
-    cmd = build_translate_command(
+    return _gui_commands.build_pdf_epub_translate_command(
         python_exe,
         book_path,
         engine,
         lang,
+        settings,
         api_key=api_key,
-        test_mode=False,
-        single_mode=False,
-        has_checkpoint=False,
-        resume_wanted=False,
         model=model,
         effort=effort,
-        optimize_batches=False,
         glossary_path=glossary_path,
         glossary_auto=glossary_auto,
         prompt_arg=prompt_arg,
-        batch_api=False,
+        batch_api=batch_api,
+        base_dir=BASE_DIR,
     )
-    if batch_api and engine_capabilities(engine)["batch_api"]:
-        cmd.append("--batch-api")
-    return cmd + pej.pdf_route_args(settings)
-
-
-def pdf_epub_item_settings(item):
-    """Os parametros PDF -> EPUB do item da fila, ou None (job antigo / nao PDF)."""
-    if not isinstance(item, dict) or not pej.is_pdf(item.get("path", "")):
-        return None
-    return pej.PdfEpubSettings.from_dict(item.get("pdf_epub"))
-
-
-def pdf_epub_label(settings):
-    if settings is None:
-        return ""
-    if settings.mode == pej.MODE_TRANSLATE:
-        return " [EPUB bilingue]"
-    if settings.mode == pej.MODE_SAMPLE:
-        return " [amostra]"
-    return " [EPUB sem traduzir]"
 
 
 def run_pdf_preflight(python_exe, parser, runner=subprocess.run):
-    """Confere extra PDF, modelos e Pandoc no Python que fara a conversao.
-
-    Nao instala nada. Falha ao conferir vira um item "faltando" explicito.
-    """
-    try:
-        result = runner(
-            [
-                python_exe,
-                "-m",
-                "book_maker.pipeline.pdf_convert",
-                "--check",
-                "--pdf-parser",
-                parser,
-            ],
-            cwd=BASE_DIR,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-            env=pej.child_environment(os.environ, pej.PdfEpubSettings(parser=parser)),
-        )
-        lines = [
-            ln
-            for ln in (result.stdout or "").splitlines()
-            if ln.strip().startswith("{")
-        ]
-        return pej.PreflightReport.from_dict(json.loads(lines[-1]))
-    except Exception as err:
-        return pej.PreflightReport(
-            missing=[
-                pej.Missing(
-                    "Verificacao dos requisitos", f"nao foi possivel executar: {err}"
-                )
-            ]
-        )
-
-
-def _is_valid_epub(path):
-    return bool(
-        path
-        and str(path).lower().endswith(".epub")
-        and os.path.isfile(path)
-        and os.path.getsize(path) > 0
+    return _gui_commands.run_pdf_preflight(
+        python_exe, parser, runner=runner, base_dir=BASE_DIR
     )
-
-
-def find_translated_book(book_path, captured_path=None, pages=None):
-    """Localiza o livro traduzido gerado no disco.
-
-    Retorna o caminho absoluto do arquivo traduzido se ele existir e
-    tiver tamanho > 0, ou None caso nao seja encontrado.
-    """
-    if captured_path:
-        clean_captured = captured_path.strip().strip("'\"")
-        if not os.path.isabs(clean_captured):
-            clean_captured = os.path.join(os.path.dirname(book_path), clean_captured)
-        if os.path.isfile(clean_captured) and os.path.getsize(clean_captured) > 0:
-            return os.path.abspath(clean_captured)
-
-    book_dir = os.path.dirname(os.path.abspath(book_path))
-    stem, ext = os.path.splitext(os.path.basename(book_path))
-    compact_pages = "".join(str(pages).split()) if pages else ""
-
-    candidates = []
-    if compact_pages:
-        candidates.extend(
-            [
-                os.path.join(book_dir, f"{stem}_pages-{compact_pages}_bilingual.epub"),
-                os.path.join(book_dir, f"{stem}_pages-{compact_pages}_converted.epub"),
-            ]
-        )
-    candidates.extend(
-        [
-            os.path.join(book_dir, f"{stem}_bilingual{ext}"),
-            os.path.join(book_dir, f"{stem}_bilingual.epub"),
-            os.path.join(book_dir, f"{stem}_bilingual.txt"),
-            os.path.join(book_dir, f"{stem}_bilingual.md"),
-            os.path.join(book_dir, f"{stem}_bilingual.srt"),
-            os.path.join(book_dir, f"{stem}_bilingual_top-bottom.pdf"),
-            os.path.join(book_dir, f"{stem}_bilingual_left-right.pdf"),
-            os.path.join(book_dir, f"{stem}_fix{ext}"),
-            os.path.join(book_dir, f"{stem}_fix.epub"),
-        ]
-    )
-
-    for cand in candidates:
-        if os.path.isfile(cand) and os.path.getsize(cand) > 0:
-            return os.path.abspath(cand)
-
-    if os.path.isdir(book_dir):
-        matched = []
-        paged_prefix = f"{stem}_pages-"
-        for fname in os.listdir(book_dir):
-            is_bilingual = fname.startswith(f"{stem}_bilingual") or (
-                fname.startswith(paged_prefix)
-                and "_bilingual" in fname[len(paged_prefix) :]
-            )
-            if is_bilingual and "_temp" not in fname:
-                full = os.path.join(book_dir, fname)
-                if os.path.isfile(full) and os.path.getsize(full) > 0:
-                    matched.append(full)
-        if matched:
-            matched.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-            return os.path.abspath(matched[0])
-
-    return None
 
 
 def get_artifacts_to_cleanup(book_path, translated_path):
-    """Lista todos os arquivos temporarios e o livro original para exclusao.
-
-    Garante estritamente que o livro traduzido (e outras saidas finais)
-    NUNCA sejam incluidos na lista de exclusao.
-    """
-    if not translated_path:
-        return []
-
-    abs_orig = os.path.abspath(book_path)
-    abs_trans = os.path.abspath(translated_path)
-
-    # Seguranca: se o original for o mesmo arquivo que o traduzido, nao apaga nada
-    if abs_orig == abs_trans:
-        return []
-
-    book_dir = os.path.dirname(abs_orig)
-    stem = os.path.splitext(os.path.basename(abs_orig))[0]
-    to_delete = set()
-
-    # 1. Livro original antigo
-    if os.path.isfile(abs_orig):
-        to_delete.add(abs_orig)
-
-    # 2. Checkpoint e backups
-    chk = checkpoint_path_for(abs_orig)
-    if os.path.isfile(chk):
-        to_delete.add(chk)
-    if os.path.isfile(f"{chk}.bak"):
-        to_delete.add(f"{chk}.bak")
-
-    # 3. Arquivos conhecidos no diretorio do livro
-    candidates = [
-        os.path.join(book_dir, f"{stem}_plan.json"),
-        os.path.join(book_dir, f".{stem}_plan.json"),
-        os.path.join(book_dir, f"{stem}_plan.ledger"),
-        os.path.join(book_dir, f"{stem}_ledger.json"),
-        os.path.join(book_dir, f"{stem}_bilingual_temp.epub"),
-        os.path.join(book_dir, f"{stem}_bilingual_temp.txt"),
-        os.path.join(book_dir, f"{stem}_bilingual_temp.srt"),
-        os.path.join(book_dir, f"{stem}_bilingual_temp.md"),
-    ]
-    for c in candidates:
-        if os.path.isfile(c):
-            to_delete.add(os.path.abspath(c))
-
-    # 4. Varredura no diretorio do livro por temporarios especificos
-    if os.path.isdir(book_dir):
-        try:
-            for fname in os.listdir(book_dir):
-                full = os.path.join(book_dir, fname)
-                if not os.path.isfile(full):
-                    continue
-                if fname.startswith(f"{stem}_bilingual_temp"):
-                    to_delete.add(os.path.abspath(full))
-                elif fname.startswith(f".{stem}.temp."):
-                    to_delete.add(os.path.abspath(full))
-                elif fname in (f".{stem}.temp.bin", f".{stem}.temp.bin.bak"):
-                    to_delete.add(os.path.abspath(full))
-                elif fname in (
-                    f"{stem}_plan.json",
-                    f".{stem}_plan.json",
-                    f"{stem}_plan.ledger",
-                    f"{stem}_ledger.json",
-                ):
-                    to_delete.add(os.path.abspath(full))
-        except Exception:
-            pass
-
-    # 5. Metadados de lote com nome exato deste livro
-    batch_dir = os.path.join(BASE_DIR, "batch_files")
-    if os.path.isdir(batch_dir):
-        try:
-            batch_stem = re.sub(r"[^\w\-\.]", "_", stem).strip("._")
-            batch_info = os.path.join(batch_dir, f"{batch_stem}_info.json")
-            if os.path.isfile(batch_info):
-                to_delete.add(os.path.abspath(batch_info))
-        except Exception:
-            pass
-
-    # Imunidade absoluta: remover o arquivo traduzido e qualquer saida final
-    to_delete.discard(abs_trans)
-    for p in list(to_delete):
-        fname = os.path.basename(p)
-        if fname.startswith(f"{stem}_bilingual") and "_temp" not in fname:
-            to_delete.discard(p)
-        elif fname.startswith(f"{stem}_fix") and "_temp" not in fname:
-            to_delete.discard(p)
-
-    return sorted(list(to_delete))
-
-
-GDRIVE_FOLDER_ID_ENV = "BOOKCONVERTER_GDRIVE_FOLDER_ID"
-GDRIVE_BIN_ENV = "BOOKCONVERTER_GDRIVE_BIN"
-GDRIVE_FOLDER_ID = ""
-GDRIVE_UPLOAD_TIMEOUT = 300
+    return _gui_commands.get_artifacts_to_cleanup(
+        book_path, translated_path, base_dir=BASE_DIR
+    )
 
 
 def get_gdrive_folder_id():
-    env_val = os.environ.get(GDRIVE_FOLDER_ID_ENV, "").strip()
-    if env_val:
-        return env_val
-    return (GDRIVE_FOLDER_ID or "").strip()
-
-
-def find_gdrive_cmd():
-    env_bin = os.environ.get(GDRIVE_BIN_ENV, "").strip()
-    if env_bin:
-        expanded = os.path.expanduser(env_bin)
-        if os.path.isfile(expanded):
-            return expanded
-        found_env = shutil.which(expanded)
-        if found_env:
-            return found_env
-        return None
-    return shutil.which("gdrive")
+    return _gui_commands.get_gdrive_folder_id(default_folder_id=GDRIVE_FOLDER_ID)
 
 
 def upload_to_gdrive(
@@ -1339,570 +294,24 @@ def upload_to_gdrive(
     log_callback=None,
     timeout=GDRIVE_UPLOAD_TIMEOUT,
 ):
-    """Envia o arquivo traduzido para a pasta especificada no Google Drive."""
-
-    def _log(msg):
-        if log_callback:
-            log_callback(msg)
-        else:
-            print(msg, end="")
-
-    if not file_path or not os.path.isfile(file_path):
-        _log(f"[GDRIVE] Arquivo nao encontrado para envio: {file_path}\n")
-        return False
-
-    resolved_folder_id = (
-        get_gdrive_folder_id() if folder_id is None else str(folder_id).strip()
+    return _gui_commands.upload_to_gdrive(
+        file_path,
+        folder_id=folder_id,
+        log_callback=log_callback,
+        timeout=timeout,
+        get_folder_id_fn=get_gdrive_folder_id,
+        find_cmd_fn=find_gdrive_cmd,
     )
-    if not resolved_folder_id:
-        _log(
-            f"[AVISO GDRIVE] Pasta de destino nao configurada. Informe o ID em "
-            f"'Pasta Google Drive (ID):' nas opcoes ou defina a variavel de ambiente {GDRIVE_FOLDER_ID_ENV}.\n"
-        )
-        return False
-
-    gdrive_bin = find_gdrive_cmd()
-    if not gdrive_bin:
-        _log(
-            f"[GDRIVE] Executavel 'gdrive' nao encontrado no PATH. Instale o gdrive CLI ou defina a variavel de ambiente {GDRIVE_BIN_ENV}.\n"
-        )
-        return False
-
-    filename = os.path.basename(file_path)
-    _log(
-        f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta '{resolved_folder_id}')...\n"
-    )
-
-    try:
-        proc = subprocess.run(
-            [gdrive_bin, "mutate", "upload", file_path, "--parent", resolved_folder_id],
-            shell=False,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout,
-        )
-        if proc.returncode == 0:
-            out = (proc.stdout or "").strip()
-            _log(f"[GDRIVE SUCESSO] Livro salvo no Google Drive! {out}\n")
-            return True
-        else:
-            err = (proc.stderr or proc.stdout or "").strip()
-            _log(f"[AVISO GDRIVE] Nao foi possivel enviar para o Google Drive: {err}\n")
-            return False
-    except subprocess.TimeoutExpired:
-        _log(
-            f"[ERRO GDRIVE] Tempo limite excedido ({timeout}s) ao enviar '{filename}' para o Google Drive.\n"
-        )
-        return False
-    except Exception as e:
-        _log(f"[ERRO GDRIVE] Falha ao executar upload: {e}\n")
-        return False
 
 
 def cleanup_translation_artifacts(book_path, translated_path, log_callback=None):
-    """Executa a exclusao segura do livro original e arquivos temporarios.
-
-    Retorna uma tupla (deleted_list, failed_list).
-    """
-
-    def _log(msg):
-        if log_callback:
-            log_callback(msg)
-
-    if (
-        not translated_path
-        or not os.path.isfile(translated_path)
-        or os.path.getsize(translated_path) == 0
-    ):
-        _log(
-            "[AVISO LIMPEZA] O livro traduzido nao foi encontrado ou esta vazio. Nenhum arquivo foi apagado por seguranca.\n"
-        )
-        return [], []
-
-    files_to_delete = get_artifacts_to_cleanup(book_path, translated_path)
-    if not files_to_delete:
-        _log("[LIMPEZA] Nenhum arquivo temporario ou original precisou ser removido.\n")
-        return [], []
-
-    import time
-
-    deleted = []
-    failed = []
-
-    for fpath in files_to_delete:
-        if not os.path.exists(fpath):
-            continue
-        try:
-            os.remove(fpath)
-            deleted.append(fpath)
-        except Exception:
-            time.sleep(0.2)
-            try:
-                os.remove(fpath)
-                deleted.append(fpath)
-            except Exception as err:
-                failed.append((fpath, str(err)))
-
-    abs_orig = os.path.abspath(book_path)
-    if abs_orig in deleted:
-        _log(f"[LIMPEZA] Livro antigo removido: {os.path.basename(abs_orig)}\n")
-    for f in deleted:
-        if f != abs_orig:
-            _log(f"[LIMPEZA] Documento temporario removido: {os.path.basename(f)}\n")
-    for f, err in failed:
-        _log(f"[AVISO LIMPEZA] Nao foi possivel remover {os.path.basename(f)}: {err}\n")
-
-    _log(
-        f"[LIMPEZA] Concluido! Apenas o livro traduzido foi mantido: {os.path.basename(translated_path)}\n"
+    return _gui_commands.cleanup_translation_artifacts(
+        book_path,
+        translated_path,
+        log_callback=log_callback,
+        base_dir=BASE_DIR,
+        get_artifacts_fn=get_artifacts_to_cleanup,
     )
-    return deleted, failed
-
-
-class PdfEpubDialog(tk.Toplevel):
-    """Ficha 'Transformar em EPUB' de um PDF da fila. So le/grava parametros tipados."""
-
-    def __init__(self, app, item):
-        super().__init__(app)
-        self.app = app
-        self.item = item
-        self._busy = False
-        self.title("Transformar em EPUB")
-        self.resizable(False, False)
-        self.transient(app)
-        self.grab_set()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        current = (
-            pej.PdfEpubSettings.from_dict(item.get("pdf_epub")) or pej.PdfEpubSettings()
-        )
-        self.mode_var = tk.StringVar(
-            value=current.mode if current.mode != pej.MODE_SAMPLE else pej.MODE_CONVERT
-        )
-        self.parser_var = tk.StringVar(value=current.parser)
-        self.pages_var = tk.StringVar(value=current.pages)
-        self.ocr_var = tk.BooleanVar(value=current.ocr)
-        self.ocr_lang_var = tk.StringVar(value=current.ocr_lang)
-        self.src_lang_var = tk.StringVar(value=current.source_language)
-
-        body = ttk.Frame(self, padding=12)
-        body.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(
-            body, text=os.path.basename(item["path"]), font=("Segoe UI", 9, "bold")
-        ).pack(anchor=tk.W)
-        ttk.Label(
-            body,
-            text="O texto e extraido localmente (Docling). OCR vem desligado.",
-            foreground="gray",
-        ).pack(anchor=tk.W, pady=(0, 6))
-
-        for mode in (pej.MODE_CONVERT, pej.MODE_TRANSLATE):
-            ttk.Radiobutton(
-                body, text=pej.MODE_LABELS[mode], value=mode, variable=self.mode_var
-            ).pack(anchor=tk.W)
-        ttk.Label(
-            body,
-            text="Sem traduzir: EPUB no idioma original, sem chave e sem enviar nada a IA.",
-            foreground="gray",
-        ).pack(anchor=tk.W)
-
-        prow = ttk.Frame(body)
-        prow.pack(fill=tk.X, pady=(8, 2))
-        ttk.Label(prow, text="Motor:", width=10).pack(side=tk.LEFT)
-        ttk.Radiobutton(
-            prow,
-            text="Docling local (padrao)",
-            value=pej.PARSER_DOCLING,
-            variable=self.parser_var,
-        ).pack(side=tk.LEFT)
-        ttk.Radiobutton(
-            prow,
-            text="Datalab (envia o PDF; pago)",
-            value=pej.PARSER_DATALAB,
-            variable=self.parser_var,
-        ).pack(side=tk.LEFT, padx=(8, 0))
-
-        grow = ttk.Frame(body)
-        grow.pack(fill=tk.X, pady=2)
-        ttk.Label(grow, text="Paginas:", width=10).pack(side=tk.LEFT)
-        ttk.Entry(grow, textvariable=self.pages_var, width=14).pack(side=tk.LEFT)
-        ttk.Label(
-            grow,
-            text="  (vazio = livro todo; amostra: 1-2; numero real da pagina no arquivo)",
-            foreground="gray",
-        ).pack(side=tk.LEFT)
-
-        orow = ttk.Frame(body)
-        orow.pack(fill=tk.X, pady=2)
-        self.ocr_check = ttk.Checkbutton(
-            orow, text="Ativar OCR (paginas escaneadas)", variable=self.ocr_var
-        )
-        self.ocr_check.pack(side=tk.LEFT)
-        ttk.Label(orow, text="  Idioma do OCR:").pack(side=tk.LEFT)
-        self.ocr_lang_entry = ttk.Entry(orow, textvariable=self.ocr_lang_var, width=12)
-        self.ocr_lang_entry.pack(side=tk.LEFT)
-
-        lrow = ttk.Frame(body)
-        lrow.pack(fill=tk.X, pady=2)
-        ttk.Label(lrow, text="Idioma do livro:", width=14).pack(side=tk.LEFT)
-        ttk.Entry(lrow, textvariable=self.src_lang_var, width=12).pack(side=tk.LEFT)
-        ttk.Label(
-            lrow,
-            text="  (opcional, ex.: en; vai no metadado do EPUB)",
-            foreground="gray",
-        ).pack(side=tk.LEFT)
-
-        self.status_lbl = ttk.Label(body, text="", foreground="gray")
-        self.status_lbl.pack(anchor=tk.W, pady=(8, 0))
-
-        brow = ttk.Frame(body)
-        brow.pack(fill=tk.X, pady=(8, 0))
-        self.btn_sample = ttk.Button(
-            brow, text="Testar ate 2 paginas", command=self._sample
-        )
-        self.btn_sample.pack(side=tk.LEFT)
-        self.btn_check = ttk.Button(
-            brow, text="Verificar requisitos", command=self._check
-        )
-        self.btn_check.pack(side=tk.LEFT, padx=(6, 0))
-        self.btn_save = ttk.Button(brow, text="Salvar na fila", command=self._save)
-        self.btn_save.pack(side=tk.RIGHT)
-        self.btn_clear = ttk.Button(brow, text="Remover ficha", command=self._clear)
-        self.btn_clear.pack(side=tk.RIGHT, padx=(0, 6))
-        self._action_buttons = [
-            self.btn_sample,
-            self.btn_check,
-            self.btn_save,
-            self.btn_clear,
-        ]
-
-        self.parser_var.trace_add("write", self._on_parser_change)
-        self._on_parser_change()
-
-    def _on_close(self):
-        if getattr(self, "_busy", False) or getattr(self.app, "sample_running", False):
-            return
-        self.destroy()
-
-    def destroy(self):
-        if getattr(self.app, "_pdf_epub_dialog", None) is self:
-            self.app._pdf_epub_dialog = None
-        try:
-            self.grab_release()
-        except Exception:
-            pass
-        super().destroy()
-
-    def _on_parser_change(self, *_args):
-        if self.parser_var.get() == pej.PARSER_DATALAB:
-            self.ocr_var.set(False)
-            self.ocr_lang_var.set("")
-            self.ocr_check.configure(state=tk.DISABLED)
-            self.ocr_lang_entry.configure(state=tk.DISABLED)
-        else:
-            self.ocr_check.configure(state=tk.NORMAL)
-            self.ocr_lang_entry.configure(state=tk.NORMAL)
-
-    def set_busy(self, busy, status_text=""):
-        self._busy = bool(busy)
-        try:
-            if not self.winfo_exists():
-                return
-        except Exception:
-            return
-        state = tk.DISABLED if self._busy else tk.NORMAL
-        for btn in getattr(self, "_action_buttons", ()):
-            btn.configure(state=state)
-        status_lbl = getattr(self, "status_lbl", None)
-        if status_lbl is not None:
-            status_lbl.configure(text=status_text if self._busy else "")
-
-    def _settings(self, mode=None):
-        return pej.PdfEpubSettings(
-            mode=mode or self.mode_var.get(),
-            parser=self.parser_var.get(),
-            pages=self.pages_var.get().strip(),
-            ocr=self.ocr_var.get(),
-            ocr_lang=self.ocr_lang_var.get().strip(),
-            source_language=self.src_lang_var.get().strip(),
-        )
-
-    def _save(self):
-        settings = self._settings()
-        problems = pej.validate_settings(
-            settings,
-            page_count=pej.pdf_page_count(self.item["path"]),
-            environ=os.environ,
-            datalab_confirmed=True,
-        )
-        if problems:
-            messagebox.showerror(
-                "Parametros invalidos", "\n".join(problems), parent=self
-            )
-            return
-        self.item["pdf_epub"] = settings.to_dict()
-        save_queue_state(self.app.book_queue)
-        self.app._refresh_queue_view()
-        self.destroy()
-
-    def _clear(self):
-        self.item.pop("pdf_epub", None)
-        save_queue_state(self.app.book_queue)
-        self.app._refresh_queue_view()
-        self.destroy()
-
-    def _check(self):
-        if getattr(self, "_busy", False):
-            return
-        parser = self.parser_var.get()
-        self.set_busy(True, "Verificando requisitos do PDF...")
-
-        def work():
-            report = run_pdf_preflight(VENV_PYTHON, parser)
-            log_queue = getattr(self.app, "log_queue", None)
-            if log_queue is not None:
-                log_queue.put(("pdf_preflight_done", self, report))
-            else:
-                try:
-                    self.after(0, self._on_preflight_done, report)
-                except Exception:
-                    pass
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _on_preflight_done(self, report):
-        try:
-            if not self.winfo_exists():
-                return
-        except Exception:
-            return
-        self.set_busy(False)
-        notes = "\n".join(report.notes)
-        body = report.text() + (f"\n\n{notes}" if notes else "")
-        messagebox.showinfo("Requisitos do PDF", body, parent=self)
-
-    def _sample(self):
-        self.app.run_sample(self.item["path"], self._settings(pej.MODE_SAMPLE))
-
-
-class PromptEditorDialog(tk.Toplevel):
-    """Dialogo rapido para editar secoes system, style e user de um prompt personalizado."""
-
-    DEFAULT_USER_TEMPLATE = (
-        "Translate the following paragraphs into {language}.\n\n{text}"
-    )
-
-    def __init__(self, app, initial_prompt=""):
-        super().__init__(app)
-        self.app = app
-        self.result_prompt = None
-        self.title("Editar Prompt Personalizado")
-        self.geometry("560x440")
-        self.minsize(460, 360)
-        self.transient(app)
-        self.grab_set()
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
-
-        parsed = {}
-        if initial_prompt:
-            cfg, _ = validate_prompt_input(initial_prompt)
-            if isinstance(cfg, dict):
-                parsed = cfg
-
-        body = ttk.Frame(self, padding=12)
-        body.pack(fill=tk.BOTH, expand=True)
-
-        ttk.Label(
-            body,
-            text="Edite as instruções do prompt. O campo Usuário precisa conter {text}.",
-            foreground="gray",
-        ).pack(anchor=tk.W, pady=(0, 8))
-
-        ttk.Label(body, text="System (papel do tradutor — opcional):").pack(anchor=tk.W)
-        self.system_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
-        self.system_text.pack(fill=tk.X, pady=(2, 8))
-        if parsed.get("system"):
-            self.system_text.insert("1.0", str(parsed["system"]))
-
-        ttk.Label(body, text="Style (tom/estilo — opcional):").pack(anchor=tk.W)
-        self.style_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
-        self.style_text.pack(fill=tk.X, pady=(2, 8))
-        if parsed.get("style"):
-            self.style_text.insert("1.0", str(parsed["style"]))
-
-        ttk.Label(
-            body, text="User (obrigatório — use {text} e opcionalmente {language}):"
-        ).pack(anchor=tk.W)
-        self.user_text = tk.Text(body, height=5, wrap=tk.WORD, font=("Consolas", 9))
-        self.user_text.pack(fill=tk.BOTH, expand=True, pady=(2, 8))
-        self.user_text.insert(
-            "1.0", str(parsed.get("user") or self.DEFAULT_USER_TEMPLATE)
-        )
-
-        self.error_lbl = ttk.Label(body, text="", foreground="#b00020", wraplength=520)
-        self.error_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 6))
-
-        btn_row = ttk.Frame(body)
-        btn_row.pack(fill=tk.X)
-        ttk.Button(
-            btn_row, text="Salvar como JSON...", command=self._save_to_file
-        ).pack(side=tk.LEFT)
-        ttk.Button(btn_row, text="Cancelar", command=self.destroy).pack(side=tk.RIGHT)
-        ttk.Button(btn_row, text="Aplicar", command=self._apply).pack(
-            side=tk.RIGHT, padx=(0, 6)
-        )
-
-    def _build_payload(self):
-        payload = {}
-        sys_val = self.system_text.get("1.0", "end-1c").strip()
-        style_val = self.style_text.get("1.0", "end-1c").strip()
-        user_val = self.user_text.get("1.0", "end-1c").strip()
-        if sys_val:
-            payload["system"] = sys_val
-        if style_val:
-            payload["style"] = style_val
-        payload["user"] = user_val
-        serialized = json.dumps(payload, ensure_ascii=False)
-        _, err = validate_prompt_input(serialized)
-        if err:
-            self.error_lbl.configure(text=err)
-            return None, None
-        self.error_lbl.configure(text="")
-        return payload, serialized
-
-    def _apply(self):
-        _, serialized = self._build_payload()
-        if not serialized:
-            return
-        self.result_prompt = serialized
-        self.destroy()
-
-    def _save_to_file(self):
-        payload, _ = self._build_payload()
-        if payload is None:
-            return
-        target = filedialog.asksaveasfilename(
-            parent=self,
-            title="Salvar arquivo de prompt JSON",
-            defaultextension=".json",
-            filetypes=[("Prompt JSON (*.json)", "*.json"), ("Todos (*.*)", "*.*")],
-            initialdir=getattr(self.app, "last_dir", BASE_DIR),
-        )
-        if not target:
-            return
-        try:
-            with open(target, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-                f.write("\n")
-        except OSError as err:
-            self.error_lbl.configure(text=f"Erro ao salvar arquivo: {err}")
-            return
-        self.result_prompt = target
-        self.destroy()
-
-
-class SamplePreviewDialog(tk.Toplevel):
-    """Resumo somente leitura exibido ao concluir uma amostra (--test --test_num)."""
-
-    def __init__(self, app, output_path, paragraph_count, source_path=""):
-        super().__init__(app)
-        self.app = app
-        self.output_path = str(output_path or "")
-        self.paragraph_count = clamp_test_num(paragraph_count)
-        self.source_path = str(source_path or "")
-
-        self.title("Prévia da Amostra Concluída")
-        self.resizable(False, False)
-        self.transient(app)
-        self.grab_set()
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
-
-        body = ttk.Frame(self, padding=14)
-        body.pack(fill=tk.BOTH, expand=True)
-
-        ttk.Label(
-            body,
-            text="Amostra traduzida com sucesso!",
-            font=("Segoe UI", 10, "bold"),
-            foreground="#1b6e2d",
-        ).pack(anchor=tk.W, pady=(0, 6))
-
-        if self.source_path:
-            ttk.Label(
-                body,
-                text=f"Livro original: {os.path.basename(self.source_path)}",
-            ).pack(anchor=tk.W, pady=(0, 2))
-
-        self.count_lbl = ttk.Label(
-            body,
-            text=f"Parágrafos traduzidos na amostra: {self.paragraph_count}",
-            font=("Segoe UI", 9, "bold"),
-        )
-        self.count_lbl.pack(anchor=tk.W, pady=(0, 8))
-
-        ttk.Label(body, text="Arquivo da amostra gerado:").pack(anchor=tk.W)
-        self.path_var = tk.StringVar(
-            value=self.output_path or "(Arquivo não localizado no disco)"
-        )
-        self.path_entry = ttk.Entry(
-            body, textvariable=self.path_var, width=62, state="readonly"
-        )
-        self.path_entry.pack(fill=tk.X, pady=(2, 8))
-
-        ttk.Label(
-            body,
-            text=(
-                "A fila permaneceu intacta, nenhum arquivo original foi apagado "
-                "e nada foi enviado ao Google Drive."
-            ),
-            foreground="gray",
-            wraplength=460,
-            justify=tk.LEFT,
-        ).pack(anchor=tk.W, pady=(0, 12))
-
-        btn_row = ttk.Frame(body)
-        btn_row.pack(fill=tk.X)
-        has_file = bool(self.output_path and os.path.exists(self.output_path))
-        self.btn_open_file = ttk.Button(
-            btn_row,
-            text="Abrir Arquivo",
-            command=self._open_file,
-            state=tk.NORMAL if has_file else tk.DISABLED,
-        )
-        self.btn_open_file.pack(side=tk.LEFT)
-        self.btn_open_folder = ttk.Button(
-            btn_row,
-            text="Abrir Pasta",
-            command=self._open_folder,
-            state=tk.NORMAL if self.output_path else tk.DISABLED,
-        )
-        self.btn_open_folder.pack(side=tk.LEFT, padx=(8, 0))
-        self.btn_close = ttk.Button(btn_row, text="Fechar", command=self.destroy)
-        self.btn_close.pack(side=tk.RIGHT)
-
-    def _open_file(self):
-        if not self.output_path or not os.path.exists(self.output_path):
-            messagebox.showerror(
-                "Erro",
-                f"Arquivo não encontrado no disco:\n{self.output_path}",
-                parent=self,
-            )
-            return
-        try:
-            _open_file_in_os(self.output_path)
-        except Exception as err:
-            messagebox.showerror(
-                "Erro", f"Não foi possível abrir o arquivo:\n{err}", parent=self
-            )
-
-    def _open_folder(self):
-        if not self.output_path:
-            return
-        try:
-            _open_folder_in_os(self.output_path)
-        except Exception as err:
-            messagebox.showerror(
-                "Erro", f"Não foi possível abrir a pasta:\n{err}", parent=self
-            )
 
 
 class TranslatorApp(tk.Tk):
