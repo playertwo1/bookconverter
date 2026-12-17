@@ -287,8 +287,16 @@ def test_controls_lock_during_active_run_and_restore_engine_states(gui_app):
         assert str(chk.cget("state")) == tk.DISABLED
 
     gui_app._set_controls_locked(False)
-    for btn in gui_app._queue_action_buttons:
-        assert str(btn.cget("state")) == tk.NORMAL
+    # Empty queue: only '+ Adicionar Livros...' is enabled on the Queue toolbar
+    assert str(gui_app.btn_add_files.cget("state")) == tk.NORMAL
+    for btn in (
+        gui_app.btn_remove_selected,
+        gui_app.btn_clear_queue,
+        gui_app.btn_pdf_epub,
+        gui_app.btn_move_up,
+        gui_app.btn_move_down,
+    ):
+        assert str(btn.cget("state")) == tk.DISABLED
     assert str(gui_app.engine_combo.cget("state")) == "readonly"
     for widget in (
         gui_app.lang_entry,
@@ -363,7 +371,7 @@ def test_progressbar_and_listbox_preserve_selection_and_scroll_on_percent(gui_ap
 def test_stop_translation_debounces_and_queue_finished_persists_summary(
     gui_app, monkeypatch
 ):
-    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args: True)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *args, **kwargs: True)
     gui_app.queue_running = True
     gui_app.stop_requested = False
     gui_app.btn_pause.configure(state=tk.NORMAL)
@@ -584,3 +592,360 @@ def test_remove_selected_last_paused_item_syncs_pause_flag_and_run_button(gui_ap
     assert gui_app.paused is False
     assert gui_app.btn_run.cget("text") == "\u25b6 INICIAR FILA DE TRADU\u00c7\u00c3O"
     assert [item["path"] for item in gui_app.book_queue] == ["falhou.epub"]
+
+
+def _relative_luminance(hex_color):
+    hex_color = hex_color.lstrip("#")
+    rgb = [int(hex_color[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _contrast_ratio(fg_hex, bg_hex):
+    l1 = _relative_luminance(fg_hex)
+    l2 = _relative_luminance(bg_hex)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_upper_canvas_scrolls_focused_controls_into_view_and_row_tab_order(gui_app):
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.update()
+
+    # Row-by-row left-to-right Tab order across opts_frame
+    expected_opts_order = [
+        gui_app.engine_combo,
+        gui_app.key_entry,
+        gui_app.btn_toggle_key,
+        gui_app.model_combo,
+        gui_app.lang_entry,
+        gui_app.effort_combo,
+        gui_app.deliver_entry,
+        gui_app.btn_deliver_dir,
+    ]
+    observed = [expected_opts_order[0]]
+    cur = expected_opts_order[0]
+    for _ in range(len(expected_opts_order) - 1):
+        cur = cur.tk_focusNext()
+        observed.append(cur)
+    assert observed == expected_opts_order
+
+    controls = (
+        expected_opts_order
+        + list(gui_app._option_checkbuttons)
+        + [gui_app.gdrive_folder_entry]
+    )
+    for geom in ("820x700", "700x580"):
+        gui_app.geometry(geom)
+        gui_app.queue_listbox.focus_force()
+        gui_app.upper_canvas.yview_moveto(0.0)
+        gui_app.update()
+
+        bbox = gui_app.upper_canvas.bbox("all")
+        total_h = bbox[3] - bbox[1]
+        canvas_h = gui_app.upper_canvas.winfo_height()
+        assert total_h > canvas_h
+
+        for widget in controls:
+            widget.focus_force()
+            gui_app.update()
+            y0, y1 = gui_app.upper_canvas.yview()
+            view_top = y0 * total_h
+            view_bottom = y1 * total_h
+            widget_top = widget.winfo_rooty() - gui_app.upper_frame.winfo_rooty()
+            widget_bottom = widget_top + widget.winfo_height()
+            assert widget_top >= view_top - 2, f"{widget} clipped above at {geom}"
+            assert widget_bottom <= view_bottom + 2, f"{widget} clipped below at {geom}"
+
+        # Focusing a bottom checkbox scrolled the canvas down
+        assert gui_app.upper_canvas.yview()[0] > 0.0
+
+        # Focusing back to the top control scrolls back up
+        gui_app.engine_combo.focus_force()
+        gui_app.update()
+        y0, _ = gui_app.upper_canvas.yview()
+        engine_top = (
+            gui_app.engine_combo.winfo_rooty() - gui_app.upper_frame.winfo_rooty()
+        )
+        assert engine_top >= y0 * total_h - 2
+
+
+def test_btn_run_disabled_contrast_and_cursor_in_preflight_and_execution(
+    gui_app, monkeypatch, tmp_path
+):
+    assert (
+        _contrast_ratio(gui.ACTION_BTN_DISABLED_FG, gui.ACTION_BTN_DISABLED_BG) >= 4.5
+    )
+
+    # Idle state: btn_run enabled with active colors and hand2 cursor
+    assert str(gui_app.btn_run.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_run.cget("bg")).lower() == gui.ACTION_BTN_RUN_BG
+    assert str(gui_app.btn_run.cget("fg")).lower() == gui.ACTION_BTN_RUN_FG
+    assert str(gui_app.btn_run.cget("cursor")) == "hand2"
+
+    # Simulate PDF preflight transition
+    pdf = tmp_path / "livro.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    gui_app.book_queue = [
+        {
+            "path": str(pdf),
+            "status": gui.STATUS_PENDENTE,
+            "percent": None,
+            "pdf_epub": gui.pej.PdfEpubSettings(mode=gui.pej.MODE_CONVERT).to_dict(),
+        }
+    ]
+    gui_app._refresh_queue_view()
+
+    class _NoopThread:
+        def __init__(self, target=None, daemon=None):
+            self.target = target
+
+        def start(self):
+            return None
+
+    monkeypatch.setattr(gui.threading, "Thread", _NoopThread)
+    gui_app.start_queue()
+    gui_app.update()
+    assert gui_app.queue_checking is True
+    assert str(gui_app.btn_run.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_run.cget("bg")).lower() == gui.ACTION_BTN_DISABLED_BG
+    assert (
+        str(gui_app.btn_run.cget("disabledforeground")).lower()
+        == gui.ACTION_BTN_DISABLED_FG
+    )
+    assert str(gui_app.btn_run.cget("cursor")) == "arrow"
+
+    # Preflight failure restores btn_run active styling
+    monkeypatch.setattr(gui.messagebox, "showwarning", lambda *a, **kw: None)
+    gui_app._on_queue_preflight_done(
+        gui.pej.PreflightReport(missing=[gui.pej.Missing("Pandoc", "instale")])
+    )
+    gui_app.update()
+    assert str(gui_app.btn_run.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_run.cget("bg")).lower() == gui.ACTION_BTN_RUN_BG
+    assert str(gui_app.btn_run.cget("cursor")) == "hand2"
+
+    # Active execution disables btn_run with high-contrast muted style and arrow cursor
+    gui_app._begin_queue_execution()
+    gui_app.update()
+    assert gui_app.queue_running is True
+    assert str(gui_app.btn_run.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_run.cget("bg")).lower() == gui.ACTION_BTN_DISABLED_BG
+    assert (
+        str(gui_app.btn_run.cget("disabledforeground")).lower()
+        == gui.ACTION_BTN_DISABLED_FG
+    )
+    assert str(gui_app.btn_run.cget("cursor")) == "arrow"
+
+
+def test_queue_toolbar_selection_states_and_pdf_activation(gui_app, monkeypatch):
+    # Empty queue: only Add is enabled
+    assert str(gui_app.btn_add_files.cget("state")) == tk.NORMAL
+    for btn in (
+        gui_app.btn_remove_selected,
+        gui_app.btn_clear_queue,
+        gui_app.btn_pdf_epub,
+        gui_app.btn_move_up,
+        gui_app.btn_move_down,
+    ):
+        assert str(btn.cget("state")) == tk.DISABLED
+
+    gui_app.book_queue = [
+        {"path": "a.epub", "status": gui.STATUS_PENDENTE, "percent": None},
+        {"path": "b.pdf", "status": gui.STATUS_PENDENTE, "percent": None},
+        {"path": "c.epub", "status": gui.STATUS_PENDENTE, "percent": None},
+    ]
+    gui_app._refresh_queue_view()
+    gui_app.update()
+
+    # Non-empty, no selection: Add and Clear enabled; selection actions disabled
+    assert str(gui_app.btn_add_files.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_clear_queue.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_remove_selected.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_pdf_epub.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_move_up.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_move_down.cget("state")) == tk.DISABLED
+
+    # Select first item (non-PDF): remove & move_down enabled; pdf_epub & move_up disabled
+    gui_app.queue_listbox.selection_set(0)
+    gui_app.queue_listbox.event_generate("<<ListboxSelect>>")
+    gui_app.update()
+    assert str(gui_app.btn_remove_selected.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_pdf_epub.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_move_up.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_move_down.cget("state")) == tk.NORMAL
+
+    # Select middle item (PDF): remove, pdf_epub, move_up, move_down all enabled
+    gui_app.queue_listbox.selection_clear(0, tk.END)
+    gui_app.queue_listbox.selection_set(1)
+    gui_app.queue_listbox.event_generate("<<ListboxSelect>>")
+    gui_app.update()
+    assert str(gui_app.btn_remove_selected.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_pdf_epub.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_move_up.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_move_down.cget("state")) == tk.NORMAL
+
+    # Pressing Return and double-clicking single PDF item opens PdfEpubDialog
+    opened = []
+    monkeypatch.setattr(
+        gui_app, "open_pdf_epub_dialog", lambda: opened.append("dialog")
+    )
+    gui_app.queue_listbox.focus_force()
+    gui_app.update()
+    gui_app.queue_listbox.event_generate("<Return>")
+    gui_app.update()
+    assert len(opened) == 1
+
+    bbox = gui_app.queue_listbox.bbox(1)
+    assert bbox is not None
+    cx, cy = bbox[0] + 10, bbox[1] + bbox[3] // 2
+    gui_app.queue_listbox.event_generate("<ButtonPress-1>", x=cx, y=cy)
+    gui_app.queue_listbox.event_generate("<ButtonRelease-1>", x=cx, y=cy)
+    gui_app.queue_listbox.event_generate("<ButtonPress-1>", x=cx, y=cy)
+    gui_app.queue_listbox.event_generate("<ButtonRelease-1>", x=cx, y=cy)
+    gui_app.update()
+    assert len(opened) == 2
+
+    # Selecting non-PDF item does NOT open PdfEpubDialog on Return
+    gui_app.queue_listbox.selection_clear(0, tk.END)
+    gui_app.queue_listbox.selection_set(0)
+    gui_app.queue_listbox.event_generate("<<ListboxSelect>>")
+    gui_app.queue_listbox.event_generate("<Return>")
+    gui_app.update()
+    assert len(opened) == 2
+
+    # Multi-selection disables move and pdf_epub while keeping remove enabled
+    gui_app.queue_listbox.selection_set(0, 1)
+    gui_app.queue_listbox.event_generate("<<ListboxSelect>>")
+    gui_app.update()
+    assert str(gui_app.btn_remove_selected.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_pdf_epub.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_move_up.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_move_down.cget("state")) == tk.DISABLED
+
+
+def test_completed_toolbar_selection_and_upload_states(gui_app):
+    assert len(gui_app._completed_action_buttons) == 6
+    # Empty completed list: all 6 buttons disabled
+    for btn in gui_app._completed_action_buttons:
+        assert str(btn.cget("state")) == tk.DISABLED
+
+    gui_app.completed_books = [
+        {"name": "livro1.epub", "path": "livro1.epub", "completed_at": "01/01/2026"},
+    ]
+    gui_app._refresh_completed_view()
+    gui_app.update()
+
+    # Non-empty, no selection: only Limpar Historico enabled
+    assert str(gui_app.btn_clear_completed.cget("state")) == tk.NORMAL
+    for btn in (
+        gui_app.btn_open_completed_folder,
+        gui_app.btn_open_completed_file,
+        gui_app.btn_gdrive_upload,
+        gui_app.btn_deliver_completed,
+        gui_app.btn_remove_completed,
+    ):
+        assert str(btn.cget("state")) == tk.DISABLED
+
+    # Selecting an item enables all 6 buttons
+    gui_app.completed_listbox.selection_set(0)
+    gui_app.completed_listbox.event_generate("<<ListboxSelect>>")
+    gui_app.update()
+    for btn in gui_app._completed_action_buttons:
+        assert str(btn.cget("state")) == tk.NORMAL
+
+    # Active Drive upload disables only btn_gdrive_upload while keeping others enabled
+    gui_app.gdrive_uploading = True
+    gui_app._sync_completed_toolbar_state()
+    assert str(gui_app.btn_gdrive_upload.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_open_completed_file.cget("state")) == tk.NORMAL
+
+
+def test_destructive_confirmation_dialogs_default_to_no(gui_app, monkeypatch, tmp_path):
+    calls = []
+
+    def _capture_askyesno(title, msg, **kwargs):
+        calls.append((title, kwargs.get("default")))
+        return False
+
+    monkeypatch.setattr(gui.messagebox, "askyesno", _capture_askyesno)
+
+    # 1. clear_completed
+    gui_app.completed_books = [
+        {"name": "livro1.epub", "path": str(tmp_path / "livro1.epub")}
+    ]
+    gui_app.clear_completed()
+
+    # 2. on_close (queue_running branch)
+    gui_app.queue_running = True
+    gui_app.on_close()
+    gui_app.queue_running = False
+
+    # 3. on_close (sample_running branch)
+    gui_app.sample_running = True
+    gui_app.on_close()
+    gui_app.sample_running = False
+
+    # 4. stop_translation
+    gui_app.queue_running = True
+    gui_app.stop_requested = False
+    gui_app.stop_translation()
+    gui_app.queue_running = False
+
+    # 5. deliver_selected_completed overwrite confirmation
+    src = tmp_path / "livro1.epub"
+    src.write_text("translated", encoding="utf-8")
+    dest_dir = tmp_path / "dest"
+    dest_dir.mkdir()
+    (dest_dir / "livro1.epub").write_text("existing", encoding="utf-8")
+    gui_app._refresh_completed_view()
+    gui_app.completed_listbox.selection_set(0)
+    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda *a, **kw: str(dest_dir))
+    gui_app.deliver_selected_completed()
+
+    assert len(calls) == 5
+    for title, default_btn in calls:
+        assert default_btn == gui.messagebox.NO, f"{title!r} missing default=NO"
+
+
+def test_log_console_sticky_autoscroll_and_jump_to_bottom(gui_app):
+    assert gui_app.log_autoscroll_var.get() is True
+
+    # Populate enough lines so the terminal overflows vertically
+    for i in range(60):
+        gui_app.log(f"linha {i:03d}\n")
+    gui_app._drain_log_queue()
+    gui_app.update()
+    assert gui_app.log_text.yview()[1] >= 0.99
+
+    # Scroll up above the bottom and verify new log ticks do NOT jump back to END
+    gui_app.log_text.yview_moveto(0.1)
+    gui_app.update()
+    y_before = gui_app.log_text.yview()
+    assert y_before[1] < 0.99
+
+    gui_app.log("nova linha durante leitura\n")
+    gui_app._drain_log_queue()
+    gui_app.update()
+    assert gui_app.log_text.yview()[1] < 0.99
+    assert str(gui_app.log_text.cget("state")) == tk.DISABLED
+
+    # Clicking 'Ir ao fim' scrolls to bottom and resumes auto-scroll
+    gui_app.scroll_log_to_bottom()
+    gui_app.update()
+    assert gui_app.log_autoscroll_var.get() is True
+    assert gui_app.log_text.yview()[1] >= 0.99
+
+    gui_app.log("linha apos voltar ao fim\n")
+    gui_app._drain_log_queue()
+    gui_app.update()
+    assert gui_app.log_text.yview()[1] >= 0.99
+
+    # Unchecking Auto-rolar stops auto-scrolling even when at the bottom
+    gui_app.log_autoscroll_var.set(False)
+    for i in range(20):
+        gui_app.log(f"extra {i:02d}\n")
+    gui_app._drain_log_queue()
+    gui_app.update()
+    assert gui_app.log_text.yview()[1] < 0.99
