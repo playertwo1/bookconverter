@@ -51,9 +51,7 @@ from .helper import (
     not_trans,
     package_prefixes,
     rebase_ncx_srcs,
-    shorter_result_link,
     strip_duplicate_ids,
-    translate_list_or_singles,
 )
 from .disclosure import (
     credit_name,
@@ -3560,10 +3558,6 @@ class EPUBBookLoader(BaseBookLoader):
         }
 
         try:
-            # Create a chapter-specific translator instance to avoid context conflicts
-            # This ensures each chapter has its own independent context
-            thread_translator = self._create_chapter_translator()
-
             soup = chapter_plan.soup
 
             if self._plan_mode:
@@ -3606,61 +3600,47 @@ class EPUBBookLoader(BaseBookLoader):
                 chapter_result["success"] = True
                 return chapter_result
 
-            # Initialize chapter-specific context lists
-            chapter_context_list = []
-            chapter_translated_list = []
+            tag_translator = self._clone_translator_for_context()
+            for chunk in self._iter_plan_chunks(chapter_plan.jobs):
+                if self.translate_model._fatal_error_detected:
+                    break
+                fresh = []
+                resolved = []
+                for job in chunk:
+                    index = job.global_index
+                    if (
+                        self.resume
+                        and index < p_to_save_len
+                        and self.p_to_save[index] is not None
+                    ):
+                        resolved.append((job, self.p_to_save[index]))
+                    else:
+                        fresh.append(job)
 
-            send_num = self.accumulated_num
-            if send_num > 1:
-                self._translate_paragraphs_acc_parallel(
-                    [job.node for job in chapter_plan.jobs],
-                    send_num,
-                    thread_translator,
-                    chapter_context_list,
-                    chapter_translated_list,
-                )
-            else:
-                tag_translator = self._clone_translator_for_context()
-                for chunk in self._iter_plan_chunks(chapter_plan.jobs):
-                    if self.translate_model._fatal_error_detected:
-                        break
-                    fresh = []
-                    resolved = []
-                    for job in chunk:
-                        index = job.global_index
-                        if (
-                            self.resume
-                            and index < p_to_save_len
-                            and self.p_to_save[index] is not None
-                        ):
-                            resolved.append((job, self.p_to_save[index]))
-                        else:
-                            fresh.append(job)
+                if fresh:
+                    translated = self._translate_texts_aligned(
+                        [job.source_text for job in fresh],
+                        tag_translator,
+                    )
+                    for job, t_text in zip(fresh, translated, strict=True):
+                        t_text = "" if t_text is None else t_text
+                        self._record_translation_result(job.global_index, t_text)
+                        resolved.append((job, t_text))
 
-                    if fresh:
-                        translated = self._translate_texts_aligned(
-                            [job.source_text for job in fresh],
-                            tag_translator,
+                for job, t_text in resolved:
+                    p = job.node
+                    if isinstance(p, NavigableString):
+                        translated_node = NavigableString(t_text)
+                        p.insert_after(translated_node)
+                        if self.single_translate:
+                            p.extract()
+                    else:
+                        self._insert_trans_preserving_tags(
+                            p,
+                            t_text,
+                            self.translation_style,
+                            self.single_translate,
                         )
-                        for job, t_text in zip(fresh, translated, strict=True):
-                            t_text = "" if t_text is None else t_text
-                            self._record_translation_result(job.global_index, t_text)
-                            resolved.append((job, t_text))
-
-                    for job, t_text in resolved:
-                        p = job.node
-                        if isinstance(p, NavigableString):
-                            translated_node = NavigableString(t_text)
-                            p.insert_after(translated_node)
-                            if self.single_translate:
-                                p.extract()
-                        else:
-                            self._insert_trans_preserving_tags(
-                                p,
-                                t_text,
-                                self.translation_style,
-                                self.single_translate,
-                            )
 
             if soup:
                 chapter_result["processed_content"] = soup.encode(encoding="utf-8")
@@ -3672,11 +3652,6 @@ class EPUBBookLoader(BaseBookLoader):
             print(f"Error processing chapter {item.file_name}: {e}")
 
         return chapter_result
-
-    def _create_chapter_translator(self):
-        """Create a translator instance for a specific chapter with independent context."""
-        # Return the main translator - we'll handle context at the chapter level
-        return self.translate_model
 
     def _clone_translator_for_context(self):
         """A translator with its own context buffers for one parallel chapter.
@@ -3708,169 +3683,6 @@ class EPUBBookLoader(BaseBookLoader):
             # client.
             clone.create_convo()
         return clone
-
-    def _translate_with_chapter_context(
-        self, translator, text, chapter_context_list, chapter_translated_list
-    ):
-        """Translate text with chapter-specific context management."""
-        if not translator.context_flag:
-            return translator.translate(text)
-
-        # Temporarily replace global context with chapter context
-        original_context = getattr(translator, "context_list", [])
-        original_translated = getattr(translator, "context_translated_list", [])
-
-        try:
-            # Use chapter-specific context
-            translator.context_list = chapter_context_list.copy()
-            translator.context_translated_list = chapter_translated_list.copy()
-
-            # Perform translation
-            result = translator.translate(text)
-
-            # Update chapter context
-            chapter_context_list[:] = translator.context_list
-            chapter_translated_list[:] = translator.context_translated_list
-
-            return result
-
-        finally:
-            # Restore original context
-            translator.context_list = original_context
-            translator.context_translated_list = original_translated
-
-    def _translate_paragraphs_acc_parallel(
-        self,
-        p_list,
-        send_num,
-        translator,
-        chapter_context_list,
-        chapter_translated_list,
-    ):
-        """Apply accumulated_num logic for a single chapter in parallel mode with independent context."""
-        count = 0
-        wait_p_list = []
-
-        # Create chapter-specific helper instance with context-aware translation
-        class ChapterHelper:
-            def __init__(
-                self, parent_loader, translator, context_list, translated_list
-            ):
-                self.parent_loader = parent_loader
-                self.translator = translator
-                self.context_list = context_list
-                self.translated_list = translated_list
-
-            def translate_with_context(self, text):
-                return self.parent_loader._translate_with_chapter_context(
-                    self.translator, text, self.context_list, self.translated_list
-                )
-
-            def deal_old(self, wait_p_list, single_translate):
-                if not wait_p_list:
-                    return
-
-                # Use the same translate_list logic as sequential processing
-                # Create a temporary translator with chapter context
-                original_context = getattr(self.translator, "context_list", [])
-                original_translated = getattr(
-                    self.translator, "context_translated_list", []
-                )
-
-                try:
-                    # Set chapter context to the translator
-                    self.translator.context_list = self.context_list.copy()
-                    self.translator.context_translated_list = (
-                        self.translated_list.copy()
-                    )
-
-                    # Call translate_list for consistent batch translation logic
-                    result_txt_list = translate_list_or_singles(
-                        self.translator, [p.text for p in wait_p_list]
-                    )
-
-                    # Update chapter context from translator
-                    self.context_list[:] = self.translator.context_list
-                    self.translated_list[:] = self.translator.context_translated_list
-
-                    # Apply translations using the same logic as helper.deal_old
-                    for i in range(len(wait_p_list)):
-                        if i < len(result_txt_list):
-                            p = wait_p_list[i]
-
-                            self.parent_loader._insert_trans_preserving_tags(
-                                p,
-                                shorter_result_link(result_txt_list[i]),
-                                self.parent_loader.translation_style,
-                                single_translate,
-                            )
-
-                finally:
-                    # Restore original context
-                    self.translator.context_list = original_context
-                    self.translator.context_translated_list = original_translated
-
-                wait_p_list.clear()
-
-            def deal_new(self, p, wait_p_list, single_translate):
-                self.deal_old(wait_p_list, single_translate)
-                translation = self.translate_with_context(p.text)
-                self.parent_loader._insert_trans_preserving_tags(
-                    p,
-                    translation,
-                    self.parent_loader.translation_style,
-                    single_translate,
-                )
-
-        chapter_helper = ChapterHelper(
-            self, translator, chapter_context_list, chapter_translated_list
-        )
-
-        for i in range(len(p_list)):
-            p = p_list[i]
-
-            # Skip paragraphs that only contain excluded tags (code, pre, etc.)
-            if self._is_content_only_excluded_tags(p):
-                if i == len(p_list) - 1:
-                    chapter_helper.deal_old(wait_p_list, self.single_translate)
-                continue
-
-            temp_p = copy(p)
-
-            # Exclude content within specified tags from translation (e.g., code, pre)
-            for p_exclude in self._exclude_tags_tuple():
-                if isinstance(p, NavigableString):
-                    continue
-                for pt in temp_p.find_all(p_exclude):
-                    pt.extract()
-
-            if any(
-                [not p.text, self._is_special_text(temp_p.text), not_trans(temp_p.text)]
-            ):
-                if i == len(p_list) - 1:
-                    chapter_helper.deal_old(wait_p_list, self.single_translate)
-                continue
-
-            length = num_tokens_from_text(temp_p.text)
-            if length > send_num:
-                chapter_helper.deal_new(p, wait_p_list, self.single_translate)
-                continue
-
-            if i == len(p_list) - 1:
-                if count + length < send_num:
-                    wait_p_list.append(p)
-                    chapter_helper.deal_old(wait_p_list, self.single_translate)
-                else:
-                    chapter_helper.deal_new(p, wait_p_list, self.single_translate)
-                break
-
-            if count + length < send_num:
-                count += length
-                wait_p_list.append(p)
-            else:
-                chapter_helper.deal_old(wait_p_list, self.single_translate)
-                wait_p_list.append(p)
-                count = length
 
     def batch_init_then_wait(self):
         name, _ = os.path.splitext(self.epub_name)
