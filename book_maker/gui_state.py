@@ -11,6 +11,7 @@ import datetime
 import json
 import os
 import re
+import string
 
 from book_maker import pdf_epub_job as pej
 from book_maker.atomic import atomic_write_bytes
@@ -20,11 +21,18 @@ from book_maker.cli_metadata import (
     MODEL_EXAMPLES,
     REASONING_EFFORT_CHOICES,
 )
+from book_maker.glossary import Glossary
+from book_maker.prompt_file import parse_prompt_markdown
 from book_maker.run_status import (
     STATUS_LABELS as _RUN_STATUS_LABELS,
     STATUS_PREFIX as _RUN_STATUS_PREFIX,
     parse_status_line as _parse_status_line,
 )
+
+try:
+    from book_maker.cli import parse_prompt_arg as _CLI_PARSE_PROMPT_ARG
+except Exception:
+    _CLI_PARSE_PROMPT_ARG = None
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ERROR_LOG = os.path.join(BASE_DIR, "gui_error.log")
@@ -63,6 +71,20 @@ VALID_EFFORTS = (
     "(Padrão)",
 )
 
+PROMPT_DEFAULT_LABEL = "(Padrão)"
+PROMPT_PRESETS = (
+    PROMPT_DEFAULT_LABEL,
+    "prompt_template.json",
+    "prompt_md.prompt.md",
+    "prompt_template_sample.txt",
+)
+SAMPLE_PARAGRAPHS_MIN = 1
+SAMPLE_PARAGRAPHS_MAX = 50
+SAMPLE_PARAGRAPHS_DEFAULT = 10
+
+_PROMPT_SECTIONS = ("user", "system", "style")
+_USER_TEMPLATE_PLACEHOLDERS = ("text", "language", "crlf")
+
 DEFAULT_GUI_PREFS = {
     "engine": "Codex CLI (ChatGPT Plus)",
     "model": "gpt-6.2-sol",
@@ -75,6 +97,11 @@ DEFAULT_GUI_PREFS = {
     "cleanup_var": False,
     "gdrive_var": False,
     "gdrive_folder_id": "",
+    "glossary_path": "",
+    "glossary_auto": False,
+    "prompt_arg": "",
+    "test_num": SAMPLE_PARAGRAPHS_DEFAULT,
+    "batch_api": False,
 }
 
 # Status possiveis de um item da fila
@@ -93,6 +120,8 @@ ACTION_BTN_PAUSE_BG = "#f9a825"
 ACTION_BTN_PAUSE_FG = "black"
 ACTION_BTN_STOP_BG = "#c62828"
 ACTION_BTN_STOP_FG = "white"
+ACTION_BTN_SAMPLE_BG = "#ffffff"
+ACTION_BTN_SAMPLE_FG = "#005cba"
 
 
 @dataclass(frozen=True)
@@ -109,6 +138,11 @@ class RunConfig:
     cleanup: bool
     gdrive_upload: bool
     gdrive_folder_id: str = ""
+    glossary_path: str = ""
+    glossary_auto: bool = False
+    prompt_arg: str = ""
+    test_num: int = SAMPLE_PARAGRAPHS_DEFAULT
+    batch_api: bool = False
 
 
 _UNSET = object()
@@ -401,6 +435,8 @@ def load_saved_prefs(filepath=None):
             "continue_on_error_var",
             "cleanup_var",
             "gdrive_var",
+            "glossary_auto",
+            "batch_api",
         ):
             val = data.get(key)
             if isinstance(val, bool):
@@ -408,6 +444,17 @@ def load_saved_prefs(filepath=None):
         folder_id = data.get("gdrive_folder_id")
         if isinstance(folder_id, str):
             prefs["gdrive_folder_id"] = folder_id.strip()
+        glossary_path = data.get("glossary_path")
+        if isinstance(glossary_path, str):
+            prefs["glossary_path"] = glossary_path.strip()
+        prompt_arg = data.get("prompt_arg")
+        if isinstance(prompt_arg, str):
+            cleaned_prompt = prompt_arg.strip()
+            prefs["prompt_arg"] = (
+                "" if cleaned_prompt == PROMPT_DEFAULT_LABEL else cleaned_prompt
+            )
+        if "test_num" in data:
+            prefs["test_num"] = clamp_test_num(data.get("test_num"))
         return prefs
     except Exception:
         return dict(DEFAULT_GUI_PREFS)
@@ -439,6 +486,12 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
         )
         deliver_dir = prefs.get("deliver_dir", DEFAULT_GUI_PREFS["deliver_dir"])
         deliver_dir = deliver_dir.strip() if isinstance(deliver_dir, str) else ""
+        glossary_path = prefs.get("glossary_path", DEFAULT_GUI_PREFS["glossary_path"])
+        glossary_path = glossary_path.strip() if isinstance(glossary_path, str) else ""
+        prompt_arg = prefs.get("prompt_arg", DEFAULT_GUI_PREFS["prompt_arg"])
+        prompt_arg = prompt_arg.strip() if isinstance(prompt_arg, str) else ""
+        if prompt_arg == PROMPT_DEFAULT_LABEL:
+            prompt_arg = ""
         payload = {
             "engine": engine,
             "model": model,
@@ -464,6 +517,15 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
                 prefs.get("gdrive_var", DEFAULT_GUI_PREFS["gdrive_var"])
             ),
             "gdrive_folder_id": str(prefs.get("gdrive_folder_id") or "").strip(),
+            "glossary_path": glossary_path,
+            "glossary_auto": bool(
+                prefs.get("glossary_auto", DEFAULT_GUI_PREFS["glossary_auto"])
+            ),
+            "prompt_arg": prompt_arg,
+            "test_num": clamp_test_num(
+                prefs.get("test_num", DEFAULT_GUI_PREFS["test_num"])
+            ),
+            "batch_api": bool(prefs.get("batch_api", DEFAULT_GUI_PREFS["batch_api"])),
         }
         data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         atomic_write_bytes(path, data)
@@ -475,6 +537,188 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
             error_callback=error_callback,
             error_log_path=error_log_path,
         )
+
+
+def clamp_test_num(value, default=SAMPLE_PARAGRAPHS_DEFAULT):
+    """Normaliza a quantidade de paragrafos da amostra para [1, 50]."""
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(SAMPLE_PARAGRAPHS_MIN, min(SAMPLE_PARAGRAPHS_MAX, parsed))
+
+
+def engine_capabilities(engine):
+    """Capacidades de qualidade e lote suportadas por cada motor da GUI.
+
+    Alinhado com book_maker/cli.py:
+    - glossary / glossary_auto: rotas OpenAI e Codex (SUPPORTS_GLOSSARY)
+    - prompt: rotas LLM via make_book.py (Codex, OpenAI, Gemini, Claude)
+    - batch_api: apenas Claude / Anthropic (SUPPORTS_MESSAGE_BATCHES)
+    - sample_preview: qualquer rota executada via make_book.py (exceto Antigravity)
+    """
+    eng = str(engine or "")
+    is_codex = "Codex" in eng
+    is_openai = "OpenAI" in eng
+    is_claude = "Claude" in eng
+    is_gemini = "Gemini" in eng
+    is_google = "Grátis" in eng or "Gratis" in eng
+    is_antigravity = "Antigravity" in eng
+    return {
+        "glossary": is_codex or is_openai,
+        "glossary_auto": is_codex or is_openai,
+        "prompt": is_codex or is_openai or is_gemini or is_claude,
+        "batch_api": is_claude,
+        "sample_preview": not is_antigravity,
+        "is_google": is_google,
+        "is_antigravity": is_antigravity,
+    }
+
+
+def resolve_prompt_arg(prompt_value, base_dir=BASE_DIR):
+    """Resolve preset ou caminho de prompt; retorna '' quando padrao/vazio."""
+    raw = str(prompt_value or "").strip()
+    if not raw or raw == PROMPT_DEFAULT_LABEL:
+        return ""
+    lowered = raw.lower()
+    if lowered.endswith((".json", ".txt", ".md")) and not os.path.isabs(raw):
+        if os.path.exists(raw):
+            return raw
+        candidate = os.path.join(base_dir, raw)
+        if os.path.exists(candidate):
+            return candidate
+    return raw
+
+
+def _fallback_parse_prompt_arg(prompt_arg, announce=False):
+    """Fallback stdlib com a mesma validacao de book_maker.cli.parse_prompt_arg."""
+    if prompt_arg is None:
+        return None
+    lowered = prompt_arg.lower()
+    is_path_shaped = lowered.endswith((".json", ".txt", ".md"))
+    if lowered.endswith(".md") and os.path.exists(prompt_arg):
+        with open(prompt_arg, encoding="utf-8") as f:
+            prompt = parse_prompt_markdown(f.read(), prompt_arg)
+    elif not is_path_shaped:
+        try:
+            prompt = json.loads(prompt_arg)
+        except json.JSONDecodeError:
+            prompt = {"user": prompt_arg}
+    elif os.path.exists(prompt_arg):
+        if lowered.endswith(".txt"):
+            with open(prompt_arg, encoding="utf-8") as f:
+                prompt = {"user": f.read()}
+        else:
+            with open(prompt_arg, encoding="utf-8") as f:
+                prompt = json.load(f)
+    else:
+        raise FileNotFoundError(f"{prompt_arg} not found")
+
+    if prompt is None or not isinstance(prompt, dict):
+        raise ValueError("prompt must be an object carrying a `user` key")
+    if not prompt.get("user"):
+        raise ValueError("prompt must contain the key of `user`")
+    if (prompt.keys() - set(_PROMPT_SECTIONS)) != set():
+        raise ValueError(
+            "prompt can only contain the keys of `user`, `system` and `style`"
+        )
+    if "{text}" not in prompt["user"]:
+        raise ValueError("prompt must contain `{text}`")
+
+    template = prompt["user"]
+    try:
+        fields = [
+            f for _, f, _, _ in string.Formatter().parse(template) if f is not None
+        ]
+    except ValueError as err:
+        raise ValueError(
+            f"prompt's `user` template is not a usable format string ({err})"
+        ) from err
+    for field in fields:
+        root = field.split(".")[0].split("[")[0]
+        if field != root or root not in _USER_TEMPLATE_PLACEHOLDERS:
+            raise ValueError(
+                f"prompt's `user` template names {{{field}}}, which no run can fill."
+            )
+    try:
+        template.format(**dict.fromkeys(_USER_TEMPLATE_PLACEHOLDERS, ""))
+    except Exception as err:
+        raise ValueError(
+            f"prompt's `user` template is not a usable format string ({err})"
+        ) from err
+    return prompt
+
+
+def validate_glossary_file(glossary_path):
+    """Valida arquivo de glossario via Glossary.from_file().
+
+    Retorna (Glossary|None, mensagem_erro_pt_br|None).
+    """
+    path = str(glossary_path or "").strip()
+    if not path:
+        return None, None
+    if not os.path.isfile(path):
+        return None, f"Arquivo de glossário não encontrado:\n{path}"
+    try:
+        glossary = Glossary.from_file(path)
+    except ValueError as err:
+        return (
+            None,
+            "Glossário inválido: cada linha deve usar o formato 'termo -> tradução' "
+            f"(ou 'termo → tradução').\nDetalhe: {err}",
+        )
+    except (OSError, UnicodeDecodeError) as err:
+        return None, f"Não foi possível ler o arquivo de glossário:\n{err}"
+    return glossary, None
+
+
+def validate_prompt_input(prompt_value, base_dir=BASE_DIR):
+    """Valida prompt via parse_prompt_arg(..., announce=False).
+
+    Retorna (dict|None, mensagem_erro_pt_br|None).
+    """
+    resolved = resolve_prompt_arg(prompt_value, base_dir=base_dir)
+    if not resolved:
+        return None, None
+    parser_fn = _CLI_PARSE_PROMPT_ARG or _fallback_parse_prompt_arg
+    try:
+        parsed = parser_fn(resolved, announce=False)
+    except FileNotFoundError:
+        return None, f"Arquivo de prompt não encontrado:\n{resolved}"
+    except json.JSONDecodeError as err:
+        return None, f"Arquivo ou JSON de prompt inválido:\n{err}"
+    except ValueError as err:
+        detail = str(err)
+        if "`{text}`" in detail or "{text}" in detail:
+            return (
+                None,
+                "Prompt inválido: o campo `user` precisa conter o marcador obrigatório {text}.\n"
+                f"Detalhe: {detail}",
+            )
+        return None, f"Prompt personalizado inválido:\n{detail}"
+    except (OSError, UnicodeDecodeError) as err:
+        return None, f"Não foi possível ler o arquivo de prompt:\n{err}"
+    return parsed, None
+
+
+def validate_quality_inputs(
+    engine, glossary_path="", prompt_value="", base_dir=BASE_DIR
+):
+    """Valida glossario e prompt apenas quando suportados pelo motor ativo.
+
+    Retorna lista de mensagens de erro em portugues (vazia se tudo estiver valido).
+    """
+    caps = engine_capabilities(engine)
+    errors = []
+    if caps["glossary"] and str(glossary_path or "").strip():
+        _, err = validate_glossary_file(glossary_path)
+        if err:
+            errors.append(err)
+    if caps["prompt"] and resolve_prompt_arg(prompt_value, base_dir=base_dir):
+        _, err = validate_prompt_input(prompt_value, base_dir=base_dir)
+        if err:
+            errors.append(err)
+    return errors
 
 
 def runnable_statuses(paused=False):

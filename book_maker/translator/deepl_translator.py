@@ -105,6 +105,7 @@ class DeepL(Base):
                 self.api_url,
                 data=json.dumps(payload),
                 headers=self.headers,
+                timeout=30,
             )
         except Exception as e:
             print(e)
@@ -114,6 +115,7 @@ class DeepL(Base):
                 self.api_url,
                 data=json.dumps(payload),
                 headers=self.headers,
+                timeout=30,
             )
         t_text = response.json().get("text", "")
         return t_text

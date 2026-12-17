@@ -1,10 +1,11 @@
 """Tk dialog components extracted from tradutor_gui.py."""
 
+import json
 import os
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from book_maker import gui_commands, gui_state, pdf_epub_job as pej
 
@@ -246,3 +247,235 @@ class PdfEpubDialog(tk.Toplevel):
 
     def _sample(self):
         self.app.run_sample(self.item["path"], self._settings(pej.MODE_SAMPLE))
+
+
+class PromptEditorDialog(tk.Toplevel):
+    """Dialogo rapido para editar secoes system, style e user de um prompt personalizado."""
+
+    DEFAULT_USER_TEMPLATE = (
+        "Translate the following paragraphs into {language}.\n\n{text}"
+    )
+
+    def __init__(self, app, initial_prompt=""):
+        super().__init__(app)
+        self.app = app
+        self.result_prompt = None
+        self.title("Editar Prompt Personalizado")
+        self.geometry("560x440")
+        self.minsize(460, 360)
+        self.transient(app)
+        self.grab_set()
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+
+        validate_prompt = _resolve_gui_hook(
+            "validate_prompt_input", gui_state.validate_prompt_input
+        )
+        parsed = {}
+        if initial_prompt:
+            cfg, _ = validate_prompt(initial_prompt)
+            if isinstance(cfg, dict):
+                parsed = cfg
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            body,
+            text="Edite as instruções do prompt. O campo Usuário precisa conter {text}.",
+            foreground="gray",
+        ).pack(anchor=tk.W, pady=(0, 8))
+
+        ttk.Label(body, text="System (papel do tradutor — opcional):").pack(anchor=tk.W)
+        self.system_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
+        self.system_text.pack(fill=tk.X, pady=(2, 8))
+        if parsed.get("system"):
+            self.system_text.insert("1.0", str(parsed["system"]))
+
+        ttk.Label(body, text="Style (tom/estilo — opcional):").pack(anchor=tk.W)
+        self.style_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
+        self.style_text.pack(fill=tk.X, pady=(2, 8))
+        if parsed.get("style"):
+            self.style_text.insert("1.0", str(parsed["style"]))
+
+        ttk.Label(
+            body, text="User (obrigatório — use {text} e opcionalmente {language}):"
+        ).pack(anchor=tk.W)
+        self.user_text = tk.Text(body, height=5, wrap=tk.WORD, font=("Consolas", 9))
+        self.user_text.pack(fill=tk.BOTH, expand=True, pady=(2, 8))
+        self.user_text.insert(
+            "1.0", str(parsed.get("user") or self.DEFAULT_USER_TEMPLATE)
+        )
+
+        self.error_lbl = ttk.Label(body, text="", foreground="#b00020", wraplength=520)
+        self.error_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 6))
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(fill=tk.X)
+        ttk.Button(
+            btn_row, text="Salvar como JSON...", command=self._save_to_file
+        ).pack(side=tk.LEFT)
+        ttk.Button(btn_row, text="Cancelar", command=self.destroy).pack(side=tk.RIGHT)
+        ttk.Button(btn_row, text="Aplicar", command=self._apply).pack(
+            side=tk.RIGHT, padx=(0, 6)
+        )
+
+    def _build_payload(self):
+        payload = {}
+        sys_val = self.system_text.get("1.0", "end-1c").strip()
+        style_val = self.style_text.get("1.0", "end-1c").strip()
+        user_val = self.user_text.get("1.0", "end-1c").strip()
+        if sys_val:
+            payload["system"] = sys_val
+        if style_val:
+            payload["style"] = style_val
+        payload["user"] = user_val
+        serialized = json.dumps(payload, ensure_ascii=False)
+        validate_prompt = _resolve_gui_hook(
+            "validate_prompt_input", gui_state.validate_prompt_input
+        )
+        _, err = validate_prompt(serialized)
+        if err:
+            self.error_lbl.configure(text=err)
+            return None, None
+        self.error_lbl.configure(text="")
+        return payload, serialized
+
+    def _apply(self):
+        _, serialized = self._build_payload()
+        if not serialized:
+            return
+        self.result_prompt = serialized
+        self.destroy()
+
+    def _save_to_file(self):
+        payload, _ = self._build_payload()
+        if payload is None:
+            return
+        base_dir = _resolve_gui_hook("BASE_DIR", gui_state.BASE_DIR)
+        target = filedialog.asksaveasfilename(
+            parent=self,
+            title="Salvar arquivo de prompt JSON",
+            defaultextension=".json",
+            filetypes=[("Prompt JSON (*.json)", "*.json"), ("Todos (*.*)", "*.*")],
+            initialdir=getattr(self.app, "last_dir", base_dir),
+        )
+        if not target:
+            return
+        try:
+            with open(target, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+        except OSError as err:
+            self.error_lbl.configure(text=f"Erro ao salvar arquivo: {err}")
+            return
+        self.result_prompt = target
+        self.destroy()
+
+
+class SamplePreviewDialog(tk.Toplevel):
+    """Resumo somente leitura exibido ao concluir uma amostra (--test --test_num)."""
+
+    def __init__(self, app, output_path, paragraph_count, source_path=""):
+        super().__init__(app)
+        self.app = app
+        self.output_path = str(output_path or "")
+        self.paragraph_count = gui_state.clamp_test_num(paragraph_count)
+        self.source_path = str(source_path or "")
+
+        self.title("Prévia da Amostra Concluída")
+        self.resizable(False, False)
+        self.transient(app)
+        self.grab_set()
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+
+        body = ttk.Frame(self, padding=14)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            body,
+            text="Amostra traduzida com sucesso!",
+            font=("Segoe UI", 10, "bold"),
+            foreground="#1b6e2d",
+        ).pack(anchor=tk.W, pady=(0, 6))
+
+        if self.source_path:
+            ttk.Label(
+                body,
+                text=f"Livro original: {os.path.basename(self.source_path)}",
+            ).pack(anchor=tk.W, pady=(0, 2))
+
+        self.count_lbl = ttk.Label(
+            body,
+            text=f"Parágrafos traduzidos na amostra: {self.paragraph_count}",
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.count_lbl.pack(anchor=tk.W, pady=(0, 8))
+
+        ttk.Label(body, text="Arquivo da amostra gerado:").pack(anchor=tk.W)
+        self.path_var = tk.StringVar(
+            value=self.output_path or "(Arquivo não localizado no disco)"
+        )
+        self.path_entry = ttk.Entry(
+            body, textvariable=self.path_var, width=62, state="readonly"
+        )
+        self.path_entry.pack(fill=tk.X, pady=(2, 8))
+
+        ttk.Label(
+            body,
+            text=(
+                "A fila permaneceu intacta, nenhum arquivo original foi apagado "
+                "e nada foi enviado ao Google Drive."
+            ),
+            foreground="gray",
+            wraplength=460,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(0, 12))
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(fill=tk.X)
+        has_file = bool(self.output_path and os.path.exists(self.output_path))
+        self.btn_open_file = ttk.Button(
+            btn_row,
+            text="Abrir Arquivo",
+            command=self._open_file,
+            state=tk.NORMAL if has_file else tk.DISABLED,
+        )
+        self.btn_open_file.pack(side=tk.LEFT)
+        self.btn_open_folder = ttk.Button(
+            btn_row,
+            text="Abrir Pasta",
+            command=self._open_folder,
+            state=tk.NORMAL if self.output_path else tk.DISABLED,
+        )
+        self.btn_open_folder.pack(side=tk.LEFT, padx=(8, 0))
+        self.btn_close = ttk.Button(btn_row, text="Fechar", command=self.destroy)
+        self.btn_close.pack(side=tk.RIGHT)
+
+    def _open_file(self):
+        if not self.output_path or not os.path.exists(self.output_path):
+            messagebox.showerror(
+                "Erro",
+                f"Arquivo não encontrado no disco:\n{self.output_path}",
+                parent=self,
+            )
+            return
+        open_file = _resolve_gui_hook("_open_file_in_os", gui_commands._open_file_in_os)
+        try:
+            open_file(self.output_path)
+        except Exception as err:
+            messagebox.showerror(
+                "Erro", f"Não foi possível abrir o arquivo:\n{err}", parent=self
+            )
+
+    def _open_folder(self):
+        if not self.output_path:
+            return
+        open_folder = _resolve_gui_hook(
+            "_open_folder_in_os", gui_commands._open_folder_in_os
+        )
+        try:
+            open_folder(self.output_path)
+        except Exception as err:
+            messagebox.showerror(
+                "Erro", f"Não foi possível abrir a pasta:\n{err}", parent=self
+            )

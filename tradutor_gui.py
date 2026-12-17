@@ -27,10 +27,16 @@ from book_maker.gui_commands import (  # noqa: E402
     GDRIVE_FOLDER_ID_ENV as GDRIVE_FOLDER_ID_ENV,
     GDRIVE_UPLOAD_TIMEOUT as GDRIVE_UPLOAD_TIMEOUT,
     _is_valid_epub as _is_valid_epub,
+    _open_file_in_os as _open_file_in_os,
+    _open_folder_in_os as _open_folder_in_os,
     find_gdrive_cmd as find_gdrive_cmd,
     find_translated_book as find_translated_book,
 )
-from book_maker.gui_dialogs import PdfEpubDialog as PdfEpubDialog  # noqa: E402
+from book_maker.gui_dialogs import (  # noqa: E402
+    PdfEpubDialog as PdfEpubDialog,
+    PromptEditorDialog as PromptEditorDialog,
+    SamplePreviewDialog as SamplePreviewDialog,
+)
 from book_maker.gui_state import (  # noqa: E402
     ACTION_BTN_DISABLED_BG as ACTION_BTN_DISABLED_BG,
     ACTION_BTN_DISABLED_FG as ACTION_BTN_DISABLED_FG,
@@ -38,6 +44,8 @@ from book_maker.gui_state import (  # noqa: E402
     ACTION_BTN_PAUSE_FG as ACTION_BTN_PAUSE_FG,
     ACTION_BTN_RUN_BG as ACTION_BTN_RUN_BG,
     ACTION_BTN_RUN_FG as ACTION_BTN_RUN_FG,
+    ACTION_BTN_SAMPLE_BG as ACTION_BTN_SAMPLE_BG,
+    ACTION_BTN_SAMPLE_FG as ACTION_BTN_SAMPLE_FG,
     ACTION_BTN_STOP_BG as ACTION_BTN_STOP_BG,
     ACTION_BTN_STOP_FG as ACTION_BTN_STOP_FG,
     API_KEY_PROVIDERS as API_KEY_PROVIDERS,
@@ -48,8 +56,13 @@ from book_maker.gui_state import (  # noqa: E402
     FORMAT_ENV_KEYS as FORMAT_ENV_KEYS,
     MODEL_EXAMPLES as MODEL_EXAMPLES,
     PERCENT_RE as PERCENT_RE,
+    PROMPT_DEFAULT_LABEL as PROMPT_DEFAULT_LABEL,
+    PROMPT_PRESETS as PROMPT_PRESETS,
     PROVIDER_PRIMARY_ENV as PROVIDER_PRIMARY_ENV,
     REASONING_EFFORT_CHOICES as REASONING_EFFORT_CHOICES,
+    SAMPLE_PARAGRAPHS_DEFAULT as SAMPLE_PARAGRAPHS_DEFAULT,
+    SAMPLE_PARAGRAPHS_MAX as SAMPLE_PARAGRAPHS_MAX,
+    SAMPLE_PARAGRAPHS_MIN as SAMPLE_PARAGRAPHS_MIN,
     STATUS_CANCELADO as STATUS_CANCELADO,
     STATUS_CONCLUIDO as STATUS_CONCLUIDO,
     STATUS_ERRO as STATUS_ERRO,
@@ -61,11 +74,16 @@ from book_maker.gui_state import (  # noqa: E402
     STOP_PREFIX as STOP_PREFIX,
     VALID_EFFORTS as VALID_EFFORTS,
     RunConfig as RunConfig,
+    _PROMPT_SECTIONS as _PROMPT_SECTIONS,
     _UNSET as _UNSET,
+    _USER_TEMPLATE_PLACEHOLDERS as _USER_TEMPLATE_PLACEHOLDERS,
+    _fallback_parse_prompt_arg as _fallback_parse_prompt_arg,
     _format_error_note as _format_error_note,
     _infer_provider_from_key as _infer_provider_from_key,
     active_env_key_name as active_env_key_name,
     checkpoint_path_for as checkpoint_path_for,
+    clamp_test_num as clamp_test_num,
+    engine_capabilities as engine_capabilities,
     engine_to_api_format as engine_to_api_format,
     format_queue_item as format_queue_item,
     format_queue_summary as format_queue_summary,
@@ -73,7 +91,11 @@ from book_maker.gui_state import (  # noqa: E402
     pdf_epub_item_settings as pdf_epub_item_settings,
     pdf_epub_label as pdf_epub_label,
     queue_item_label as queue_item_label,
+    resolve_prompt_arg as resolve_prompt_arg,
     runnable_statuses as runnable_statuses,
+    validate_glossary_file as validate_glossary_file,
+    validate_prompt_input as validate_prompt_input,
+    validate_quality_inputs as validate_quality_inputs,
 )
 
 ERROR_LOG = os.path.join(BASE_DIR, "gui_error.log")
@@ -190,6 +212,11 @@ def build_translate_command(
     effort=None,
     optimize_batches=True,
     parallel_workers=None,
+    test_num=None,
+    glossary_path=None,
+    glossary_auto=False,
+    prompt_arg=None,
+    batch_api=False,
 ):
     return _gui_commands.build_translate_command(
         python_exe,
@@ -205,6 +232,11 @@ def build_translate_command(
         effort=effort,
         optimize_batches=optimize_batches,
         parallel_workers=parallel_workers,
+        test_num=test_num,
+        glossary_path=glossary_path,
+        glossary_auto=glossary_auto,
+        prompt_arg=prompt_arg,
+        batch_api=batch_api,
         base_dir=BASE_DIR,
     )
 
@@ -218,6 +250,10 @@ def build_pdf_epub_translate_command(
     api_key=None,
     model=None,
     effort=None,
+    glossary_path=None,
+    glossary_auto=False,
+    prompt_arg=None,
+    batch_api=False,
 ):
     return _gui_commands.build_pdf_epub_translate_command(
         python_exe,
@@ -228,6 +264,10 @@ def build_pdf_epub_translate_command(
         api_key=api_key,
         model=model,
         effort=effort,
+        glossary_path=glossary_path,
+        glossary_auto=glossary_auto,
+        prompt_arg=prompt_arg,
+        batch_api=batch_api,
         base_dir=BASE_DIR,
     )
 
@@ -857,13 +897,175 @@ class TranslatorApp(tk.Tk):
         self.deliver_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
         self._bind_dynamic_wrap(row9, self.deliver_hint_lbl)
 
-        # Separador e 5 checkboxes em grade de duas colunas
+        # Secao compacta "Qualidade e Previa" (glossario, prompt, amostra e batch-api)
         ttk.Separator(opts_frame, orient=tk.HORIZONTAL).grid(
             row=3, column=0, columnspan=2, sticky="ew", pady=(2, 6)
         )
 
+        quality_frame = ttk.Frame(opts_frame)
+        quality_frame.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self.quality_frame = quality_frame
+        quality_frame.columnconfigure(0, weight=1, uniform="quality")
+        quality_frame.columnconfigure(1, weight=1, uniform="quality")
+
+        ttk.Label(
+            quality_frame,
+            text="Qualidade e Pr\u00e9via",
+            font=("Segoe UI", 9, "bold"),
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+
+        # Coluna esquerda: Glossario + Auto-glossario + Anthropic Batch API
+        glossary_col = ttk.Frame(quality_frame)
+        glossary_col.grid(row=1, column=0, sticky="nsew", padx=(0, 8))
+        ttk.Label(glossary_col, text="Gloss\u00e1rio (--glossary):").pack(anchor=tk.W)
+        self.glossary_path_var = tk.StringVar(value=saved_prefs["glossary_path"])
+        self.glossary_entry = ttk.Entry(
+            glossary_col, textvariable=self.glossary_path_var, width=10
+        )
+        self.glossary_entry.pack(fill=tk.X, pady=(2, 0))
+        glossary_btn_row = ttk.Frame(glossary_col)
+        glossary_btn_row.pack(fill=tk.X, pady=(3, 0))
+        self.btn_glossary_browse = ttk.Button(
+            glossary_btn_row,
+            text="Escolher...",
+            command=self._choose_glossary_file,
+        )
+        self.btn_glossary_browse.pack(side=tk.LEFT)
+        self.btn_glossary_clear = ttk.Button(
+            glossary_btn_row,
+            text="Limpar",
+            command=self._clear_glossary_file,
+        )
+        self.btn_glossary_clear.pack(side=tk.LEFT, padx=(4, 0))
+
+        self.glossary_status_lbl = ttk.Label(
+            glossary_col,
+            text="",
+            foreground="gray",
+            wraplength=260,
+            justify=tk.LEFT,
+        )
+        self.glossary_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(glossary_col, self.glossary_status_lbl)
+
+        self.glossary_auto_var = tk.BooleanVar(value=saved_prefs["glossary_auto"])
+        self.glossary_auto_chk = tk.Checkbutton(
+            glossary_col,
+            text="Auto-gloss\u00e1rio (--glossary-auto)",
+            variable=self.glossary_auto_var,
+            command=self._save_prefs,
+            anchor="w",
+            justify=tk.LEFT,
+            wraplength=260,
+            bg=canvas_bg,
+            activebackground=canvas_bg,
+            highlightthickness=1,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
+            takefocus=True,
+            bd=0,
+        )
+        self.glossary_auto_chk.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(
+            glossary_col, self.glossary_auto_chk, padding=28, min_wrap=140
+        )
+
+        self.batch_api_var = tk.BooleanVar(value=saved_prefs["batch_api"])
+        self.batch_api_chk = tk.Checkbutton(
+            glossary_col,
+            text="Anthropic Batch API (--batch-api, -50%)",
+            variable=self.batch_api_var,
+            command=self._save_prefs,
+            anchor="w",
+            justify=tk.LEFT,
+            wraplength=260,
+            bg=canvas_bg,
+            activebackground=canvas_bg,
+            highlightthickness=1,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
+            takefocus=True,
+            bd=0,
+        )
+        self.batch_api_chk.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(
+            glossary_col, self.batch_api_chk, padding=28, min_wrap=140
+        )
+
+        # Coluna direita: Prompt Personalizado + Amostra (paragrafos)
+        prompt_col = ttk.Frame(quality_frame)
+        prompt_col.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
+        ttk.Label(prompt_col, text="Prompt Personalizado (--prompt):").pack(anchor=tk.W)
+        initial_prompt = saved_prefs["prompt_arg"] or PROMPT_DEFAULT_LABEL
+        self.prompt_var = tk.StringVar(value=initial_prompt)
+        self.prompt_combo = ttk.Combobox(
+            prompt_col,
+            textvariable=self.prompt_var,
+            values=list(PROMPT_PRESETS),
+            width=10,
+        )
+        self.prompt_combo.pack(fill=tk.X, pady=(2, 0))
+        prompt_btn_row = ttk.Frame(prompt_col)
+        prompt_btn_row.pack(fill=tk.X, pady=(3, 0))
+        self.btn_prompt_browse = ttk.Button(
+            prompt_btn_row,
+            text="Escolher...",
+            command=self._choose_prompt_file,
+        )
+        self.btn_prompt_browse.pack(side=tk.LEFT)
+        self.btn_prompt_edit = ttk.Button(
+            prompt_btn_row,
+            text="Editar...",
+            command=self._edit_prompt_dialog,
+        )
+        self.btn_prompt_edit.pack(side=tk.LEFT, padx=(4, 0))
+
+        self.prompt_status_lbl = ttk.Label(
+            prompt_col,
+            text="",
+            foreground="gray",
+            wraplength=260,
+            justify=tk.LEFT,
+        )
+        self.prompt_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(prompt_col, self.prompt_status_lbl)
+
+        sample_row = ttk.Frame(prompt_col)
+        sample_row.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(sample_row, text="Amostra (par\u00e1grafos):").pack(side=tk.LEFT)
+        self.sample_count_var = tk.StringVar(value=str(saved_prefs["test_num"]))
+        self.sample_count_spin = ttk.Spinbox(
+            sample_row,
+            from_=SAMPLE_PARAGRAPHS_MIN,
+            to=SAMPLE_PARAGRAPHS_MAX,
+            textvariable=self.sample_count_var,
+            width=5,
+        )
+        self.sample_count_spin.pack(side=tk.LEFT, padx=(6, 0))
+
+        self.quality_compat_lbl = ttk.Label(
+            quality_frame,
+            text="",
+            foreground="gray",
+            wraplength=520,
+            justify=tk.LEFT,
+        )
+        self.quality_compat_lbl.grid(
+            row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0)
+        )
+        self._bind_dynamic_wrap(quality_frame, self.quality_compat_lbl)
+
+        self.glossary_path_var.trace_add("write", self._on_glossary_var_change)
+        self.prompt_var.trace_add("write", self._on_prompt_var_change)
+        self.sample_count_var.trace_add("write", self._on_sample_count_change)
+
+        # Separador e 5 checkboxes em grade de duas colunas
+        ttk.Separator(opts_frame, orient=tk.HORIZONTAL).grid(
+            row=5, column=0, columnspan=2, sticky="ew", pady=(4, 6)
+        )
+
         checks_frame = ttk.Frame(opts_frame)
-        checks_frame.grid(row=4, column=0, columnspan=2, sticky="ew")
+        checks_frame.grid(row=6, column=0, columnspan=2, sticky="ew")
         checks_frame.columnconfigure(0, weight=1, uniform="checks")
         checks_frame.columnconfigure(1, weight=1, uniform="checks")
 
@@ -970,34 +1172,50 @@ class TranslatorApp(tk.Tk):
             action_buttons_row,
             text="\u25b6 INICIAR FILA DE TRADU\u00c7\u00c3O",
             command=self.start_queue,
-            font=("Segoe UI", 10, "bold"),
-            padx=14,
+            font=("Segoe UI", 9, "bold"),
+            padx=10,
             pady=6,
             relief=tk.FLAT,
         )
         self.btn_run.pack(side=tk.LEFT)
 
+        self.btn_sample = tk.Button(
+            action_buttons_row,
+            text=f"Testar Amostra ({saved_prefs['test_num']})",
+            command=self.start_sample_preview,
+            bg=ACTION_BTN_SAMPLE_BG,
+            fg=ACTION_BTN_SAMPLE_FG,
+            font=("Segoe UI", 9, "bold"),
+            padx=8,
+            pady=5,
+            relief=tk.SOLID,
+            bd=1,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self.btn_sample.pack(side=tk.LEFT, padx=(6, 0))
+
         self.btn_pause = tk.Button(
             action_buttons_row,
             text="\u23f8 Pausar",
             command=self.pause_queue,
-            font=("Segoe UI", 10),
-            padx=10,
+            font=("Segoe UI", 9),
+            padx=8,
             pady=6,
             relief=tk.FLAT,
         )
-        self.btn_pause.pack(side=tk.LEFT, padx=(8, 0))
+        self.btn_pause.pack(side=tk.LEFT, padx=(6, 0))
 
         self.btn_stop = tk.Button(
             action_buttons_row,
             text="\u23f9 Cancelar Fila",
             command=self.stop_translation,
-            font=("Segoe UI", 10),
-            padx=10,
+            font=("Segoe UI", 9),
+            padx=8,
             pady=6,
             relief=tk.FLAT,
         )
-        self.btn_stop.pack(side=tk.LEFT, padx=(8, 0))
+        self.btn_stop.pack(side=tk.LEFT, padx=(6, 0))
 
         self._set_action_button_state(
             self.btn_run,
@@ -1231,8 +1449,239 @@ class TranslatorApp(tk.Tk):
             self.effort_combo.configure(state=tk.DISABLED)
             self.effort_var.set("(Padrão)")
 
+        TranslatorApp._update_quality_controls_for_engine(self, engine)
+
         if not getattr(self, "_loading_prefs", False):
             TranslatorApp._save_prefs(self)
+
+    def _choose_glossary_file(self):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        ):
+            return
+        chosen = filedialog.askopenfilename(
+            title="Escolher arquivo de gloss\u00e1rio",
+            filetypes=[
+                ("Gloss\u00e1rio (*.txt)", "*.txt"),
+                ("Todos os Arquivos (*.*)", "*.*"),
+            ],
+            initialdir=self.last_dir,
+        )
+        if not chosen:
+            return
+        self.glossary_path_var.set(chosen)
+        _, err = validate_glossary_file(chosen)
+        if err:
+            messagebox.showerror("Gloss\u00e1rio inv\u00e1lido", err)
+
+    def _clear_glossary_file(self):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        ):
+            return
+        self.glossary_path_var.set("")
+
+    def _choose_prompt_file(self):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        ):
+            return
+        chosen = filedialog.askopenfilename(
+            title="Escolher arquivo de prompt personalizado",
+            filetypes=[
+                ("Prompts (*.json;*.txt;*.md)", "*.json;*.txt;*.md"),
+                ("JSON (*.json)", "*.json"),
+                ("Markdown (*.md)", "*.md"),
+                ("Texto (*.txt)", "*.txt"),
+                ("Todos os Arquivos (*.*)", "*.*"),
+            ],
+            initialdir=self.last_dir,
+        )
+        if not chosen:
+            return
+        self.prompt_var.set(chosen)
+        _, err = validate_prompt_input(chosen)
+        if err:
+            messagebox.showerror("Prompt inv\u00e1lido", err)
+
+    def _edit_prompt_dialog(self):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        ):
+            return
+        current = self.prompt_var.get() if hasattr(self, "prompt_var") else ""
+        dlg = PromptEditorDialog(self, initial_prompt=current)
+        self.wait_window(dlg)
+        if dlg.result_prompt:
+            self.prompt_var.set(dlg.result_prompt)
+
+    def _on_glossary_var_change(self, *_args):
+        self._update_glossary_status()
+        TranslatorApp._save_prefs(self)
+
+    def _on_prompt_var_change(self, *_args):
+        self._update_prompt_status()
+        TranslatorApp._save_prefs(self)
+
+    def _on_sample_count_change(self, *_args):
+        self._update_sample_button_label()
+        TranslatorApp._save_prefs(self)
+
+    def _update_sample_button_label(self):
+        btn = getattr(self, "btn_sample", None)
+        if btn is None:
+            return
+        raw = (
+            self.sample_count_var.get()
+            if hasattr(self, "sample_count_var")
+            else SAMPLE_PARAGRAPHS_DEFAULT
+        )
+        count = clamp_test_num(raw)
+        btn.configure(text=f"Testar Amostra ({count})")
+
+    def _update_glossary_status(self):
+        lbl = getattr(self, "glossary_status_lbl", None)
+        if lbl is None:
+            return
+        engine = self.engine_var.get() if hasattr(self, "engine_var") else ""
+        caps = engine_capabilities(engine)
+        path = (
+            self.glossary_path_var.get().strip()
+            if hasattr(self, "glossary_path_var")
+            else ""
+        )
+        if not caps["glossary"]:
+            lbl.configure(
+                text="Dispon\u00edvel em OpenAI e Codex CLI", foreground="gray"
+            )
+            return
+        if not path:
+            lbl.configure(
+                text="Opcional: arquivo 'termo -> tradu\u00e7\u00e3o'",
+                foreground="gray",
+            )
+            return
+        glossary, err = validate_glossary_file(path)
+        if err:
+            lbl.configure(text="Gloss\u00e1rio inv\u00e1lido", foreground="#b00020")
+            return
+        count = len(glossary) if glossary is not None else 0
+        suffix = "termo v\u00e1lido" if count == 1 else "termos v\u00e1lidos"
+        lbl.configure(text=f"{count} {suffix}", foreground="#1b6e2d")
+
+    def _update_prompt_status(self):
+        lbl = getattr(self, "prompt_status_lbl", None)
+        if lbl is None:
+            return
+        engine = self.engine_var.get() if hasattr(self, "engine_var") else ""
+        caps = engine_capabilities(engine)
+        val = self.prompt_var.get().strip() if hasattr(self, "prompt_var") else ""
+        if not caps["prompt"]:
+            lbl.configure(text="Indispon\u00edvel neste motor", foreground="gray")
+            return
+        if not val or val == PROMPT_DEFAULT_LABEL:
+            lbl.configure(
+                text="Usando prompt padr\u00e3o do tradutor", foreground="gray"
+            )
+            return
+        parsed, err = validate_prompt_input(val)
+        if err:
+            lbl.configure(
+                text="Prompt inv\u00e1lido (requer {text})", foreground="#b00020"
+            )
+            return
+        user_tpl = (parsed or {}).get("user", "")
+        if "{language}" in user_tpl:
+            msg = "Placeholders {text} e {language} v\u00e1lidos"
+        else:
+            msg = "Placeholder {text} v\u00e1lido"
+        lbl.configure(text=msg, foreground="#1b6e2d")
+
+    def _update_quality_controls_for_engine(self, engine=None):
+        if engine is None:
+            engine = self.engine_var.get() if hasattr(self, "engine_var") else ""
+        caps = engine_capabilities(engine)
+        locked = bool(
+            getattr(self, "queue_running", False)
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        )
+
+        glossary_state = tk.NORMAL if (caps["glossary"] and not locked) else tk.DISABLED
+        for attr in (
+            "glossary_entry",
+            "btn_glossary_browse",
+            "btn_glossary_clear",
+            "glossary_auto_chk",
+        ):
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                widget.configure(state=glossary_state)
+
+        prompt_state = tk.NORMAL if (caps["prompt"] and not locked) else tk.DISABLED
+        for attr in ("prompt_combo", "btn_prompt_browse", "btn_prompt_edit"):
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                widget.configure(state=prompt_state)
+
+        batch_chk = getattr(self, "batch_api_chk", None)
+        if batch_chk is not None:
+            batch_chk.configure(
+                state=tk.NORMAL if (caps["batch_api"] and not locked) else tk.DISABLED
+            )
+
+        sample_spin = getattr(self, "sample_count_spin", None)
+        if sample_spin is not None:
+            sample_spin.configure(
+                state=(
+                    tk.NORMAL
+                    if (caps["sample_preview"] and not locked)
+                    else tk.DISABLED
+                )
+            )
+
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_sample", None),
+            caps["sample_preview"] and not locked,
+            active_bg=ACTION_BTN_SAMPLE_BG,
+            active_fg=ACTION_BTN_SAMPLE_FG,
+        )
+
+        compat_lbl = getattr(self, "quality_compat_lbl", None)
+        if compat_lbl is not None:
+            if caps["is_antigravity"]:
+                compat_lbl.configure(
+                    text="Antigravity CLI n\u00e3o suporta gloss\u00e1rio, prompt personalizado nem pr\u00e9via de amostra."
+                )
+            elif caps["is_google"]:
+                compat_lbl.configure(
+                    text="Google Tradutor n\u00e3o suporta gloss\u00e1rio nem prompt personalizado."
+                )
+            elif caps["batch_api"]:
+                compat_lbl.configure(
+                    text="Claude suporta prompt personalizado e Anthropic Batch API (50% de desconto); gloss\u00e1rio dispon\u00edvel em OpenAI e Codex."
+                )
+            elif not caps["glossary"]:
+                compat_lbl.configure(
+                    text="Este motor suporta prompt personalizado; gloss\u00e1rio dispon\u00edvel em OpenAI e Codex."
+                )
+            else:
+                compat_lbl.configure(
+                    text="Gloss\u00e1rio e prompt personalizado dispon\u00edveis para este motor."
+                )
+
+        TranslatorApp._update_glossary_status(self)
+        TranslatorApp._update_prompt_status(self)
+        TranslatorApp._update_sample_button_label(self)
 
     def _set_action_button_state(self, btn, enabled, *, active_bg, active_fg):
         if btn is None:
@@ -1376,10 +1825,31 @@ class TranslatorApp(tk.Tk):
         for chk in getattr(self, "_option_checkbuttons", ()):
             chk.configure(state=state)
         if locked:
-            for attr in ("key_entry", "btn_toggle_key", "model_combo", "effort_combo"):
+            for attr in (
+                "key_entry",
+                "btn_toggle_key",
+                "model_combo",
+                "effort_combo",
+                "glossary_entry",
+                "btn_glossary_browse",
+                "btn_glossary_clear",
+                "glossary_auto_chk",
+                "prompt_combo",
+                "btn_prompt_browse",
+                "btn_prompt_edit",
+                "batch_api_chk",
+                "sample_count_spin",
+            ):
                 widget = getattr(self, attr, None)
                 if widget is not None:
                     widget.configure(state=tk.DISABLED)
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_sample", None),
+                False,
+                active_bg=ACTION_BTN_SAMPLE_BG,
+                active_fg=ACTION_BTN_SAMPLE_FG,
+            )
         else:
             on_engine_change = getattr(self, "on_engine_change", None)
             if callable(on_engine_change):
@@ -1421,6 +1891,9 @@ class TranslatorApp(tk.Tk):
             if engine_var is not None and hasattr(engine_var, "get")
             else str(engine_var or "")
         )
+        raw_prompt = _get_str("prompt_var", "")
+        if raw_prompt == PROMPT_DEFAULT_LABEL:
+            raw_prompt = ""
         return RunConfig(
             engine=engine,
             lang=_get_str("lang_var", "pt-br") or "pt-br",
@@ -1434,6 +1907,11 @@ class TranslatorApp(tk.Tk):
             cleanup=_get_bool("cleanup_var", False),
             gdrive_upload=_get_bool("gdrive_var", False),
             gdrive_folder_id=TranslatorApp._get_gdrive_folder_id(self),
+            glossary_path=_get_str("glossary_path_var", ""),
+            glossary_auto=_get_bool("glossary_auto_var", False),
+            prompt_arg=raw_prompt,
+            test_num=clamp_test_num(_get_str("sample_count_var", "")),
+            batch_api=_get_bool("batch_api_var", False),
         )
 
     # ------------------------------------------------------------------
@@ -1514,6 +1992,9 @@ class TranslatorApp(tk.Tk):
                 return str(var.get() or "").strip()
             return default
 
+        prompt_val = _str_val("prompt_var", "")
+        if prompt_val == PROMPT_DEFAULT_LABEL:
+            prompt_val = ""
         return {
             "engine": _str_val("engine_var", DEFAULT_GUI_PREFS["engine"]),
             "model": _str_val("model_var", DEFAULT_GUI_PREFS["model"]),
@@ -1527,6 +2008,19 @@ class TranslatorApp(tk.Tk):
             "cleanup_var": bool(self.cleanup_var.get()),
             "gdrive_var": bool(self.gdrive_var.get()),
             "gdrive_folder_id": _str_val("gdrive_folder_id_var", ""),
+            "glossary_path": _str_val("glossary_path_var", ""),
+            "glossary_auto": bool(
+                self.glossary_auto_var.get()
+                if hasattr(self, "glossary_auto_var")
+                else False
+            ),
+            "prompt_arg": prompt_val,
+            "test_num": clamp_test_num(
+                _str_val("sample_count_var", str(SAMPLE_PARAGRAPHS_DEFAULT))
+            ),
+            "batch_api": bool(
+                self.batch_api_var.get() if hasattr(self, "batch_api_var") else False
+            ),
         }
 
     def _save_prefs(self):
@@ -1891,7 +2385,7 @@ class TranslatorApp(tk.Tk):
         elif getattr(self, "sample_running", False):
             if not messagebox.askyesno(
                 "Fechar aplicativo",
-                "Uma amostra de PDF ainda est\u00e1 em andamento.\n\n"
+                "Uma amostra ainda est\u00e1 em andamento.\n\n"
                 "Deseja interromper a amostra e fechar o aplicativo?",
                 default=messagebox.NO,
             ):
@@ -2056,6 +2550,9 @@ class TranslatorApp(tk.Tk):
                 elif kind == "sample_done":
                     TranslatorApp._finish_sample_ui(self)
                     self._show_sample_result(item[1], item[2])
+                elif kind == "translation_sample_done":
+                    TranslatorApp._finish_sample_ui(self)
+                    self._show_translation_sample_result(item[1], item[2], item[3])
                 elif kind == "sample_error":
                     TranslatorApp._finish_sample_ui(self)
                     level = item[3] if len(item) > 3 else "error"
@@ -2176,6 +2673,24 @@ class TranslatorApp(tk.Tk):
             if explicit_key and hasattr(self, "_provider_keys"):
                 self._active_key_provider = api_format
                 TranslatorApp._persist_active_key(self)
+        if needs_translation:
+            glossary_val = (
+                self.glossary_path_var.get().strip()
+                if hasattr(self, "glossary_path_var")
+                else ""
+            )
+            prompt_val = (
+                self.prompt_var.get().strip() if hasattr(self, "prompt_var") else ""
+            )
+            quality_errors = validate_quality_inputs(
+                engine, glossary_path=glossary_val, prompt_value=prompt_val
+            )
+            if quality_errors:
+                messagebox.showerror(
+                    "Configura\u00e7\u00e3o inv\u00e1lida",
+                    "\n\n".join(quality_errors),
+                )
+                return
         gdrive_var = getattr(self, "gdrive_var", None)
         gdrive_enabled = bool(
             gdrive_var.get()
@@ -2553,9 +3068,33 @@ class TranslatorApp(tk.Tk):
             if run_config is not None:
                 model = run_config.model or None
                 effort = run_config.effort or None
+                glossary_path = run_config.glossary_path or None
+                glossary_auto = run_config.glossary_auto
+                prompt_arg = run_config.prompt_arg or None
+                batch_api = run_config.batch_api
             else:
                 model = self.model_var.get().strip() or None
                 effort = self.effort_var.get().strip() or None
+                glossary_path = (
+                    self.glossary_path_var.get().strip()
+                    if hasattr(self, "glossary_path_var")
+                    else None
+                )
+                glossary_auto = (
+                    bool(self.glossary_auto_var.get())
+                    if hasattr(self, "glossary_auto_var")
+                    else False
+                )
+                prompt_arg = (
+                    self.prompt_var.get().strip()
+                    if hasattr(self, "prompt_var")
+                    else None
+                )
+                batch_api = (
+                    bool(self.batch_api_var.get())
+                    if hasattr(self, "batch_api_var")
+                    else False
+                )
             cmd = build_pdf_epub_translate_command(
                 VENV_PYTHON,
                 book_path,
@@ -2565,6 +3104,10 @@ class TranslatorApp(tk.Tk):
                 api_key=api_key,
                 model=model,
                 effort=effort,
+                glossary_path=glossary_path,
+                glossary_auto=glossary_auto,
+                prompt_arg=prompt_arg,
+                batch_api=batch_api,
             )
         else:
             cmd = pej.build_pdf_epub_command(
@@ -2604,6 +3147,10 @@ class TranslatorApp(tk.Tk):
         if not getattr(self, "queue_running", False) and not getattr(
             self, "queue_checking", False
         ):
+            btn_run = getattr(self, "btn_run", None)
+            if btn_run is not None:
+                btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
+            TranslatorApp._set_controls_locked(self, False)
             TranslatorApp._set_progress_bar(
                 self, mode="determinate", value=0, running=False
             )
@@ -2616,6 +3163,157 @@ class TranslatorApp(tk.Tk):
             messagebox.showwarning(title, message)
         else:
             messagebox.showerror(title, message)
+
+    def _show_translation_sample_result(self, output_path, test_num, source_path):
+        self._sample_preview_dialog = SamplePreviewDialog(
+            self, output_path, test_num, source_path=source_path
+        )
+
+    def start_sample_preview(self):
+        """Executa uma amostra isolada (--test --test_num N) do livro selecionado na fila."""
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+        ):
+            messagebox.showinfo("Aviso", "Aguarde o processo atual terminar.")
+            return
+        if not self.book_queue:
+            messagebox.showerror(
+                "Aviso",
+                "Adicione pelo menos um livro \u00e0 fila antes de testar uma amostra.",
+            )
+            return
+
+        sel = (
+            self.queue_listbox.curselection() if hasattr(self, "queue_listbox") else ()
+        )
+        if sel:
+            target_item = self.book_queue[int(sel[0])]
+        elif len(self.book_queue) == 1:
+            target_item = self.book_queue[0]
+        else:
+            messagebox.showinfo(
+                "Aviso", "Selecione um livro na fila para testar a amostra."
+            )
+            return
+
+        book_path = target_item["path"]
+        if not os.path.exists(book_path):
+            messagebox.showerror("Aviso", f"Arquivo n\u00e3o encontrado: {book_path}")
+            return
+
+        run_config = TranslatorApp._build_run_config(self)
+        caps = engine_capabilities(run_config.engine)
+        if not caps["sample_preview"]:
+            messagebox.showerror(
+                "Aviso",
+                "Pr\u00e9via de amostra n\u00e3o est\u00e1 dispon\u00edvel para o Antigravity CLI.",
+            )
+            return
+
+        api_format = engine_to_api_format(run_config.engine)
+        if api_format is not None:
+            explicit_key = run_config.api_key
+            env_key_name = active_env_key_name(api_format)
+            if not explicit_key and not env_key_name:
+                env_names = ", ".join(FORMAT_ENV_KEYS.get(api_format, ()))
+                messagebox.showerror(
+                    "Aviso",
+                    "Por favor, insira a API Key exigida por esta ferramenta "
+                    f"(ou defina uma vari\u00e1vel de ambiente: {env_names}).",
+                )
+                return
+            if explicit_key and hasattr(self, "_provider_keys"):
+                self._active_key_provider = api_format
+                TranslatorApp._persist_active_key(self)
+
+        quality_errors = validate_quality_inputs(
+            run_config.engine,
+            glossary_path=run_config.glossary_path,
+            prompt_value=run_config.prompt_arg,
+        )
+        if quality_errors:
+            messagebox.showerror(
+                "Configura\u00e7\u00e3o inv\u00e1lida",
+                "\n\n".join(quality_errors),
+            )
+            return
+
+        test_num = clamp_test_num(run_config.test_num)
+        self.sample_running = True
+        self.stop_requested = False
+        self.pause_requested = False
+        self.last_stop_status = None
+        btn_run = getattr(self, "btn_run", None)
+        if btn_run is not None:
+            btn_run.configure(state=tk.DISABLED, bg="#555555")
+        TranslatorApp._set_controls_locked(self, True)
+        TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
+        progress_lbl = getattr(self, "progress_lbl", None)
+        if progress_lbl is not None:
+            progress_lbl.configure(
+                text=f"Executando amostra ({test_num} par\u00e1grafos): {os.path.basename(book_path)}"
+            )
+
+        def work():
+            finished_queued = False
+            try:
+                cmd = build_translate_command(
+                    VENV_PYTHON,
+                    book_path,
+                    run_config.engine,
+                    run_config.lang,
+                    api_key=run_config.api_key,
+                    test_mode=True,
+                    single_mode=run_config.single_mode,
+                    has_checkpoint=False,
+                    resume_wanted=False,
+                    model=run_config.model or None,
+                    effort=run_config.effort or None,
+                    optimize_batches=False,
+                    test_num=test_num,
+                    glossary_path=run_config.glossary_path or None,
+                    glossary_auto=run_config.glossary_auto,
+                    prompt_arg=run_config.prompt_arg or None,
+                    batch_api=False,
+                )
+                self.log(
+                    f"\n[AMOSTRA {test_num} PAR\u00c1GRAFOS] {' '.join(pej.redact_command(cmd))}\n\n"
+                )
+                ok, saved_book = self._run_process(cmd, None)
+                if ok:
+                    output_path = find_translated_book(book_path, saved_book) or (
+                        saved_book or ""
+                    )
+                    self.log_queue.put(
+                        ("translation_sample_done", output_path, test_num, book_path)
+                    )
+                    finished_queued = True
+                else:
+                    msg = (
+                        getattr(self, "last_error_note", None)
+                        or "N\u00e3o foi poss\u00edvel gerar a amostra; veja o log acima."
+                    )
+                    self.log_queue.put(("sample_error", "Amostra", msg, "error"))
+                    finished_queued = True
+            except Exception as err:
+                msg = f"Falha ao executar a amostra: {err}"
+                self.log(f"\n[AMOSTRA] {msg}\n")
+                self.log_queue.put(("sample_error", "Amostra", msg, "error"))
+                finished_queued = True
+            finally:
+                if not finished_queued:
+                    self.log_queue.put(
+                        (
+                            "sample_error",
+                            "Amostra",
+                            "Amostra interrompida inesperadamente.",
+                            "error",
+                        )
+                    )
+
+        threading.Thread(target=work, daemon=True).start()
 
     def run_sample(self, book_path, settings):
         """Amostra local de ate 2 paginas, fora da fila e sem tocar no livro final."""
@@ -2927,11 +3625,33 @@ class TranslatorApp(tk.Tk):
             single_mode = run_config.single_mode
             model = run_config.model or None
             effort = run_config.effort or None
+            glossary_path = run_config.glossary_path or None
+            glossary_auto = run_config.glossary_auto
+            prompt_arg = run_config.prompt_arg or None
+            batch_api = run_config.batch_api
         else:
             resume_wanted = self.resume_var.get()
             single_mode = self.single_var.get()
             model = self.model_var.get().strip() or None
             effort = self.effort_var.get().strip() or None
+            glossary_path = (
+                self.glossary_path_var.get().strip()
+                if hasattr(self, "glossary_path_var")
+                else None
+            )
+            glossary_auto = (
+                bool(self.glossary_auto_var.get())
+                if hasattr(self, "glossary_auto_var")
+                else False
+            )
+            prompt_arg = (
+                self.prompt_var.get().strip() if hasattr(self, "prompt_var") else None
+            )
+            batch_api = (
+                bool(self.batch_api_var.get())
+                if hasattr(self, "batch_api_var")
+                else False
+            )
 
         if has_checkpoint and resume_wanted:
             self.log(
@@ -2958,6 +3678,10 @@ class TranslatorApp(tk.Tk):
             resume_wanted=resume_wanted,
             model=model,
             effort=effort,
+            glossary_path=glossary_path,
+            glossary_auto=glossary_auto,
+            prompt_arg=prompt_arg,
+            batch_api=batch_api,
         )
 
         self.log(f"Iniciando comando:\n{' '.join(pej.redact_command(cmd))}\n\n")

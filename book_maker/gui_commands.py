@@ -9,12 +9,44 @@ import sys
 import time
 
 from book_maker import pdf_epub_job as pej
-from book_maker.gui_state import BASE_DIR, checkpoint_path_for
+from book_maker.gui_state import (
+    BASE_DIR,
+    checkpoint_path_for,
+    clamp_test_num,
+    engine_capabilities,
+    resolve_prompt_arg,
+)
 
 GDRIVE_FOLDER_ID_ENV = "BOOKCONVERTER_GDRIVE_FOLDER_ID"
 GDRIVE_BIN_ENV = "BOOKCONVERTER_GDRIVE_BIN"
 GDRIVE_FOLDER_ID = ""
 GDRIVE_UPLOAD_TIMEOUT = 300
+
+
+def _open_file_in_os(path):
+    """Abre um arquivo no aplicativo padrao do sistema operacional."""
+    norm = os.path.normpath(path)
+    if hasattr(os, "startfile"):
+        os.startfile(norm)
+    elif sys.platform == "darwin":
+        subprocess.run(["open", norm], check=False)
+    else:
+        subprocess.run(["xdg-open", norm], check=False)
+
+
+def _open_folder_in_os(path):
+    """Abre a pasta do arquivo (selecionando o item no Windows Explorer)."""
+    norm = os.path.normpath(path)
+    if sys.platform.startswith("win"):
+        if os.path.exists(norm):
+            subprocess.run(["explorer", f"/select,{norm}"], check=False)
+        else:
+            subprocess.run(["explorer", os.path.dirname(norm)], check=False)
+    elif sys.platform == "darwin":
+        subprocess.run(["open", "-R", norm], check=False)
+    else:
+        folder = norm if os.path.isdir(norm) else os.path.dirname(norm)
+        subprocess.run(["xdg-open", folder], check=False)
 
 
 def find_python(base_dir=None):
@@ -48,6 +80,11 @@ def build_translate_command(
     effort=None,
     optimize_batches=True,
     parallel_workers=None,
+    test_num=None,
+    glossary_path=None,
+    glossary_auto=False,
+    prompt_arg=None,
+    batch_api=False,
     base_dir=None,
 ):
     """Monta a linha de comando do make_book.py para um unico livro.
@@ -67,6 +104,8 @@ def build_translate_command(
     ]
 
     use_resume = has_checkpoint and resume_wanted
+    caps = engine_capabilities(engine)
+    ext = os.path.splitext(book_path)[1].lower()
 
     key_value = str(api_key or "").strip()
 
@@ -104,18 +143,38 @@ def build_translate_command(
     ):
         cmd.extend(["--effort", effort])
 
+    glossary_val = str(glossary_path or "").strip()
+    if glossary_val and caps["glossary"]:
+        cmd.extend(["--glossary", glossary_val])
+    if glossary_auto and caps["glossary_auto"]:
+        cmd.extend(["--glossary-auto", "on"])
+
+    resolved_prompt = resolve_prompt_arg(prompt_arg, base_dir=root)
+    if resolved_prompt and caps["prompt"]:
+        cmd.extend(["--prompt", resolved_prompt])
+
+    use_batch_api = bool(
+        batch_api and caps["batch_api"] and not test_mode and ext in (".epub", ".md")
+    )
+    if use_batch_api:
+        cmd.append("--batch-api")
+
     if use_resume:
         cmd.append("--resume")
     elif test_mode:
         cmd.append("--test")
+        if test_num is not None:
+            cmd.extend(["--test_num", str(clamp_test_num(test_num))])
 
     if single_mode:
         cmd.append("--single_translate")
 
     if optimize_batches and not test_mode:
-        ext = os.path.splitext(book_path)[1].lower()
         is_llm = any(x in engine for x in ("Codex", "OpenAI", "Gemini", "Claude"))
-        is_parallel_api = any(x in engine for x in ("OpenAI", "Gemini", "Claude"))
+        is_parallel_api = (
+            any(x in engine for x in ("OpenAI", "Gemini", "Claude"))
+            and not use_batch_api
+        )
         if is_llm:
             if ext == ".epub":
                 cmd.extend(["--max-batch-units", "32"])
@@ -142,6 +201,10 @@ def build_pdf_epub_translate_command(
     api_key=None,
     model=None,
     effort=None,
+    glossary_path=None,
+    glossary_auto=False,
+    prompt_arg=None,
+    batch_api=False,
     base_dir=None,
 ):
     """Comando da rota --to-epub (EPUB bilingue) para um PDF da fila.
@@ -163,8 +226,14 @@ def build_pdf_epub_translate_command(
         model=model,
         effort=effort,
         optimize_batches=False,
+        glossary_path=glossary_path,
+        glossary_auto=glossary_auto,
+        prompt_arg=prompt_arg,
+        batch_api=False,
         base_dir=base_dir,
     )
+    if batch_api and engine_capabilities(engine)["batch_api"]:
+        cmd.append("--batch-api")
     return cmd + pej.pdf_route_args(settings)
 
 
