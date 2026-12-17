@@ -1,0 +1,532 @@
+"""Pure non-Tk command building, artifact cleanup, and Google Drive upload helpers."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+from book_maker import pdf_epub_job as pej
+from book_maker.gui_state import BASE_DIR, checkpoint_path_for
+
+GDRIVE_FOLDER_ID_ENV = "BOOKCONVERTER_GDRIVE_FOLDER_ID"
+GDRIVE_BIN_ENV = "BOOKCONVERTER_GDRIVE_BIN"
+GDRIVE_FOLDER_ID = ""
+GDRIVE_UPLOAD_TIMEOUT = 300
+
+
+def find_python(base_dir=None):
+    """Prefer console python in local .venv; pythonw.exe cannot capture output."""
+    root = base_dir or BASE_DIR
+    for cand in (
+        os.path.join(root, ".venv", "Scripts", "python.exe"),
+        os.path.join(root, ".venv", "bin", "python"),
+    ):
+        if os.path.exists(cand):
+            return cand
+    exe = sys.executable
+    if os.path.basename(exe).lower() == "pythonw.exe":
+        console = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.exists(console):
+            return console
+    return exe
+
+
+def build_translate_command(
+    python_exe,
+    book_path,
+    engine,
+    lang,
+    api_key=None,
+    test_mode=False,
+    single_mode=False,
+    has_checkpoint=False,
+    resume_wanted=True,
+    model=None,
+    effort=None,
+    optimize_batches=True,
+    parallel_workers=None,
+    base_dir=None,
+):
+    """Monta a linha de comando do make_book.py para um unico livro.
+
+    Funcao pura (sem Tk) para ser testada isoladamente: dado o motor
+    escolhido na combobox, o idioma e as flags, retorna a lista de
+    argumentos exatamente como seria passada ao subprocess.Popen.
+    """
+    root = base_dir or BASE_DIR
+    cmd = [
+        python_exe,
+        os.path.join(root, "make_book.py"),
+        "--book_name",
+        book_path,
+        "--language",
+        lang or "pt-br",
+    ]
+
+    use_resume = has_checkpoint and resume_wanted
+
+    key_value = str(api_key or "").strip()
+
+    if "Codex" in engine:
+        cmd.extend(["--api_format", "codex"])
+    elif "Gemini" in engine:
+        cmd.extend(["--api_format", "gemini"])
+        if key_value:
+            cmd.extend(["--key", key_value])
+    elif "Grátis" in engine or "Gratis" in engine:
+        cmd.extend(["--api_format", "google"])
+    elif "OpenAI" in engine:
+        cmd.extend(["--api_format", "openai"])
+        if key_value:
+            cmd.extend(["--key", key_value])
+    elif "Claude" in engine:
+        cmd.extend(["--api_format", "anthropic"])
+        if key_value:
+            cmd.extend(["--key", key_value])
+        if not model:
+            model = "claude-sonnet-5"
+
+    if model and not ("Grátis" in engine or "Gratis" in engine):
+        cmd.extend(["--model", model])
+
+    if effort and ("none" in effort.lower() or "no-thinking" in effort.lower()):
+        if any(x in engine for x in ("OpenAI", "Claude")):
+            cmd.append("--no-thinking")
+        elif "Codex" in engine:
+            cmd.extend(["--effort", "low"])
+    elif (
+        effort
+        and effort != "(Padrão)"
+        and any(x in engine for x in ("Codex", "OpenAI"))
+    ):
+        cmd.extend(["--effort", effort])
+
+    if use_resume:
+        cmd.append("--resume")
+    elif test_mode:
+        cmd.append("--test")
+
+    if single_mode:
+        cmd.append("--single_translate")
+
+    if optimize_batches and not test_mode:
+        ext = os.path.splitext(book_path)[1].lower()
+        is_llm = any(x in engine for x in ("Codex", "OpenAI", "Gemini", "Claude"))
+        is_parallel_api = any(x in engine for x in ("OpenAI", "Gemini", "Claude"))
+        if is_llm:
+            if ext == ".epub":
+                cmd.extend(["--max-batch-units", "32"])
+                if "Codex" in engine:
+                    cmd.extend(["--accumulated_num", "2400"])
+                elif is_parallel_api:
+                    cmd.extend(["--parallel-workers", str(parallel_workers or 4)])
+            elif ext == ".md":
+                cmd.extend(["--batch_size", "20"])
+                if is_parallel_api:
+                    cmd.extend(["--parallel-workers", str(parallel_workers or 4)])
+            elif ext in (".txt", ".pdf"):
+                cmd.extend(["--batch_size", "20"])
+
+    return cmd
+
+
+def build_pdf_epub_translate_command(
+    python_exe,
+    book_path,
+    engine,
+    lang,
+    settings,
+    api_key=None,
+    model=None,
+    effort=None,
+    base_dir=None,
+):
+    """Comando da rota --to-epub (EPUB bilingue) para um PDF da fila.
+
+    Reaproveita build_translate_command e acrescenta so as flags da rota de
+    PDF. Nunca "apenas traducao" e sem checkpoint do carregador antigo: a
+    retomada e a do bundle, feita pela propria rota.
+    """
+    cmd = build_translate_command(
+        python_exe,
+        book_path,
+        engine,
+        lang,
+        api_key=api_key,
+        test_mode=False,
+        single_mode=False,
+        has_checkpoint=False,
+        resume_wanted=False,
+        model=model,
+        effort=effort,
+        optimize_batches=False,
+        base_dir=base_dir,
+    )
+    return cmd + pej.pdf_route_args(settings)
+
+
+def run_pdf_preflight(python_exe, parser, runner=subprocess.run, base_dir=None):
+    """Confere extra PDF, modelos e Pandoc no Python que fara a conversao.
+
+    Nao instala nada. Falha ao conferir vira um item "faltando" explicito.
+    """
+    root = base_dir or BASE_DIR
+    try:
+        result = runner(
+            [
+                python_exe,
+                "-m",
+                "book_maker.pipeline.pdf_convert",
+                "--check",
+                "--pdf-parser",
+                parser,
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            env=pej.child_environment(os.environ, pej.PdfEpubSettings(parser=parser)),
+        )
+        lines = [
+            ln
+            for ln in (result.stdout or "").splitlines()
+            if ln.strip().startswith("{")
+        ]
+        return pej.PreflightReport.from_dict(json.loads(lines[-1]))
+    except Exception as err:
+        return pej.PreflightReport(
+            missing=[
+                pej.Missing(
+                    "Verificacao dos requisitos", f"nao foi possivel executar: {err}"
+                )
+            ]
+        )
+
+
+def _is_valid_epub(path):
+    return bool(
+        path
+        and str(path).lower().endswith(".epub")
+        and os.path.isfile(path)
+        and os.path.getsize(path) > 0
+    )
+
+
+def find_translated_book(book_path, captured_path=None, pages=None):
+    """Localiza o livro traduzido gerado no disco.
+
+    Retorna o caminho absoluto do arquivo traduzido se ele existir e
+    tiver tamanho > 0, ou None caso nao seja encontrado.
+    """
+    if captured_path:
+        clean_captured = captured_path.strip().strip("'\"")
+        if not os.path.isabs(clean_captured):
+            clean_captured = os.path.join(os.path.dirname(book_path), clean_captured)
+        if os.path.isfile(clean_captured) and os.path.getsize(clean_captured) > 0:
+            return os.path.abspath(clean_captured)
+
+    book_dir = os.path.dirname(os.path.abspath(book_path))
+    stem, ext = os.path.splitext(os.path.basename(book_path))
+    compact_pages = "".join(str(pages).split()) if pages else ""
+
+    candidates = []
+    if compact_pages:
+        candidates.extend(
+            [
+                os.path.join(book_dir, f"{stem}_pages-{compact_pages}_bilingual.epub"),
+                os.path.join(book_dir, f"{stem}_pages-{compact_pages}_converted.epub"),
+            ]
+        )
+    candidates.extend(
+        [
+            os.path.join(book_dir, f"{stem}_bilingual{ext}"),
+            os.path.join(book_dir, f"{stem}_bilingual.epub"),
+            os.path.join(book_dir, f"{stem}_bilingual.txt"),
+            os.path.join(book_dir, f"{stem}_bilingual.md"),
+            os.path.join(book_dir, f"{stem}_bilingual.srt"),
+            os.path.join(book_dir, f"{stem}_bilingual_top-bottom.pdf"),
+            os.path.join(book_dir, f"{stem}_bilingual_left-right.pdf"),
+            os.path.join(book_dir, f"{stem}_fix{ext}"),
+            os.path.join(book_dir, f"{stem}_fix.epub"),
+        ]
+    )
+
+    for cand in candidates:
+        if os.path.isfile(cand) and os.path.getsize(cand) > 0:
+            return os.path.abspath(cand)
+
+    if os.path.isdir(book_dir):
+        matched = []
+        paged_prefix = f"{stem}_pages-"
+        for fname in os.listdir(book_dir):
+            is_bilingual = fname.startswith(f"{stem}_bilingual") or (
+                fname.startswith(paged_prefix)
+                and "_bilingual" in fname[len(paged_prefix) :]
+            )
+            if is_bilingual and "_temp" not in fname:
+                full = os.path.join(book_dir, fname)
+                if os.path.isfile(full) and os.path.getsize(full) > 0:
+                    matched.append(full)
+        if matched:
+            matched.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+            return os.path.abspath(matched[0])
+
+    return None
+
+
+def get_artifacts_to_cleanup(book_path, translated_path, base_dir=None):
+    """Lista todos os arquivos temporarios e o livro original para exclusao.
+
+    Garante estritamente que o livro traduzido (e outras saidas finais)
+    NUNCA sejam incluidos na lista de exclusao.
+    """
+    if not translated_path:
+        return []
+
+    root = base_dir or BASE_DIR
+    abs_orig = os.path.abspath(book_path)
+    abs_trans = os.path.abspath(translated_path)
+
+    # Seguranca: se o original for o mesmo arquivo que o traduzido, nao apaga nada
+    if abs_orig == abs_trans:
+        return []
+
+    book_dir = os.path.dirname(abs_orig)
+    stem = os.path.splitext(os.path.basename(abs_orig))[0]
+    to_delete = set()
+
+    # 1. Livro original antigo
+    if os.path.isfile(abs_orig):
+        to_delete.add(abs_orig)
+
+    # 2. Checkpoint e backups
+    chk = checkpoint_path_for(abs_orig)
+    if os.path.isfile(chk):
+        to_delete.add(chk)
+    if os.path.isfile(f"{chk}.bak"):
+        to_delete.add(f"{chk}.bak")
+
+    # 3. Arquivos conhecidos no diretorio do livro
+    candidates = [
+        os.path.join(book_dir, f"{stem}_plan.json"),
+        os.path.join(book_dir, f".{stem}_plan.json"),
+        os.path.join(book_dir, f"{stem}_plan.ledger"),
+        os.path.join(book_dir, f"{stem}_ledger.json"),
+        os.path.join(book_dir, f"{stem}_bilingual_temp.epub"),
+        os.path.join(book_dir, f"{stem}_bilingual_temp.txt"),
+        os.path.join(book_dir, f"{stem}_bilingual_temp.srt"),
+        os.path.join(book_dir, f"{stem}_bilingual_temp.md"),
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            to_delete.add(os.path.abspath(c))
+
+    # 4. Varredura no diretorio do livro por temporarios especificos
+    if os.path.isdir(book_dir):
+        try:
+            for fname in os.listdir(book_dir):
+                full = os.path.join(book_dir, fname)
+                if not os.path.isfile(full):
+                    continue
+                if fname.startswith(f"{stem}_bilingual_temp"):
+                    to_delete.add(os.path.abspath(full))
+                elif fname.startswith(f".{stem}.temp."):
+                    to_delete.add(os.path.abspath(full))
+                elif fname in (f".{stem}.temp.bin", f".{stem}.temp.bin.bak"):
+                    to_delete.add(os.path.abspath(full))
+                elif fname in (
+                    f"{stem}_plan.json",
+                    f".{stem}_plan.json",
+                    f"{stem}_plan.ledger",
+                    f"{stem}_ledger.json",
+                ):
+                    to_delete.add(os.path.abspath(full))
+        except Exception:
+            pass
+
+    # 5. Metadados de lote com nome exato deste livro
+    batch_dir = os.path.join(root, "batch_files")
+    if os.path.isdir(batch_dir):
+        try:
+            batch_stem = re.sub(r"[^\w\-\.]", "_", stem).strip("._")
+            batch_info = os.path.join(batch_dir, f"{batch_stem}_info.json")
+            if os.path.isfile(batch_info):
+                to_delete.add(os.path.abspath(batch_info))
+        except Exception:
+            pass
+
+    # Imunidade absoluta: remover o arquivo traduzido e qualquer saida final
+    to_delete.discard(abs_trans)
+    for p in list(to_delete):
+        fname = os.path.basename(p)
+        if fname.startswith(f"{stem}_bilingual") and "_temp" not in fname:
+            to_delete.discard(p)
+        elif fname.startswith(f"{stem}_fix") and "_temp" not in fname:
+            to_delete.discard(p)
+
+    return sorted(list(to_delete))
+
+
+def get_gdrive_folder_id(default_folder_id=None):
+    env_val = os.environ.get(GDRIVE_FOLDER_ID_ENV, "").strip()
+    if env_val:
+        return env_val
+    fallback = GDRIVE_FOLDER_ID if default_folder_id is None else default_folder_id
+    return (fallback or "").strip()
+
+
+def find_gdrive_cmd():
+    env_bin = os.environ.get(GDRIVE_BIN_ENV, "").strip()
+    if env_bin:
+        expanded = os.path.expanduser(env_bin)
+        if os.path.isfile(expanded):
+            return expanded
+        found_env = shutil.which(expanded)
+        if found_env:
+            return found_env
+        return None
+    return shutil.which("gdrive")
+
+
+def upload_to_gdrive(
+    file_path,
+    folder_id=None,
+    log_callback=None,
+    timeout=GDRIVE_UPLOAD_TIMEOUT,
+    get_folder_id_fn=None,
+    find_cmd_fn=None,
+):
+    """Envia o arquivo traduzido para a pasta especificada no Google Drive."""
+
+    def _log(msg):
+        if log_callback:
+            log_callback(msg)
+        else:
+            print(msg, end="")
+
+    if not file_path or not os.path.isfile(file_path):
+        _log(f"[GDRIVE] Arquivo nao encontrado para envio: {file_path}\n")
+        return False
+
+    folder_resolver = get_folder_id_fn or get_gdrive_folder_id
+    resolved_folder_id = (
+        folder_resolver() if folder_id is None else str(folder_id).strip()
+    )
+    if not resolved_folder_id:
+        _log(
+            f"[AVISO GDRIVE] Pasta de destino nao configurada. Informe o ID em "
+            f"'Pasta Google Drive (ID):' nas opcoes ou defina a variavel de ambiente {GDRIVE_FOLDER_ID_ENV}.\n"
+        )
+        return False
+
+    cmd_finder = find_cmd_fn or find_gdrive_cmd
+    gdrive_bin = cmd_finder()
+    if not gdrive_bin:
+        _log(
+            f"[GDRIVE] Executavel 'gdrive' nao encontrado no PATH. Instale o gdrive CLI ou defina a variavel de ambiente {GDRIVE_BIN_ENV}.\n"
+        )
+        return False
+
+    filename = os.path.basename(file_path)
+    _log(
+        f"\n[GDRIVE] Enviando '{filename}' para o Google Drive (pasta '{resolved_folder_id}')...\n"
+    )
+
+    try:
+        proc = subprocess.run(
+            [gdrive_bin, "mutate", "upload", file_path, "--parent", resolved_folder_id],
+            shell=False,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+        if proc.returncode == 0:
+            out = (proc.stdout or "").strip()
+            _log(f"[GDRIVE SUCESSO] Livro salvo no Google Drive! {out}\n")
+            return True
+        else:
+            err = (proc.stderr or proc.stdout or "").strip()
+            _log(f"[AVISO GDRIVE] Nao foi possivel enviar para o Google Drive: {err}\n")
+            return False
+    except subprocess.TimeoutExpired:
+        _log(
+            f"[ERRO GDRIVE] Tempo limite excedido ({timeout}s) ao enviar '{filename}' para o Google Drive.\n"
+        )
+        return False
+    except Exception as e:
+        _log(f"[ERRO GDRIVE] Falha ao executar upload: {e}\n")
+        return False
+
+
+def cleanup_translation_artifacts(
+    book_path,
+    translated_path,
+    log_callback=None,
+    base_dir=None,
+    get_artifacts_fn=None,
+):
+    """Executa a exclusao segura do livro original e arquivos temporarios.
+
+    Retorna uma tupla (deleted_list, failed_list).
+    """
+
+    def _log(msg):
+        if log_callback:
+            log_callback(msg)
+
+    if (
+        not translated_path
+        or not os.path.isfile(translated_path)
+        or os.path.getsize(translated_path) == 0
+    ):
+        _log(
+            "[AVISO LIMPEZA] O livro traduzido nao foi encontrado ou esta vazio. Nenhum arquivo foi apagado por seguranca.\n"
+        )
+        return [], []
+
+    if get_artifacts_fn is not None:
+        files_to_delete = get_artifacts_fn(book_path, translated_path)
+    else:
+        files_to_delete = get_artifacts_to_cleanup(
+            book_path, translated_path, base_dir=base_dir
+        )
+    if not files_to_delete:
+        _log("[LIMPEZA] Nenhum arquivo temporario ou original precisou ser removido.\n")
+        return [], []
+
+    deleted = []
+    failed = []
+
+    for fpath in files_to_delete:
+        if not os.path.exists(fpath):
+            continue
+        try:
+            os.remove(fpath)
+            deleted.append(fpath)
+        except Exception:
+            time.sleep(0.2)
+            try:
+                os.remove(fpath)
+                deleted.append(fpath)
+            except Exception as err:
+                failed.append((fpath, str(err)))
+
+    abs_orig = os.path.abspath(book_path)
+    if abs_orig in deleted:
+        _log(f"[LIMPEZA] Livro antigo removido: {os.path.basename(abs_orig)}\n")
+    for f in deleted:
+        if f != abs_orig:
+            _log(f"[LIMPEZA] Documento temporario removido: {os.path.basename(f)}\n")
+    for f, err in failed:
+        _log(f"[AVISO LIMPEZA] Nao foi possivel remover {os.path.basename(f)}: {err}\n")
+
+    _log(
+        f"[LIMPEZA] Concluido! Apenas o livro traduzido foi mantido: {os.path.basename(translated_path)}\n"
+    )
+    return deleted, failed
