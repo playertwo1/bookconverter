@@ -596,7 +596,7 @@ def test_pdf_loader_resume_from_direct_jsonl_in_bin_path(tmp_path):
     bin_path.write_bytes(
         b'{"index":0,"translation":"Line 0\\nMore"}\n'
         b'{"index":1,"translation":"Line 1"}\n'
-        b'{"index":2,"translation":"trun'
+        b'{"index":2,"translation":"partial'
     )
     loader = PDFBookLoader(
         str(pdf_path), DummyModel, key="", resume=True, language="en"
