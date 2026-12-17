@@ -26,22 +26,28 @@ from book_maker.gui_commands import (  # noqa: E402
     GDRIVE_FOLDER_ID as GDRIVE_FOLDER_ID,
     GDRIVE_FOLDER_ID_ENV as GDRIVE_FOLDER_ID_ENV,
     GDRIVE_UPLOAD_TIMEOUT as GDRIVE_UPLOAD_TIMEOUT,
+    PlanDryRunSummary as PlanDryRunSummary,
     _is_valid_epub as _is_valid_epub,
     _open_file_in_os as _open_file_in_os,
     _open_folder_in_os as _open_folder_in_os,
     find_gdrive_cmd as find_gdrive_cmd,
     find_translated_book as find_translated_book,
+    parse_plan_dry_run_output as parse_plan_dry_run_output,
 )
 from book_maker.gui_dialogs import (  # noqa: E402
     PdfEpubDialog as PdfEpubDialog,
+    PlanPreviewDialog as PlanPreviewDialog,
     PromptEditorDialog as PromptEditorDialog,
     SamplePreviewDialog as SamplePreviewDialog,
+    WidgetTooltip as WidgetTooltip,
 )
 from book_maker.gui_state import (  # noqa: E402
     ACTION_BTN_DISABLED_BG as ACTION_BTN_DISABLED_BG,
     ACTION_BTN_DISABLED_FG as ACTION_BTN_DISABLED_FG,
     ACTION_BTN_PAUSE_BG as ACTION_BTN_PAUSE_BG,
     ACTION_BTN_PAUSE_FG as ACTION_BTN_PAUSE_FG,
+    ACTION_BTN_PLAN_BG as ACTION_BTN_PLAN_BG,
+    ACTION_BTN_PLAN_FG as ACTION_BTN_PLAN_FG,
     ACTION_BTN_RUN_BG as ACTION_BTN_RUN_BG,
     ACTION_BTN_RUN_FG as ACTION_BTN_RUN_FG,
     ACTION_BTN_SAMPLE_BG as ACTION_BTN_SAMPLE_BG,
@@ -87,10 +93,12 @@ from book_maker.gui_state import (  # noqa: E402
     engine_to_api_format as engine_to_api_format,
     format_queue_item as format_queue_item,
     format_queue_summary as format_queue_summary,
+    is_epub_path as is_epub_path,
     parse_stop_status as parse_stop_status,
     pdf_epub_item_settings as pdf_epub_item_settings,
     pdf_epub_label as pdf_epub_label,
     queue_item_label as queue_item_label,
+    resolve_plan_preview_target as resolve_plan_preview_target,
     resolve_prompt_arg as resolve_prompt_arg,
     runnable_statuses as runnable_statuses,
     validate_glossary_file as validate_glossary_file,
@@ -241,6 +249,43 @@ def build_translate_command(
     )
 
 
+def build_plan_dry_run_command(
+    python_exe,
+    book_path,
+    engine="",
+    lang="pt-br",
+    model=None,
+    prompt_arg=None,
+    batch_api=False,
+    optimize_batches=True,
+    only_filelist=None,
+    exclude_filelist=None,
+    exclude_translate_tags=None,
+    context_mode=None,
+    accumulated_num=None,
+    max_batch_units=None,
+    poetry_group_size=None,
+):
+    return _gui_commands.build_plan_dry_run_command(
+        python_exe,
+        book_path,
+        engine=engine,
+        lang=lang,
+        model=model,
+        prompt_arg=prompt_arg,
+        batch_api=batch_api,
+        optimize_batches=optimize_batches,
+        only_filelist=only_filelist,
+        exclude_filelist=exclude_filelist,
+        exclude_translate_tags=exclude_translate_tags,
+        context_mode=context_mode,
+        accumulated_num=accumulated_num,
+        max_batch_units=max_batch_units,
+        poetry_group_size=poetry_group_size,
+        base_dir=BASE_DIR,
+    )
+
+
 def build_pdf_epub_translate_command(
     python_exe,
     book_path,
@@ -343,9 +388,11 @@ class TranslatorApp(tk.Tk):
         self.queue_running = False
         self.queue_checking = False
         self.sample_running = False
+        self.plan_preview_running = False
         self.gdrive_uploading = False
         self._controls_locked = False
         self._pdf_epub_dialog = None
+        self._plan_preview_dialog = None
         self._active_run_config = None
         self.paused = False
         # Cada item: {"path": str, "status": str, "percent": int|None}
@@ -1173,7 +1220,7 @@ class TranslatorApp(tk.Tk):
             text="\u25b6 INICIAR FILA DE TRADU\u00c7\u00c3O",
             command=self.start_queue,
             font=("Segoe UI", 9, "bold"),
-            padx=10,
+            padx=8,
             pady=6,
             relief=tk.FLAT,
         )
@@ -1186,36 +1233,53 @@ class TranslatorApp(tk.Tk):
             bg=ACTION_BTN_SAMPLE_BG,
             fg=ACTION_BTN_SAMPLE_FG,
             font=("Segoe UI", 9, "bold"),
-            padx=8,
+            padx=6,
             pady=5,
             relief=tk.SOLID,
             bd=1,
             highlightthickness=0,
             cursor="hand2",
         )
-        self.btn_sample.pack(side=tk.LEFT, padx=(6, 0))
+        self.btn_sample.pack(side=tk.LEFT, padx=(4, 0))
+
+        self.btn_plan_preview = tk.Button(
+            action_buttons_row,
+            text="Ver Plano",
+            command=self.start_plan_preview,
+            bg=ACTION_BTN_PLAN_BG,
+            fg=ACTION_BTN_PLAN_FG,
+            font=("Segoe UI", 9, "bold"),
+            padx=6,
+            pady=5,
+            relief=tk.SOLID,
+            bd=1,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self.btn_plan_preview.pack(side=tk.LEFT, padx=(4, 0))
+        self._plan_preview_tooltip = WidgetTooltip(self.btn_plan_preview, "")
 
         self.btn_pause = tk.Button(
             action_buttons_row,
             text="\u23f8 Pausar",
             command=self.pause_queue,
             font=("Segoe UI", 9),
-            padx=8,
+            padx=6,
             pady=6,
             relief=tk.FLAT,
         )
-        self.btn_pause.pack(side=tk.LEFT, padx=(6, 0))
+        self.btn_pause.pack(side=tk.LEFT, padx=(4, 0))
 
         self.btn_stop = tk.Button(
             action_buttons_row,
             text="\u23f9 Cancelar Fila",
             command=self.stop_translation,
             font=("Segoe UI", 9),
-            padx=8,
+            padx=6,
             pady=6,
             relief=tk.FLAT,
         )
-        self.btn_stop.pack(side=tk.LEFT, padx=(6, 0))
+        self.btn_stop.pack(side=tk.LEFT, padx=(4, 0))
 
         self._set_action_button_state(
             self.btn_run,
@@ -1317,6 +1381,7 @@ class TranslatorApp(tk.Tk):
         self.paned.bind("<ButtonRelease-1>", self._clamp_sash, add="+")
 
         self.on_engine_change()
+        self._sync_plan_preview_button_state()
         self._loading_prefs = False
 
     def _toggle_key_visibility(self):
@@ -1613,6 +1678,7 @@ class TranslatorApp(tk.Tk):
             getattr(self, "queue_running", False)
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         )
 
         glossary_state = tk.NORMAL if (caps["glossary"] and not locked) else tk.DISABLED
@@ -1702,13 +1768,67 @@ class TranslatorApp(tk.Tk):
                 cursor="arrow",
             )
 
+    def _sync_plan_preview_button_state(self):
+        btn = getattr(self, "btn_plan_preview", None)
+        tooltip = getattr(self, "_plan_preview_tooltip", None)
+        if btn is None and tooltip is None:
+            return
+        busy = bool(
+            getattr(self, "_controls_locked", False)
+            or getattr(self, "queue_running", False)
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
+        )
+        if busy:
+            if btn is not None:
+                TranslatorApp._set_action_button_state(
+                    self,
+                    btn,
+                    False,
+                    active_bg=ACTION_BTN_PLAN_BG,
+                    active_fg=ACTION_BTN_PLAN_FG,
+                )
+            if tooltip is not None:
+                tooltip.set_text("Aguarde o processo atual terminar.")
+            return
+
+        queue_items = getattr(self, "book_queue", ())
+        listbox = getattr(self, "queue_listbox", None)
+        raw_sel = (
+            listbox.curselection()
+            if listbox is not None and hasattr(listbox, "curselection")
+            else ()
+        )
+        target, reason = resolve_plan_preview_target(queue_items, raw_sel)
+        enabled = target is not None
+        if btn is not None:
+            TranslatorApp._set_action_button_state(
+                self,
+                btn,
+                enabled,
+                active_bg=ACTION_BTN_PLAN_BG,
+                active_fg=ACTION_BTN_PLAN_FG,
+            )
+        if tooltip is not None:
+            if enabled:
+                tooltip.set_text(
+                    "Visualizar plano sem custo (--plan-dry-run): "
+                    f"{os.path.basename(target['path'])}"
+                )
+            else:
+                tooltip.set_text(reason)
+
     def _sync_queue_toolbar_state(self):
+        TranslatorApp._sync_plan_preview_button_state(self)
         if not getattr(self, "_queue_action_buttons", None):
             return
         locked = bool(
             getattr(self, "_controls_locked", False)
             or getattr(self, "queue_running", False)
             or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         )
         if locked:
             for btn in self._queue_action_buttons:
@@ -1792,6 +1912,7 @@ class TranslatorApp(tk.Tk):
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             return "break"
         sel = self.queue_listbox.curselection()
@@ -1850,10 +1971,12 @@ class TranslatorApp(tk.Tk):
                 active_bg=ACTION_BTN_SAMPLE_BG,
                 active_fg=ACTION_BTN_SAMPLE_FG,
             )
+            TranslatorApp._sync_plan_preview_button_state(self)
         else:
             on_engine_change = getattr(self, "on_engine_change", None)
             if callable(on_engine_change):
                 on_engine_change()
+            TranslatorApp._sync_plan_preview_button_state(self)
 
     def _set_progress_bar(self, *, mode="determinate", value=0, running=False):
         bar = getattr(self, "progress_bar", None)
@@ -1894,6 +2017,16 @@ class TranslatorApp(tk.Tk):
         raw_prompt = _get_str("prompt_var", "")
         if raw_prompt == PROMPT_DEFAULT_LABEL:
             raw_prompt = ""
+
+        def _get_opt_int(attr):
+            raw = _get_str(attr, "")
+            if not raw:
+                return None
+            try:
+                return int(raw)
+            except ValueError:
+                return None
+
         return RunConfig(
             engine=engine,
             lang=_get_str("lang_var", "pt-br") or "pt-br",
@@ -1912,13 +2045,24 @@ class TranslatorApp(tk.Tk):
             prompt_arg=raw_prompt,
             test_num=clamp_test_num(_get_str("sample_count_var", "")),
             batch_api=_get_bool("batch_api_var", False),
+            only_filelist=_get_str("only_filelist_var", ""),
+            exclude_filelist=_get_str("exclude_filelist_var", ""),
+            exclude_translate_tags=_get_str("exclude_translate_tags_var", ""),
+            context_mode=_get_str("context_mode_var", ""),
+            accumulated_num=_get_opt_int("accumulated_num_var"),
+            max_batch_units=_get_opt_int("max_batch_units_var"),
         )
 
     # ------------------------------------------------------------------
     # Gerenciamento da fila
     # ------------------------------------------------------------------
     def add_files(self):
-        if self.queue_running or getattr(self, "queue_checking", False):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
+        ):
             return
         types = [
             (
@@ -2553,6 +2697,14 @@ class TranslatorApp(tk.Tk):
                 elif kind == "translation_sample_done":
                     TranslatorApp._finish_sample_ui(self)
                     self._show_translation_sample_result(item[1], item[2], item[3])
+                elif kind == "plan_preview_done":
+                    TranslatorApp._finish_plan_preview_ui(self)
+                    self._show_plan_preview_result(item[1], item[2])
+                elif kind == "plan_preview_error":
+                    TranslatorApp._finish_plan_preview_ui(self)
+                    TranslatorApp._show_sample_error(
+                        self, item[1], item[2], level="error"
+                    )
                 elif kind == "sample_error":
                     TranslatorApp._finish_sample_ui(self)
                     level = item[3] if len(item) > 3 else "error"
@@ -2634,6 +2786,7 @@ class TranslatorApp(tk.Tk):
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             return
         if not self.book_queue:
@@ -3169,12 +3322,168 @@ class TranslatorApp(tk.Tk):
             self, output_path, test_num, source_path=source_path
         )
 
+    def _finish_plan_preview_ui(self):
+        self.plan_preview_running = False
+        if (
+            not getattr(self, "queue_running", False)
+            and not getattr(self, "queue_checking", False)
+            and not getattr(self, "sample_running", False)
+        ):
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_run", None),
+                True,
+                active_bg=ACTION_BTN_RUN_BG,
+                active_fg=ACTION_BTN_RUN_FG,
+            )
+            TranslatorApp._set_controls_locked(self, False)
+            TranslatorApp._set_progress_bar(
+                self, mode="determinate", value=0, running=False
+            )
+            progress_lbl = getattr(self, "progress_lbl", None)
+            if progress_lbl is not None:
+                progress_lbl.configure(text="")
+        TranslatorApp._sync_plan_preview_button_state(self)
+
+    def _show_plan_preview_result(self, book_path, summary):
+        self._plan_preview_dialog = PlanPreviewDialog(self, book_path, summary)
+
+    def start_plan_preview(self):
+        """Executa --plan-dry-run sem custo para o EPUB selecionado ou primeiro da fila."""
+        if (
+            getattr(self, "queue_running", False)
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
+        ):
+            messagebox.showinfo("Aviso", "Aguarde o processo atual terminar.")
+            return
+
+        sel = (
+            self.queue_listbox.curselection() if hasattr(self, "queue_listbox") else ()
+        )
+        target_item, reason = resolve_plan_preview_target(
+            getattr(self, "book_queue", ()), sel
+        )
+        if target_item is None:
+            messagebox.showinfo(
+                "Pr\u00e9via do Plano",
+                reason
+                or "A pr\u00e9via do plano (--plan-dry-run) aplica-se apenas a arquivos EPUB.",
+            )
+            return
+
+        book_path = target_item["path"]
+        if not os.path.exists(book_path):
+            messagebox.showerror("Aviso", f"Arquivo n\u00e3o encontrado: {book_path}")
+            return
+
+        run_config = TranslatorApp._build_run_config(self)
+        self.plan_preview_running = True
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_run", None),
+            False,
+            active_bg=ACTION_BTN_RUN_BG,
+            active_fg=ACTION_BTN_RUN_FG,
+        )
+        TranslatorApp._set_controls_locked(self, True)
+        TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
+        progress_lbl = getattr(self, "progress_lbl", None)
+        if progress_lbl is not None:
+            progress_lbl.configure(
+                text=f"Analisando plano (custo zero): {os.path.basename(book_path)}"
+            )
+
+        def work():
+            finished_queued = False
+            try:
+                cmd = build_plan_dry_run_command(
+                    VENV_PYTHON,
+                    book_path,
+                    engine=run_config.engine,
+                    lang=run_config.lang,
+                    model=run_config.model or None,
+                    prompt_arg=run_config.prompt_arg or None,
+                    batch_api=run_config.batch_api,
+                    optimize_batches=True,
+                    only_filelist=run_config.only_filelist or None,
+                    exclude_filelist=run_config.exclude_filelist or None,
+                    exclude_translate_tags=run_config.exclude_translate_tags or None,
+                    context_mode=run_config.context_mode or None,
+                    accumulated_num=run_config.accumulated_num,
+                    max_batch_units=run_config.max_batch_units,
+                )
+                self.log(
+                    f"\n[PR\u00c9VIA DO PLANO] {' '.join(pej.redact_command(cmd))}\n\n"
+                )
+                env = os.environ.copy()
+                env["PYTHONUTF8"] = "1"
+                env["PYTHONIOENCODING"] = "utf-8"
+                env["PYTHONUNBUFFERED"] = "1"
+                env["COLUMNS"] = "200"
+                env["NO_COLOR"] = "1"
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                proc = subprocess.run(
+                    cmd,
+                    cwd=BASE_DIR,
+                    env=env,
+                    creationflags=flags,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                    check=False,
+                )
+                output = proc.stdout or ""
+                if output:
+                    self.log(output + ("\n" if not output.endswith("\n") else ""))
+                if proc.returncode == 0:
+                    summary = parse_plan_dry_run_output(output)
+                    self.log_queue.put(("plan_preview_done", book_path, summary))
+                    finished_queued = True
+                else:
+                    err_lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+                    detail = (
+                        err_lines[-1]
+                        if err_lines
+                        else f"C\u00f3digo de sa\u00edda: {proc.returncode}"
+                    )
+                    self.log_queue.put(
+                        (
+                            "plan_preview_error",
+                            "Pr\u00e9via do Plano",
+                            f"N\u00e3o foi poss\u00edvel gerar a pr\u00e9via do plano:\n{detail}",
+                        )
+                    )
+                    finished_queued = True
+            except Exception as err:
+                msg = f"Falha ao executar a pr\u00e9via do plano: {err}"
+                self.log(f"\n[PR\u00c9VIA DO PLANO] {msg}\n")
+                self.log_queue.put(("plan_preview_error", "Pr\u00e9via do Plano", msg))
+                finished_queued = True
+            finally:
+                if not finished_queued:
+                    self.log_queue.put(
+                        (
+                            "plan_preview_error",
+                            "Pr\u00e9via do Plano",
+                            "Pr\u00e9via do plano interrompida inesperadamente.",
+                        )
+                    )
+
+        threading.Thread(target=work, daemon=True).start()
+
     def start_sample_preview(self):
         """Executa uma amostra isolada (--test --test_num N) do livro selecionado na fila."""
         if (
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             messagebox.showinfo("Aviso", "Aguarde o processo atual terminar.")
             return
@@ -3321,6 +3630,7 @@ class TranslatorApp(tk.Tk):
             getattr(self, "queue_running", False)
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             messagebox.showinfo("Aviso", "Aguarde o processo atual terminar.")
             return
