@@ -610,6 +610,128 @@ def test_epub_legacy_pickle_checkpoint_loads_and_transitions_to_delta_log(
     assert final_reload.p_to_save == ["<T>one</T>", "<T>two</T>", "<T>three</T>"]
 
 
+def test_epub_delta_only_resume_preserves_entries_and_metadata_on_incremental_save(
+    tmp_path, monkeypatch
+):
+    import pickle
+
+    from book_maker import atomic as atomic_module
+    from book_maker.loader import epub_loader as epub_loader_module
+
+    seed = _saved_loader(
+        tmp_path, monkeypatch, ["<T>one</T>", "<T>two</T>", "<T>three</T>"]
+    )
+    meta_record = (
+        json.dumps(
+            {
+                "type": "meta",
+                "version": seed.CHECKPOINT_VERSION,
+                "order": seed.CHECKPOINT_ORDER,
+                "run_fingerprint": "run-fp-from-delta",
+                "plan_fingerprint": "plan-fp-from-delta",
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        + b"\n"
+    )
+    delta_bytes = meta_record + seed._encode_delta_lines(
+        seed._planned_job_ids[:3], seed.p_to_save
+    )
+    Path(seed.delta_path).write_bytes(delta_bytes)
+    assert not Path(seed.bin_path).exists()
+    assert Path(seed.delta_path).is_file()
+
+    resumed, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert resumed._checkpoint_base_initialized is False
+    assert resumed.p_to_save == ["<T>one</T>", "<T>two</T>", "<T>three</T>"]
+    assert resumed._checkpoint_job_ids == seed._planned_job_ids[:3]
+    assert resumed._resume_run_fingerprint == "run-fp-from-delta"
+    assert resumed._resume_plan_fingerprint == "plan-fp-from-delta"
+
+    resumed._planned_job_ids = list(seed._planned_job_ids)
+    resumed.p_to_save.append("<T>four</T>")
+    resumed._save_progress(compact=False)
+
+    assert resumed._checkpoint_base_initialized is True
+    assert Path(resumed.bin_path).is_file()
+    assert not Path(resumed.delta_path).exists()
+
+    with open(resumed.bin_path, "rb") as handle:
+        materialized = pickle.load(handle)
+    assert materialized["job_ids"] == seed._planned_job_ids[:4]
+    assert materialized["translations"] == [
+        "<T>one</T>",
+        "<T>two</T>",
+        "<T>three</T>",
+        "<T>four</T>",
+    ]
+    assert materialized["run_fingerprint"] == "run-fp-from-delta"
+    assert materialized["plan_fingerprint"] == "plan-fp-from-delta"
+
+    reloaded, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert reloaded.p_to_save == [
+        "<T>one</T>",
+        "<T>two</T>",
+        "<T>three</T>",
+        "<T>four</T>",
+    ]
+    assert reloaded._checkpoint_job_ids == seed._planned_job_ids[:4]
+    assert reloaded._resume_run_fingerprint == "run-fp-from-delta"
+    assert reloaded._resume_plan_fingerprint == "plan-fp-from-delta"
+
+    # Subsequent incremental saves stay on the O(1) delta append path.
+    base_rewrites = []
+    real_write = atomic_module.atomic_write_bytes
+    monkeypatch.setattr(
+        epub_loader_module,
+        "atomic_write_bytes",
+        lambda path, data: (base_rewrites.append(path), real_write(path, data))[1],
+    )
+    resumed.p_to_save.append("<T>five</T>")
+    resumed._save_progress(compact=False)
+    assert base_rewrites == []
+    assert Path(resumed.delta_path).is_file()
+
+    final_reload, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert final_reload.p_to_save == [
+        "<T>one</T>",
+        "<T>two</T>",
+        "<T>three</T>",
+        "<T>four</T>",
+        "<T>five</T>",
+    ]
+
+
+def test_epub_delta_only_resume_keeps_delta_log_if_base_write_fails(
+    tmp_path, monkeypatch
+):
+    seed = _saved_loader(tmp_path, monkeypatch, ["<T>one</T>", "<T>two</T>"])
+    Path(seed.delta_path).write_bytes(
+        seed._encode_delta_lines(seed._planned_job_ids[:2], seed.p_to_save)
+    )
+    assert not Path(seed.bin_path).exists()
+
+    resumed, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    resumed._planned_job_ids = list(seed._planned_job_ids)
+    resumed.p_to_save.append("<T>three</T>")
+
+    def disk_full(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("book_maker.atomic.os.replace", disk_full)
+    with pytest.raises(Exception, match="can not save resume file"):
+        resumed._save_progress(compact=False)
+    monkeypatch.undo()
+
+    # The delta log was not unlinked and all previously saved entries remain intact.
+    assert resumed._checkpoint_base_initialized is False
+    assert not Path(resumed.bin_path).exists()
+    assert Path(resumed.delta_path).is_file()
+
+    reloaded, _ = _make_loader(tmp_path, monkeypatch, FIVE, resume=True)
+    assert reloaded.p_to_save == ["<T>one</T>", "<T>two</T>"]
+
+
 # --------------------------------------------------------------------------
 # run_status
 # --------------------------------------------------------------------------
