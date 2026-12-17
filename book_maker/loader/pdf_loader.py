@@ -1,9 +1,14 @@
+from contextlib import ExitStack, contextmanager
 import html
+import json
+import os
 import sys
+import time
 from pathlib import Path
 
 from tqdm import tqdm
 
+from book_maker.atomic import append_bytes, atomic_write_bytes
 from book_maker.run_status import classify_exception, status_line
 from book_maker.session_context import handoff_path
 from book_maker.utils import prompt_config_to_kwargs
@@ -168,6 +173,9 @@ def create_bilingual_pdf(pairs, out_path, title, layout="top-bottom"):
 
 
 class PDFBookLoader(BaseBookLoader):
+    CHECKPOINT_FLUSH_INTERVAL = 20
+    CHECKPOINT_FLUSH_SECONDS = 10.0
+
     def __init__(
         self,
         pdf_name,
@@ -238,8 +246,144 @@ class PDFBookLoader(BaseBookLoader):
 
         self.resume = resume
         self.bin_path = f"{Path(pdf_name).parent}/.{Path(pdf_name).stem}.temp.bin"
+        self._last_saved_progress = 0
+        self._last_fsync_progress = 0
+        self._last_fsync_monotonic = time.monotonic()
+        self._checkpoint_base_initialized = False
         if self.resume:
             self.load_state()
+
+    @property
+    def delta_path(self):
+        return f"{self.bin_path}.jsonl"
+
+    @contextmanager
+    def _open_delta_writer(self):
+        self._ensure_checkpoint_base()
+        with open(self.delta_path, "ab") as handle:
+            yield handle
+
+    def _ensure_checkpoint_base(self):
+        if self._checkpoint_base_initialized:
+            return
+        try:
+            atomic_write_bytes(self.bin_path, b"[]")
+            Path(self.delta_path).unlink(missing_ok=True)
+            self._checkpoint_base_initialized = True
+        except Exception as e:
+            raise Exception("can not save resume file") from e
+
+    def load_state(self):
+        """Load PDF resume progress from legacy JSON, direct JSONL, or sidecar JSONL delta."""
+        try:
+            has_base = os.path.exists(self.bin_path)
+            has_delta = os.path.exists(self.delta_path)
+            if not has_base and not has_delta:
+                self.p_to_save = []
+                self._last_saved_progress = 0
+                self._last_fsync_progress = 0
+                self._last_fsync_monotonic = time.monotonic()
+                self._checkpoint_base_initialized = False
+                return
+
+            entries = []
+            if has_base:
+                with open(self.bin_path, "rb") as f:
+                    raw_bytes = f.read()
+                entries, valid_end_offset, truncated_tail = (
+                    self._parse_checkpoint_bytes(raw_bytes)
+                )
+                if truncated_tail and valid_end_offset is not None:
+                    with open(self.bin_path, "r+b") as f:
+                        f.truncate(valid_end_offset)
+                        f.flush()
+                        os.fsync(f.fileno())
+
+            if has_delta:
+                entries = self._load_jsonl_file(self.delta_path, base_entries=entries)
+
+            self.p_to_save = entries
+            self._last_saved_progress = len(self.p_to_save)
+            self._last_fsync_progress = len(self.p_to_save)
+            self._last_fsync_monotonic = time.monotonic()
+            self._checkpoint_base_initialized = has_base or has_delta
+        except ValueError:
+            raise
+        except Exception as e:
+            raise Exception("can not load resume file") from e
+
+    def _append_progress_to_handle(self, handle):
+        """Append only newly translated batch entries to the open JSONL delta log."""
+        count = len(self.p_to_save)
+        if count <= self._last_saved_progress:
+            return
+        delta_bytes = self._encode_jsonl_entries(
+            self.p_to_save[self._last_saved_progress : count],
+            start_index=self._last_saved_progress,
+        )
+        prev_size = handle.tell()
+        try:
+            handle.write(delta_bytes)
+            handle.flush()
+            now = time.monotonic()
+            if (
+                count - self._last_fsync_progress >= self.CHECKPOINT_FLUSH_INTERVAL
+                or now - self._last_fsync_monotonic >= self.CHECKPOINT_FLUSH_SECONDS
+            ):
+                os.fsync(handle.fileno())
+                self._last_fsync_progress = count
+                self._last_fsync_monotonic = now
+            self._last_saved_progress = count
+        except BaseException as e:
+            try:
+                handle.seek(prev_size)
+                handle.truncate(prev_size)
+                handle.flush()
+            except OSError:
+                pass
+            if isinstance(e, Exception):
+                raise Exception("can not save resume file") from e
+            raise
+
+    def _save_progress(self, compact=False):
+        """Persist PDF progress incrementally as JSONL or compact atomically to JSON."""
+        count = len(self.p_to_save)
+        if compact:
+            has_delta = os.path.exists(self.delta_path)
+            if (
+                count == self._last_saved_progress
+                and not has_delta
+                and (self._checkpoint_base_initialized or count == 0)
+            ):
+                return
+            try:
+                atomic_write_bytes(
+                    self.bin_path,
+                    json.dumps(self.p_to_save, ensure_ascii=False).encode("utf-8"),
+                )
+                Path(self.delta_path).unlink(missing_ok=True)
+                self._checkpoint_base_initialized = True
+                self._last_saved_progress = count
+                self._last_fsync_progress = count
+                self._last_fsync_monotonic = time.monotonic()
+            except Exception as e:
+                raise Exception("can not save resume file") from e
+            return
+
+        if count <= self._last_saved_progress:
+            return
+        try:
+            self._ensure_checkpoint_base()
+            delta_bytes = self._encode_jsonl_entries(
+                self.p_to_save[self._last_saved_progress : count],
+                start_index=self._last_saved_progress,
+            )
+            append_bytes(self.delta_path, delta_bytes)
+            self._last_saved_progress = count
+            self._last_fsync_progress = count
+            self._last_fsync_monotonic = time.monotonic()
+        except Exception as e:
+            raise Exception("can not save resume file") from e
 
     def _make_new_book(self, book):
         pass
@@ -363,7 +507,11 @@ class PDFBookLoader(BaseBookLoader):
                 self.origin_book[i : i + self.batch_size]
                 for i in range(0, len(self.origin_book), self.batch_size)
             ]
-            with tqdm(total=len(sliced_list), desc="Translating", unit="b") as pbar:
+            with (
+                ExitStack() as checkpoint_stack,
+                tqdm(total=len(sliced_list), desc="Translating", unit="b") as pbar,
+            ):
+                delta_handle = None
                 for batch in sliced_list:
                     # fix the format thanks https://github.com/tudoujunha
                     batch_text = "\n".join(batch)
@@ -380,7 +528,11 @@ class PDFBookLoader(BaseBookLoader):
                         if not self.single_translate:
                             self.bilingual_result.append(batch_text)
                         self.bilingual_result.append(temp)
-                        self._save_progress()
+                        if delta_handle is None:
+                            delta_handle = checkpoint_stack.enter_context(
+                                self._open_delta_writer()
+                            )
+                        self._append_progress_to_handle(delta_handle)
                     else:
                         if not self.single_translate:
                             self.bilingual_result.append(batch_text)
@@ -390,6 +542,8 @@ class PDFBookLoader(BaseBookLoader):
                     pbar.update(1)
                     if self.is_test and processed_lines > self.test_num:
                         break
+
+            self._save_progress(compact=True)
 
             txt_out = (
                 f"{Path(self.pdf_name).parent}/{Path(self.pdf_name).stem}_bilingual.txt"
@@ -417,7 +571,7 @@ class PDFBookLoader(BaseBookLoader):
 
         except KeyboardInterrupt:
             print("Interrupted. Saving progress so you can resume later.")
-            self._save_progress()
+            self._save_progress(compact=True)
             self._save_temp_book()
             sys.exit(0)
         except Exception as e:
@@ -426,7 +580,7 @@ class PDFBookLoader(BaseBookLoader):
             if stop:
                 print(status_line(stop), flush=True)
             print("Saving progress so you can resume later.")
-            self._save_progress()
+            self._save_progress(compact=True)
             self._save_temp_book()
             raise
 
