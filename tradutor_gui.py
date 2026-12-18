@@ -2607,6 +2607,22 @@ class TranslatorApp(tk.Tk):
                     proc.terminate()
                 except Exception:
                     pass
+        elif getattr(self, "plan_preview_running", False):
+            if not messagebox.askyesno(
+                "Fechar aplicativo",
+                "Uma pr\u00e9via do plano ainda est\u00e1 em andamento.\n\n"
+                "Deseja interromper a pr\u00e9via do plano e fechar o aplicativo?"
+                f"{gdrive_note}",
+                default=messagebox.NO,
+            ):
+                return
+            self.stop_requested = True
+            proc = getattr(self, "running_proc", None)
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
         elif getattr(self, "queue_checking", False):
             if not messagebox.askyesno(
                 "Fechar aplicativo",
@@ -2784,6 +2800,8 @@ class TranslatorApp(tk.Tk):
                 elif kind == "plan_preview_done":
                     TranslatorApp._finish_plan_preview_ui(self)
                     self._show_plan_preview_result(item[1], item[2])
+                elif kind == "plan_preview_canceled":
+                    TranslatorApp._finish_plan_preview_ui(self)
                 elif kind == "plan_preview_error":
                     TranslatorApp._finish_plan_preview_ui(self)
                     TranslatorApp._show_sample_error(
@@ -3408,6 +3426,7 @@ class TranslatorApp(tk.Tk):
 
     def _finish_plan_preview_ui(self):
         self.plan_preview_running = False
+        self.stop_requested = False
         if (
             not getattr(self, "queue_running", False)
             and not getattr(self, "queue_checking", False)
@@ -3419,6 +3438,13 @@ class TranslatorApp(tk.Tk):
                 True,
                 active_bg=ACTION_BTN_RUN_BG,
                 active_fg=ACTION_BTN_RUN_FG,
+            )
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_stop", None),
+                False,
+                active_bg=ACTION_BTN_STOP_BG,
+                active_fg=ACTION_BTN_STOP_FG,
             )
             TranslatorApp._set_controls_locked(self, False)
             TranslatorApp._set_progress_bar(
@@ -3464,12 +3490,21 @@ class TranslatorApp(tk.Tk):
 
         run_config = TranslatorApp._build_run_config(self)
         self.plan_preview_running = True
+        self.stop_requested = False
+        self.pause_requested = False
         TranslatorApp._set_action_button_state(
             self,
             getattr(self, "btn_run", None),
             False,
             active_bg=ACTION_BTN_RUN_BG,
             active_fg=ACTION_BTN_RUN_FG,
+        )
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_stop", None),
+            True,
+            active_bg=ACTION_BTN_STOP_BG,
+            active_fg=ACTION_BTN_STOP_FG,
         )
         TranslatorApp._set_controls_locked(self, True)
         TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
@@ -3481,6 +3516,7 @@ class TranslatorApp(tk.Tk):
 
         def work():
             finished_queued = False
+            proc = None
             try:
                 cmd = build_plan_dry_run_command(
                     VENV_PYTHON,
@@ -3501,6 +3537,10 @@ class TranslatorApp(tk.Tk):
                 self.log(
                     f"\n[PR\u00c9VIA DO PLANO] {' '.join(pej.redact_command(cmd))}\n\n"
                 )
+                if getattr(self, "stop_requested", False):
+                    self.log_queue.put(("plan_preview_canceled",))
+                    finished_queued = True
+                    return
                 env = os.environ.copy()
                 env["PYTHONUTF8"] = "1"
                 env["PYTHONIOENCODING"] = "utf-8"
@@ -3508,7 +3548,7 @@ class TranslatorApp(tk.Tk):
                 env["COLUMNS"] = "200"
                 env["NO_COLOR"] = "1"
                 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                proc = subprocess.run(
+                proc = subprocess.Popen(
                     cmd,
                     cwd=BASE_DIR,
                     env=env,
@@ -3519,13 +3559,57 @@ class TranslatorApp(tk.Tk):
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=180,
-                    check=False,
                 )
-                output = proc.stdout or ""
+                self.running_proc = proc
+                if getattr(self, "stop_requested", False) and proc.poll() is None:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                try:
+                    output, _ = proc.communicate(timeout=180)
+                except subprocess.TimeoutExpired:
+                    if proc.poll() is None:
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+                    try:
+                        partial_output, _ = proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            partial_output, _ = proc.communicate(timeout=5)
+                        except Exception:
+                            partial_output = ""
+                    except Exception:
+                        partial_output = ""
+                    if partial_output:
+                        self.log(
+                            partial_output
+                            + ("\n" if not partial_output.endswith("\n") else "")
+                        )
+                    if getattr(self, "stop_requested", False):
+                        self.log_queue.put(("plan_preview_canceled",))
+                        finished_queued = True
+                    else:
+                        msg = "Tempo limite excedido (180s) ao gerar a pr\u00e9via do plano."
+                        self.log(f"\n[PR\u00c9VIA DO PLANO] {msg}\n")
+                        self.log_queue.put(
+                            ("plan_preview_error", "Pr\u00e9via do Plano", msg)
+                        )
+                        finished_queued = True
+                    return
+                output = output or ""
                 if output:
                     self.log(output + ("\n" if not output.endswith("\n") else ""))
-                if proc.returncode == 0:
+                if getattr(self, "stop_requested", False):
+                    self.log_queue.put(("plan_preview_canceled",))
+                    finished_queued = True
+                elif proc.returncode == 0:
                     summary = parse_plan_dry_run_output(output)
                     self.log_queue.put(("plan_preview_done", book_path, summary))
                     finished_queued = True
@@ -3545,19 +3629,30 @@ class TranslatorApp(tk.Tk):
                     )
                     finished_queued = True
             except Exception as err:
-                msg = f"Falha ao executar a pr\u00e9via do plano: {err}"
-                self.log(f"\n[PR\u00c9VIA DO PLANO] {msg}\n")
-                self.log_queue.put(("plan_preview_error", "Pr\u00e9via do Plano", msg))
-                finished_queued = True
-            finally:
-                if not finished_queued:
+                if getattr(self, "stop_requested", False):
+                    self.log_queue.put(("plan_preview_canceled",))
+                    finished_queued = True
+                else:
+                    msg = f"Falha ao executar a pr\u00e9via do plano: {err}"
+                    self.log(f"\n[PR\u00c9VIA DO PLANO] {msg}\n")
                     self.log_queue.put(
-                        (
-                            "plan_preview_error",
-                            "Pr\u00e9via do Plano",
-                            "Pr\u00e9via do plano interrompida inesperadamente.",
-                        )
+                        ("plan_preview_error", "Pr\u00e9via do Plano", msg)
                     )
+                    finished_queued = True
+            finally:
+                if proc is not None and getattr(self, "running_proc", None) is proc:
+                    self.running_proc = None
+                if not finished_queued:
+                    if getattr(self, "stop_requested", False):
+                        self.log_queue.put(("plan_preview_canceled",))
+                    else:
+                        self.log_queue.put(
+                            (
+                                "plan_preview_error",
+                                "Pr\u00e9via do Plano",
+                                "Pr\u00e9via do plano interrompida inesperadamente.",
+                            )
+                        )
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -4196,9 +4291,39 @@ class TranslatorApp(tk.Tk):
                     pass
 
     def stop_translation(self):
-        if not getattr(self, "queue_running", False) or getattr(
-            self, "stop_requested", False
+        if getattr(self, "stop_requested", False):
+            return
+        if getattr(self, "plan_preview_running", False) and not getattr(
+            self, "queue_running", False
         ):
+            self.stop_requested = True
+            self.pause_requested = False
+            btn_stop = getattr(self, "btn_stop", None)
+            if btn_stop is not None:
+                if isinstance(btn_stop, tk.Widget):
+                    TranslatorApp._set_action_button_state(
+                        self,
+                        btn_stop,
+                        False,
+                        active_bg=ACTION_BTN_STOP_BG,
+                        active_fg=ACTION_BTN_STOP_FG,
+                    )
+                else:
+                    btn_stop.configure(state=tk.DISABLED)
+            if getattr(self, "progress_lbl", None) is not None:
+                self.progress_lbl.configure(text="Cancelando pr\u00e9via do plano...")
+            TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
+            proc = getattr(self, "running_proc", None)
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            self.log(
+                "\n[CANCELADO] Pr\u00e9via do plano interrompida pelo usu\u00e1rio.\n"
+            )
+            return
+        if not getattr(self, "queue_running", False):
             return
         if not messagebox.askyesno(
             "Cancelar fila",
