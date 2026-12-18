@@ -643,3 +643,234 @@ def test_start_plan_preview_cancel_end_to_end_via_stop_button(
     assert gui_app.progress_lbl.cget("text") == ""
     assert gui_app._plan_preview_dialog is None
     assert errors == []
+
+
+# ---------------------------------------------------------------------------
+# Chapter picker + context mode wiring tests
+# ---------------------------------------------------------------------------
+
+
+def _extract_filter_and_context_args(cmd):
+    extracted = {}
+    for flag in ("--only_filelist", "--exclude_filelist", "--use_context"):
+        if flag in cmd:
+            extracted[flag] = cmd[cmd.index(flag) + 1]
+    return extracted
+
+
+@pytest.mark.parametrize(
+    "engine,context_mode,expected_ctx",
+    [
+        ("OpenAI (API Key)", "window", "window"),
+        ("OpenAI (API Key)", "session", "session"),
+        ("Codex CLI (ChatGPT Plus)", "session", "session"),
+        ("Claude (Anthropic API Key)", "session", "session"),
+        ("Google Gemini API", "window", "window"),
+        ("Google Gemini API", "session", None),
+        ("Google Tradutor (Grátis / Sem API Key)", "window", None),
+        ("Google Tradutor (Grátis / Sem API Key)", "session", None),
+    ],
+)
+def test_translate_and_plan_dry_run_emit_identical_filter_and_context_args(
+    engine, context_mode, expected_ctx
+):
+    common = dict(
+        only_filelist="chap1.xhtml, chap2.xhtml",
+        exclude_filelist="cover.xhtml",
+        context_mode=context_mode,
+    )
+    translate_cmd = gui.build_translate_command(
+        "python",
+        "/books/novel.epub",
+        engine,
+        "pt-br",
+        **common,
+    )
+    plan_cmd = gui.build_plan_dry_run_command(
+        "python",
+        "/books/novel.epub",
+        engine=engine,
+        lang="pt-br",
+        **common,
+    )
+    t_args = _extract_filter_and_context_args(translate_cmd)
+    p_args = _extract_filter_and_context_args(plan_cmd)
+    assert t_args == p_args
+    assert t_args["--only_filelist"] == "chap1.xhtml,chap2.xhtml"
+    assert t_args["--exclude_filelist"] == "cover.xhtml"
+    if expected_ctx is None:
+        assert "--use_context" not in t_args
+    else:
+        assert t_args["--use_context"] == expected_ctx
+
+    # Session mode must never combine with --parallel-workers
+    if expected_ctx == "session":
+        assert "--parallel-workers" not in translate_cmd
+
+
+def test_build_translate_command_omits_context_when_batch_api_enabled_and_filters_on_non_epub():
+    claude_batch = gui.build_translate_command(
+        "python",
+        "/books/novel.epub",
+        "Claude (Anthropic API Key)",
+        "pt-br",
+        batch_api=True,
+        context_mode="session",
+        exclude_filelist="cover.xhtml",
+    )
+    claude_plan = gui.build_plan_dry_run_command(
+        "python",
+        "/books/novel.epub",
+        engine="Claude (Anthropic API Key)",
+        lang="pt-br",
+        batch_api=True,
+        context_mode="session",
+        exclude_filelist="cover.xhtml",
+    )
+    assert "--batch-api" in claude_batch
+    assert "--use_context" not in claude_batch
+    assert _extract_filter_and_context_args(
+        claude_batch
+    ) == _extract_filter_and_context_args(claude_plan)
+
+    txt_cmd = gui.build_translate_command(
+        "python",
+        "/books/notes.txt",
+        "OpenAI (API Key)",
+        "pt-br",
+        only_filelist="chap1.xhtml",
+        exclude_filelist="cover.xhtml",
+        context_mode="window",
+    )
+    assert "--only_filelist" not in txt_cmd
+    assert "--exclude_filelist" not in txt_cmd
+    assert txt_cmd[txt_cmd.index("--use_context") + 1] == "window"
+
+
+def test_inspect_epub_chapters_and_filter_arg_helpers():
+    src_epub = ROOT / "test_books" / "Liber_Esther.epub"
+    chapters = gui.inspect_epub_chapters(str(src_epub))
+    file_names = [ch.file_name for ch in chapters]
+    assert len(file_names) == 4
+    assert file_names[0] == "wrap0000.html"
+    assert "4962171967614233750_826-0.txt.html" in file_names
+
+    # All selected -> both empty
+    assert gui.compute_chapter_filter_args(file_names, file_names) == ("", "")
+
+    # Majority selected (3 of 4) -> shorter exclude_filelist
+    only_csv, exclude_csv = gui.compute_chapter_filter_args(file_names, file_names[1:])
+    assert only_csv == ""
+    assert exclude_csv == "wrap0000.html"
+    assert (
+        gui.resolve_selected_chapters(
+            file_names, only_filelist=only_csv, exclude_filelist=exclude_csv
+        )
+        == file_names[1:]
+    )
+
+    # Half or fewer selected (1 of 4) -> only_filelist
+    only_csv2, exclude_csv2 = gui.compute_chapter_filter_args(
+        file_names, [file_names[1]]
+    )
+    assert only_csv2 == file_names[1]
+    assert exclude_csv2 == ""
+    assert gui.resolve_selected_chapters(
+        file_names, only_filelist=only_csv2, exclude_filelist=exclude_csv2
+    ) == [file_names[1]]
+
+
+def test_epub_chapter_picker_dialog_and_multi_book_scoping(
+    gui_app, tmp_path, monkeypatch
+):
+    src_epub = ROOT / "test_books" / "Liber_Esther.epub"
+    book_a = tmp_path / "book_a.epub"
+    book_b = tmp_path / "book_b.epub"
+    shutil.copy2(src_epub, book_a)
+    shutil.copy2(src_epub, book_b)
+
+    gui_app.book_queue = [
+        {"path": str(book_a), "status": gui.STATUS_PENDENTE, "percent": None},
+        {"path": str(book_b), "status": gui.STATUS_PENDENTE, "percent": None},
+    ]
+    gui_app._refresh_queue_view()
+    gui_app.queue_listbox.selection_clear(0, tk.END)
+    gui_app.queue_listbox.selection_set(0)
+    gui_app._sync_queue_toolbar_state()
+    gui_app.update()
+
+    assert str(gui_app.btn_epub_chapters.cget("state")) == tk.NORMAL
+    assert gui_app.chapter_filter_badge_lbl.cget("text") == "Todos os capítulos"
+
+    chapters = gui.inspect_epub_chapters(str(book_a))
+    dlg = gui.EpubChapterPickerDialog(gui_app, str(book_a), chapters=chapters)
+    try:
+        dlg.update()
+        assert dlg.summary_lbl.cget("text") == "4/4 capítulos"
+
+        # Clear all disables Apply and shows validation error
+        dlg.clear_all()
+        assert str(dlg.btn_apply.cget("state")) == tk.DISABLED
+        assert "Selecione ao menos 1" in dlg.error_lbl.cget("text")
+
+        # Invert selects all again, then uncheck cover wrapper
+        dlg.invert_selection()
+        assert str(dlg.btn_apply.cget("state")) == tk.NORMAL
+        dlg.chapter_vars["wrap0000.html"].set(False)
+        dlg._update_summary()
+        assert dlg.summary_lbl.cget("text") == "3/4 capítulos"
+
+        dlg._apply()
+        assert dlg.result == ("", "wrap0000.html", 3, 4)
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+    only_csv, exclude_csv, sel_cnt, tot_cnt = dlg.result
+    gui_app._apply_chapter_filter_for_book(
+        str(book_a), only_csv, exclude_csv, selected_count=sel_cnt, total_count=tot_cnt
+    )
+    gui_app.update()
+
+    assert gui_app.only_filelist_var.get() == ""
+    assert gui_app.exclude_filelist_var.get() == "wrap0000.html"
+    assert gui_app.chapter_filter_badge_lbl.cget("text") == "3/4 capítulos"
+    assert str(gui_app.btn_epub_chapters_clear.cget("state")) == tk.NORMAL
+
+    # Switching selection to book_b must NOT carry book_a's chapter filter
+    gui_app.queue_listbox.selection_clear(0, tk.END)
+    gui_app.queue_listbox.selection_set(1)
+    gui_app._sync_queue_toolbar_state()
+    gui_app.update()
+    assert gui_app.only_filelist_var.get() == ""
+    assert gui_app.exclude_filelist_var.get() == ""
+    assert gui_app.chapter_filter_badge_lbl.cget("text") == "Todos os capítulos"
+
+    # Running CLI commands for book_a vs book_b applies filter ONLY to book_a
+    captured_cmds = []
+    monkeypatch.setattr(
+        gui_app,
+        "_run_process",
+        lambda cmd, _idx: (captured_cmds.append(cmd) or (True, None)),
+    )
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.context_mode_var.set("session")
+    run_cfg = gui_app._build_run_config()
+
+    gui_app._run_cli_book(
+        str(book_a), run_cfg.engine, run_cfg.lang, "sk-test", 0, run_config=run_cfg
+    )
+    gui_app._run_cli_book(
+        str(book_b), run_cfg.engine, run_cfg.lang, "sk-test", 1, run_config=run_cfg
+    )
+
+    assert len(captured_cmds) == 2
+    assert (
+        captured_cmds[0][captured_cmds[0].index("--exclude_filelist") + 1]
+        == "wrap0000.html"
+    )
+    assert captured_cmds[0][captured_cmds[0].index("--use_context") + 1] == "session"
+    assert "--exclude_filelist" not in captured_cmds[1]
+    assert "--only_filelist" not in captured_cmds[1]
+    assert captured_cmds[1][captured_cmds[1].index("--use_context") + 1] == "session"

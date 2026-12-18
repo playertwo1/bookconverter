@@ -1142,6 +1142,7 @@ def test_load_saved_prefs_defaults_and_corrupted_fallback(tmp_path):
         "prompt_arg": "",
         "test_num": 10,
         "batch_api": False,
+        "context_mode": "",
     }
     assert gui.GDRIVE_FOLDER_ID == ""
 
@@ -1210,6 +1211,7 @@ def test_save_and_load_prefs_roundtrip(tmp_path):
         "prompt_arg": "",
         "test_num": 10,
         "batch_api": False,
+        "context_mode": "",
     }
 
 
