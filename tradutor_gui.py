@@ -35,6 +35,7 @@ from book_maker.gui_commands import (  # noqa: E402
     parse_plan_dry_run_output as parse_plan_dry_run_output,
 )
 from book_maker.gui_dialogs import (  # noqa: E402
+    EpubChapterPickerDialog as EpubChapterPickerDialog,
     PdfEpubDialog as PdfEpubDialog,
     PlanPreviewDialog as PlanPreviewDialog,
     PromptEditorDialog as PromptEditorDialog,
@@ -55,6 +56,11 @@ from book_maker.gui_state import (  # noqa: E402
     ACTION_BTN_STOP_BG as ACTION_BTN_STOP_BG,
     ACTION_BTN_STOP_FG as ACTION_BTN_STOP_FG,
     API_KEY_PROVIDERS as API_KEY_PROVIDERS,
+    CONTEXT_MODE_LABELS as CONTEXT_MODE_LABELS,
+    CONTEXT_MODE_OFF as CONTEXT_MODE_OFF,
+    CONTEXT_MODE_SESSION as CONTEXT_MODE_SESSION,
+    CONTEXT_MODE_VALUES as CONTEXT_MODE_VALUES,
+    CONTEXT_MODE_WINDOW as CONTEXT_MODE_WINDOW,
     DEFAULT_GUI_PREFS as DEFAULT_GUI_PREFS,
     DEFAULT_MODELS as DEFAULT_MODELS,
     ENGINE_MODELS as ENGINE_MODELS,
@@ -78,7 +84,9 @@ from book_maker.gui_state import (  # noqa: E402
     STATUS_TRADUZINDO as STATUS_TRADUZINDO,
     STOP_NOTES as STOP_NOTES,
     STOP_PREFIX as STOP_PREFIX,
+    VALID_CONTEXT_MODES as VALID_CONTEXT_MODES,
     VALID_EFFORTS as VALID_EFFORTS,
+    EpubChapterInfo as EpubChapterInfo,
     RunConfig as RunConfig,
     _PROMPT_SECTIONS as _PROMPT_SECTIONS,
     _UNSET as _UNSET,
@@ -87,19 +95,27 @@ from book_maker.gui_state import (  # noqa: E402
     _format_error_note as _format_error_note,
     _infer_provider_from_key as _infer_provider_from_key,
     active_env_key_name as active_env_key_name,
+    available_context_modes as available_context_modes,
     checkpoint_path_for as checkpoint_path_for,
     clamp_test_num as clamp_test_num,
+    compute_chapter_filter_args as compute_chapter_filter_args,
+    context_mode_label as context_mode_label,
     engine_capabilities as engine_capabilities,
     engine_to_api_format as engine_to_api_format,
+    format_chapter_filter_badge as format_chapter_filter_badge,
     format_queue_item as format_queue_item,
     format_queue_summary as format_queue_summary,
+    inspect_epub_chapters as inspect_epub_chapters,
     is_epub_path as is_epub_path,
+    normalize_context_mode as normalize_context_mode,
     parse_stop_status as parse_stop_status,
     pdf_epub_item_settings as pdf_epub_item_settings,
     pdf_epub_label as pdf_epub_label,
     queue_item_label as queue_item_label,
+    resolve_context_mode_for_engine as resolve_context_mode_for_engine,
     resolve_plan_preview_target as resolve_plan_preview_target,
     resolve_prompt_arg as resolve_prompt_arg,
+    resolve_selected_chapters as resolve_selected_chapters,
     runnable_statuses as runnable_statuses,
     validate_glossary_file as validate_glossary_file,
     validate_prompt_input as validate_prompt_input,
@@ -227,6 +243,9 @@ def build_translate_command(
     glossary_auto=False,
     prompt_arg=None,
     batch_api=False,
+    only_filelist=None,
+    exclude_filelist=None,
+    context_mode=None,
 ):
     return _gui_commands.build_translate_command(
         python_exe,
@@ -247,6 +266,9 @@ def build_translate_command(
         glossary_auto=glossary_auto,
         prompt_arg=prompt_arg,
         batch_api=batch_api,
+        only_filelist=only_filelist,
+        exclude_filelist=exclude_filelist,
+        context_mode=context_mode,
         base_dir=BASE_DIR,
     )
 
@@ -1055,7 +1077,7 @@ class TranslatorApp(tk.Tk):
             glossary_col,
             text="Anthropic Batch API (--batch-api, -50%)",
             variable=self.batch_api_var,
-            command=self._save_prefs,
+            command=self._on_batch_api_toggle,
             anchor="w",
             justify=tk.LEFT,
             wraplength=260,
@@ -1072,7 +1094,7 @@ class TranslatorApp(tk.Tk):
             glossary_col, self.batch_api_chk, padding=28, min_wrap=140
         )
 
-        # Coluna direita: Prompt Personalizado + Amostra (paragrafos)
+        # Coluna direita: Prompt Personalizado + Amostra (paragrafos) + Contexto
         prompt_col = ttk.Frame(quality_frame)
         prompt_col.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
         ttk.Label(prompt_col, text="Prompt Personalizado (--prompt):").pack(anchor=tk.W)
@@ -1123,6 +1145,63 @@ class TranslatorApp(tk.Tk):
         )
         self.sample_count_spin.pack(side=tk.LEFT, padx=(6, 0))
 
+        self._syncing_context_var = False
+        initial_context_mode = normalize_context_mode(saved_prefs.get("context_mode"))
+        self.context_mode_var = tk.StringVar(value=initial_context_mode)
+        self.context_mode_label_var = tk.StringVar(
+            value=context_mode_label(initial_context_mode)
+        )
+        context_row = ttk.Frame(prompt_col)
+        context_row.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(context_row, text="Contexto (--use_context):").pack(anchor=tk.W)
+        self.context_mode_combo = ttk.Combobox(
+            context_row,
+            textvariable=self.context_mode_label_var,
+            values=[CONTEXT_MODE_LABELS[m] for m in VALID_CONTEXT_MODES],
+            state="readonly",
+            width=16,
+        )
+        self.context_mode_combo.pack(fill=tk.X, pady=(2, 0))
+        self.context_mode_combo.bind(
+            "<<ComboboxSelected>>", self._on_context_combo_selected
+        )
+        self.context_mode_var.trace_add("write", self._on_context_mode_var_change)
+
+        # Selecao de capitulos EPUB (escopada ao livro EPUB selecionado na fila)
+        self.only_filelist_var = tk.StringVar(value="")
+        self.exclude_filelist_var = tk.StringVar(value="")
+        self._chapter_filters = {}
+        self._active_chapter_book = None
+        self._chapter_picker_dialog = None
+
+        chapter_row = ttk.Frame(quality_frame)
+        chapter_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.btn_epub_chapters = ttk.Button(
+            chapter_row,
+            text="Cap\u00edtulos (EPUB)...",
+            command=self.open_chapter_picker,
+            state=tk.DISABLED,
+        )
+        self.btn_epub_chapters.pack(side=tk.LEFT)
+        self.btn_epub_chapters_clear = ttk.Button(
+            chapter_row,
+            text="Limpar",
+            command=self._clear_chapter_filter,
+            state=tk.DISABLED,
+        )
+        self.btn_epub_chapters_clear.pack(side=tk.LEFT, padx=(4, 0))
+        self.chapter_filter_badge_lbl = ttk.Label(
+            chapter_row,
+            text="Todos os cap\u00edtulos",
+            foreground="#555555",
+            font=("Segoe UI", 8),
+        )
+        self.chapter_filter_badge_lbl.pack(side=tk.LEFT, padx=(8, 0))
+        self._chapter_picker_tooltip = WidgetTooltip(
+            self.btn_epub_chapters,
+            "Adicione um arquivo EPUB \u00e0 fila para selecionar cap\u00edtulos.",
+        )
+
         self.quality_compat_lbl = ttk.Label(
             quality_frame,
             text="",
@@ -1131,7 +1210,7 @@ class TranslatorApp(tk.Tk):
             justify=tk.LEFT,
         )
         self.quality_compat_lbl.grid(
-            row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0)
+            row=3, column=0, columnspan=2, sticky="ew", pady=(4, 0)
         )
         self._bind_dynamic_wrap(quality_frame, self.quality_compat_lbl)
 
@@ -1703,6 +1782,256 @@ class TranslatorApp(tk.Tk):
             msg = "Placeholder {text} v\u00e1lido"
         lbl.configure(text=msg, foreground="#1b6e2d")
 
+    def _on_batch_api_toggle(self):
+        TranslatorApp._save_prefs(self)
+        TranslatorApp._update_quality_controls_for_engine(self)
+
+    def _on_context_combo_selected(self, _event=None):
+        if getattr(self, "_syncing_context_var", False):
+            return
+        label = (
+            self.context_mode_label_var.get()
+            if hasattr(self, "context_mode_label_var")
+            else ""
+        )
+        canonical = normalize_context_mode(label)
+        self._syncing_context_var = True
+        try:
+            if hasattr(self, "context_mode_var"):
+                self.context_mode_var.set(canonical)
+            if hasattr(self, "context_mode_label_var"):
+                self.context_mode_label_var.set(context_mode_label(canonical))
+        finally:
+            self._syncing_context_var = False
+        TranslatorApp._save_prefs(self)
+
+    def _on_context_mode_var_change(self, *_args):
+        if getattr(self, "_syncing_context_var", False):
+            return
+        raw = self.context_mode_var.get() if hasattr(self, "context_mode_var") else ""
+        canonical = normalize_context_mode(raw)
+        self._syncing_context_var = True
+        try:
+            if raw != canonical and hasattr(self, "context_mode_var"):
+                self.context_mode_var.set(canonical)
+            if hasattr(self, "context_mode_label_var"):
+                self.context_mode_label_var.set(context_mode_label(canonical))
+        finally:
+            self._syncing_context_var = False
+        TranslatorApp._save_prefs(self)
+
+    def _chapter_filter_key(self, book_path):
+        return os.path.normpath(str(book_path or "").strip()) if book_path else ""
+
+    def _apply_chapter_filter_for_book(
+        self, book_path, only_csv, exclude_csv, selected_count=0, total_count=0
+    ):
+        key = TranslatorApp._chapter_filter_key(self, book_path)
+        filters = getattr(self, "_chapter_filters", None)
+        if filters is None:
+            filters = {}
+            self._chapter_filters = filters
+        if key:
+            if only_csv or exclude_csv:
+                filters[key] = {
+                    "only": only_csv,
+                    "exclude": exclude_csv,
+                    "selected": int(selected_count or 0),
+                    "total": int(total_count or 0),
+                }
+            else:
+                filters.pop(key, None)
+        if hasattr(self, "only_filelist_var"):
+            self.only_filelist_var.set(only_csv)
+        if hasattr(self, "exclude_filelist_var"):
+            self.exclude_filelist_var.set(exclude_csv)
+        TranslatorApp._sync_chapter_picker_state(self)
+
+    def _resolve_chapter_filter_for_run(self, book_path, run_config=None):
+        """Resolve (only_filelist, exclude_filelist) escopado ao livro EPUB em execucao."""
+        if not is_epub_path(book_path):
+            return None, None
+        key = TranslatorApp._chapter_filter_key(self, book_path)
+        filters = getattr(self, "_chapter_filters", None) or {}
+        if key in filters:
+            entry = filters[key]
+            return entry.get("only") or None, entry.get("exclude") or None
+        active_book = getattr(self, "_active_chapter_book", None)
+        # Se ha filtros escopados ou o livro ativo e outro EPUB, nunca vazar
+        # nomes internos de um livro para outro livro da fila.
+        if active_book and active_book != key:
+            return None, None
+        if filters and key not in filters:
+            return None, None
+        if run_config is not None:
+            return (
+                run_config.only_filelist or None,
+                run_config.exclude_filelist or None,
+            )
+        only_val = (
+            self.only_filelist_var.get().strip()
+            if hasattr(self, "only_filelist_var")
+            else ""
+        )
+        exclude_val = (
+            self.exclude_filelist_var.get().strip()
+            if hasattr(self, "exclude_filelist_var")
+            else ""
+        )
+        return only_val or None, exclude_val or None
+
+    def _clear_chapter_filter(self):
+        target_key = getattr(self, "_active_chapter_book", None)
+        if target_key and hasattr(self, "_chapter_filters"):
+            self._chapter_filters.pop(target_key, None)
+        if hasattr(self, "only_filelist_var"):
+            self.only_filelist_var.set("")
+        if hasattr(self, "exclude_filelist_var"):
+            self.exclude_filelist_var.set("")
+        TranslatorApp._sync_chapter_picker_state(self)
+
+    def _sync_chapter_picker_state(self):
+        btn = getattr(self, "btn_epub_chapters", None)
+        btn_clear = getattr(self, "btn_epub_chapters_clear", None)
+        badge = getattr(self, "chapter_filter_badge_lbl", None)
+        tooltip = getattr(self, "_chapter_picker_tooltip", None)
+        if btn is None and badge is None and tooltip is None:
+            return
+
+        busy = bool(
+            getattr(self, "_controls_locked", False)
+            or getattr(self, "queue_running", False)
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
+        )
+        queue_items = getattr(self, "book_queue", ())
+        listbox = getattr(self, "queue_listbox", None)
+        raw_sel = (
+            listbox.curselection()
+            if listbox is not None and hasattr(listbox, "curselection")
+            else ()
+        )
+        target, reason = resolve_plan_preview_target(queue_items, raw_sel)
+        target_key = (
+            TranslatorApp._chapter_filter_key(self, target["path"])
+            if target is not None
+            else None
+        )
+        prev_book = getattr(self, "_active_chapter_book", None)
+        filters = getattr(self, "_chapter_filters", None) or {}
+
+        if target_key != prev_book:
+            self._active_chapter_book = target_key
+            if target_key and target_key in filters:
+                entry = filters[target_key]
+                if hasattr(self, "only_filelist_var"):
+                    self.only_filelist_var.set(entry.get("only", ""))
+                if hasattr(self, "exclude_filelist_var"):
+                    self.exclude_filelist_var.set(entry.get("exclude", ""))
+            else:
+                if hasattr(self, "only_filelist_var"):
+                    self.only_filelist_var.set("")
+                if hasattr(self, "exclude_filelist_var"):
+                    self.exclude_filelist_var.set("")
+
+        entry = filters.get(target_key) if target_key else None
+        has_filter = bool(entry and (entry.get("only") or entry.get("exclude")))
+
+        if btn is not None:
+            btn.configure(
+                state=tk.NORMAL if (target is not None and not busy) else tk.DISABLED
+            )
+        if btn_clear is not None:
+            btn_clear.configure(
+                state=tk.NORMAL if (has_filter and not busy) else tk.DISABLED
+            )
+        if badge is not None:
+            if target is None:
+                badge.configure(text="Todos os cap\u00edtulos", foreground="#555555")
+            elif has_filter:
+                badge.configure(
+                    text=format_chapter_filter_badge(
+                        entry.get("selected", 0), entry.get("total", 0)
+                    ),
+                    foreground="#005cba",
+                )
+            else:
+                badge.configure(text="Todos os cap\u00edtulos", foreground="#555555")
+        if tooltip is not None:
+            if busy:
+                tooltip.set_text("Aguarde o processo atual terminar.")
+            elif target is not None:
+                tooltip.set_text(
+                    "Selecionar cap\u00edtulos para traduzir em "
+                    f"{os.path.basename(target['path'])}"
+                )
+            else:
+                tooltip.set_text(
+                    reason
+                    or "Adicione um arquivo EPUB \u00e0 fila para selecionar cap\u00edtulos."
+                )
+
+    def open_chapter_picker(self):
+        if (
+            getattr(self, "_controls_locked", False)
+            or getattr(self, "queue_running", False)
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
+        ):
+            return
+        listbox = getattr(self, "queue_listbox", None)
+        raw_sel = (
+            listbox.curselection()
+            if listbox is not None and hasattr(listbox, "curselection")
+            else ()
+        )
+        target, reason = resolve_plan_preview_target(
+            getattr(self, "book_queue", ()), raw_sel
+        )
+        if target is None:
+            messagebox.showinfo("Cap\u00edtulos (EPUB)", reason)
+            return
+        book_path = target["path"]
+        try:
+            chapters = inspect_epub_chapters(book_path)
+        except Exception as err:
+            messagebox.showerror(
+                "Cap\u00edtulos (EPUB)",
+                f"N\u00e3o foi poss\u00edvel ler os cap\u00edtulos do EPUB:\n{err}",
+            )
+            return
+        only_val = (
+            self.only_filelist_var.get().strip()
+            if hasattr(self, "only_filelist_var")
+            else ""
+        )
+        exclude_val = (
+            self.exclude_filelist_var.get().strip()
+            if hasattr(self, "exclude_filelist_var")
+            else ""
+        )
+        dlg = EpubChapterPickerDialog(
+            self,
+            book_path,
+            chapters=chapters,
+            only_filelist=only_val,
+            exclude_filelist=exclude_val,
+        )
+        self._chapter_picker_dialog = dlg
+        self.wait_window(dlg)
+        if dlg.result is not None:
+            only_csv, exclude_csv, selected_count, total_count = dlg.result
+            TranslatorApp._apply_chapter_filter_for_book(
+                self,
+                book_path,
+                only_csv,
+                exclude_csv,
+                selected_count=selected_count,
+                total_count=total_count,
+            )
+
     def _update_quality_controls_for_engine(self, engine=None):
         if engine is None:
             engine = self.engine_var.get() if hasattr(self, "engine_var") else ""
@@ -1737,6 +2066,42 @@ class TranslatorApp(tk.Tk):
                 state=tk.NORMAL if (caps["batch_api"] and not locked) else tk.DISABLED
             )
 
+        batch_active = bool(
+            caps["batch_api"]
+            and hasattr(self, "batch_api_var")
+            and self.batch_api_var.get()
+        )
+        context_combo = getattr(self, "context_mode_combo", None)
+        if context_combo is not None:
+            allowed_modes = available_context_modes(engine)
+            context_combo.configure(
+                values=[CONTEXT_MODE_LABELS[m] for m in allowed_modes]
+            )
+            current_ctx = (
+                normalize_context_mode(self.context_mode_var.get())
+                if hasattr(self, "context_mode_var")
+                else CONTEXT_MODE_OFF
+            )
+            if current_ctx not in allowed_modes:
+                self._syncing_context_var = True
+                try:
+                    if hasattr(self, "context_mode_var"):
+                        self.context_mode_var.set(CONTEXT_MODE_OFF)
+                    if hasattr(self, "context_mode_label_var"):
+                        self.context_mode_label_var.set(
+                            context_mode_label(CONTEXT_MODE_OFF)
+                        )
+                finally:
+                    self._syncing_context_var = False
+            elif hasattr(self, "context_mode_label_var"):
+                self._syncing_context_var = True
+                try:
+                    self.context_mode_label_var.set(context_mode_label(current_ctx))
+                finally:
+                    self._syncing_context_var = False
+            ctx_enabled = caps["context"] and not batch_active and not locked
+            context_combo.configure(state="readonly" if ctx_enabled else tk.DISABLED)
+
         sample_spin = getattr(self, "sample_count_spin", None)
         if sample_spin is not None:
             sample_spin.configure(
@@ -1759,28 +2124,34 @@ class TranslatorApp(tk.Tk):
         if compat_lbl is not None:
             if caps["is_antigravity"]:
                 compat_lbl.configure(
-                    text="Antigravity CLI n\u00e3o suporta gloss\u00e1rio, prompt personalizado nem pr\u00e9via de amostra."
+                    text="Antigravity CLI n\u00e3o suporta gloss\u00e1rio, prompt personalizado, contexto nem pr\u00e9via de amostra."
                 )
             elif caps["is_google"]:
                 compat_lbl.configure(
-                    text="Google Tradutor n\u00e3o suporta gloss\u00e1rio nem prompt personalizado."
+                    text="Google Tradutor n\u00e3o suporta gloss\u00e1rio, prompt personalizado nem contexto."
                 )
             elif caps["batch_api"]:
-                compat_lbl.configure(
-                    text="Claude suporta prompt personalizado e Anthropic Batch API (50% de desconto); gloss\u00e1rio dispon\u00edvel em OpenAI e Codex."
-                )
+                if batch_active:
+                    compat_lbl.configure(
+                        text="Claude Batch API (-50%) desativa o contexto (--use_context); gloss\u00e1rio dispon\u00edvel em OpenAI e Codex."
+                    )
+                else:
+                    compat_lbl.configure(
+                        text="Claude suporta prompt personalizado, contexto e Anthropic Batch API (50% de desconto); gloss\u00e1rio dispon\u00edvel em OpenAI e Codex."
+                    )
             elif not caps["glossary"]:
                 compat_lbl.configure(
-                    text="Este motor suporta prompt personalizado; gloss\u00e1rio dispon\u00edvel em OpenAI e Codex."
+                    text="Este motor suporta prompt personalizado e contexto (janela anterior); gloss\u00e1rio dispon\u00edvel em OpenAI e Codex."
                 )
             else:
                 compat_lbl.configure(
-                    text="Gloss\u00e1rio e prompt personalizado dispon\u00edveis para este motor."
+                    text="Gloss\u00e1rio, prompt personalizado e contexto dispon\u00edveis para este motor."
                 )
 
         TranslatorApp._update_glossary_status(self)
         TranslatorApp._update_prompt_status(self)
         TranslatorApp._update_sample_button_label(self)
+        TranslatorApp._sync_chapter_picker_state(self)
 
     def _set_action_button_state(self, btn, enabled, *, active_bg, active_fg):
         if btn is None:
@@ -1854,6 +2225,7 @@ class TranslatorApp(tk.Tk):
 
     def _sync_queue_toolbar_state(self):
         TranslatorApp._sync_plan_preview_button_state(self)
+        TranslatorApp._sync_chapter_picker_state(self)
         if not getattr(self, "_queue_action_buttons", None):
             return
         locked = bool(
@@ -1993,6 +2365,9 @@ class TranslatorApp(tk.Tk):
                 "btn_prompt_edit",
                 "batch_api_chk",
                 "sample_count_spin",
+                "context_mode_combo",
+                "btn_epub_chapters",
+                "btn_epub_chapters_clear",
             ):
                 widget = getattr(self, attr, None)
                 if widget is not None:
@@ -2005,11 +2380,13 @@ class TranslatorApp(tk.Tk):
                 active_fg=ACTION_BTN_SAMPLE_FG,
             )
             TranslatorApp._sync_plan_preview_button_state(self)
+            TranslatorApp._sync_chapter_picker_state(self)
         else:
             on_engine_change = getattr(self, "on_engine_change", None)
             if callable(on_engine_change):
                 on_engine_change()
             TranslatorApp._sync_plan_preview_button_state(self)
+            TranslatorApp._sync_chapter_picker_state(self)
 
     def _set_progress_bar(self, *, mode="determinate", value=0, running=False):
         bar = getattr(self, "progress_bar", None)
@@ -2081,7 +2458,7 @@ class TranslatorApp(tk.Tk):
             only_filelist=_get_str("only_filelist_var", ""),
             exclude_filelist=_get_str("exclude_filelist_var", ""),
             exclude_translate_tags=_get_str("exclude_translate_tags_var", ""),
-            context_mode=_get_str("context_mode_var", ""),
+            context_mode=normalize_context_mode(_get_str("context_mode_var", "")),
             accumulated_num=_get_opt_int("accumulated_num_var"),
             max_batch_units=_get_opt_int("max_batch_units_var"),
         )
@@ -2173,6 +2550,13 @@ class TranslatorApp(tk.Tk):
                 return
             if self.queue_running or getattr(self, "queue_checking", False):
                 return
+        removed_keys = {
+            TranslatorApp._chapter_filter_key(self, item.get("path", ""))
+            for item in selected_items
+        }
+        if hasattr(self, "_chapter_filters"):
+            for key in removed_keys:
+                self._chapter_filters.pop(key, None)
         self.book_queue = [
             item for i, item in enumerate(self.book_queue) if i not in selected
         ]
@@ -2227,6 +2611,9 @@ class TranslatorApp(tk.Tk):
             ),
             "batch_api": bool(
                 self.batch_api_var.get() if hasattr(self, "batch_api_var") else False
+            ),
+            "context_mode": normalize_context_mode(
+                _str_val("context_mode_var", DEFAULT_GUI_PREFS["context_mode"])
             ),
         }
 
@@ -2283,6 +2670,13 @@ class TranslatorApp(tk.Tk):
         if not messagebox.askyesno("Confirmar", prompt, default=messagebox.NO):
             return
         self.book_queue = []
+        if hasattr(self, "_chapter_filters"):
+            self._chapter_filters.clear()
+        self._active_chapter_book = None
+        if hasattr(self, "only_filelist_var"):
+            self.only_filelist_var.set("")
+        if hasattr(self, "exclude_filelist_var"):
+            self.exclude_filelist_var.set("")
         TranslatorApp._sync_pause_state(self)
         save_queue_state(self.book_queue)
         self._refresh_queue_view()
@@ -3808,6 +4202,10 @@ class TranslatorApp(tk.Tk):
                 text=f"Executando amostra ({test_num} par\u00e1grafos): {os.path.basename(book_path)}"
             )
 
+        sample_only, sample_exclude = TranslatorApp._resolve_chapter_filter_for_run(
+            self, book_path, run_config=run_config
+        )
+
         def work():
             finished_queued = False
             try:
@@ -3829,6 +4227,9 @@ class TranslatorApp(tk.Tk):
                     glossary_auto=run_config.glossary_auto,
                     prompt_arg=run_config.prompt_arg or None,
                     batch_api=False,
+                    only_filelist=sample_only,
+                    exclude_filelist=sample_exclude,
+                    context_mode=run_config.context_mode or None,
                 )
                 self.log(
                     f"\n[AMOSTRA {test_num} PAR\u00c1GRAFOS] {' '.join(pej.redact_command(cmd))}\n\n"
@@ -4225,6 +4626,7 @@ class TranslatorApp(tk.Tk):
             glossary_auto = run_config.glossary_auto
             prompt_arg = run_config.prompt_arg or None
             batch_api = run_config.batch_api
+            context_mode = run_config.context_mode or None
         else:
             resume_wanted = self.resume_var.get()
             single_mode = self.single_var.get()
@@ -4248,6 +4650,15 @@ class TranslatorApp(tk.Tk):
                 if hasattr(self, "batch_api_var")
                 else False
             )
+            context_mode = (
+                normalize_context_mode(self.context_mode_var.get())
+                if hasattr(self, "context_mode_var")
+                else None
+            ) or None
+
+        only_filelist, exclude_filelist = TranslatorApp._resolve_chapter_filter_for_run(
+            self, book_path, run_config=run_config
+        )
 
         if has_checkpoint and resume_wanted:
             self.log(
@@ -4278,6 +4689,9 @@ class TranslatorApp(tk.Tk):
             glossary_auto=glossary_auto,
             prompt_arg=prompt_arg,
             batch_api=batch_api,
+            only_filelist=only_filelist,
+            exclude_filelist=exclude_filelist,
+            context_mode=context_mode,
         )
 
         self.log(f"Iniciando comando:\n{' '.join(pej.redact_command(cmd))}\n\n")

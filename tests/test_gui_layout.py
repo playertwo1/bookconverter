@@ -1089,3 +1089,112 @@ def test_log_console_sticky_autoscroll_and_jump_to_bottom(gui_app):
     gui_app._drain_log_queue()
     gui_app.update()
     assert gui_app.log_text.yview()[1] < 0.99
+
+
+def test_context_selector_and_chapter_picker_layout_and_engine_compatibility(gui_app):
+    # Fits cleanly inside opts_frame at 700x580 under 1.0x and 1.5x DPI scaling
+    base_scaling = float(gui_app.tk.call("tk", "scaling"))
+    try:
+        for scale_factor in (1.0, 1.5):
+            gui_app.tk.call("tk", "scaling", base_scaling * scale_factor)
+            gui_app.geometry("700x580")
+            gui_app.update()
+            opts_right = (
+                gui_app.opts_frame.winfo_rootx() + gui_app.opts_frame.winfo_width()
+            )
+            for widget in (
+                gui_app.context_mode_combo,
+                gui_app.btn_epub_chapters,
+                gui_app.btn_epub_chapters_clear,
+                gui_app.chapter_filter_badge_lbl,
+            ):
+                assert widget.winfo_width() > 0
+                assert widget.winfo_rootx() + widget.winfo_width() <= opts_right + 2
+    finally:
+        if gui_app.winfo_exists():
+            gui_app.tk.call("tk", "scaling", base_scaling)
+
+    # OpenAI: all 3 context options enabled
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    assert str(gui_app.context_mode_combo.cget("state")) == "readonly"
+    assert tuple(gui_app.context_mode_combo.cget("values")) == (
+        "Desativado",
+        "Janela anterior",
+        "Sessão",
+    )
+    gui_app.context_mode_var.set("session")
+    assert gui_app.context_mode_label_var.get() == "Sessão"
+
+    # Gemini: session unsupported -> downgraded to Desativado, only window allowed
+    gui_app.engine_var.set("Google Gemini API")
+    gui_app.on_engine_change()
+    assert str(gui_app.context_mode_combo.cget("state")) == "readonly"
+    assert tuple(gui_app.context_mode_combo.cget("values")) == (
+        "Desativado",
+        "Janela anterior",
+    )
+    assert gui_app.context_mode_var.get() == ""
+    assert gui_app.context_mode_label_var.get() == "Desativado"
+
+    # Google Tradutor: non-LLM -> context combobox disabled
+    gui_app.engine_var.set("Google Tradutor (Grátis / Sem API Key)")
+    gui_app.on_engine_change()
+    assert str(gui_app.context_mode_combo.cget("state")) == tk.DISABLED
+
+    # Antigravity: non-make_book -> context combobox disabled
+    gui_app.engine_var.set("Antigravity CLI (Agent / bbm-plan)")
+    gui_app.on_engine_change()
+    assert str(gui_app.context_mode_combo.cget("state")) == tk.DISABLED
+
+    # Claude with Batch API toggled on -> context combobox disabled
+    gui_app.engine_var.set("Claude (Anthropic API Key)")
+    gui_app.batch_api_var.set(False)
+    gui_app.on_engine_change()
+    assert str(gui_app.context_mode_combo.cget("state")) == "readonly"
+    gui_app.batch_api_var.set(True)
+    gui_app._on_batch_api_toggle()
+    assert str(gui_app.context_mode_combo.cget("state")) == tk.DISABLED
+    gui_app.batch_api_var.set(False)
+    gui_app._on_batch_api_toggle()
+    assert str(gui_app.context_mode_combo.cget("state")) == "readonly"
+
+
+def test_context_mode_persists_across_restart(monkeypatch, tmp_path):
+    prefs_file = tmp_path / ".gui_prefs.json"
+    keys_file = tmp_path / ".gui_keys.json"
+    monkeypatch.setattr(gui, "load_saved_queue", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_completed", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_key", lambda *a, **kw: "")
+    monkeypatch.setattr(gui, "load_saved_dir", lambda *a, **kw: str(tmp_path))
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "PREFS_FILE", str(prefs_file))
+    monkeypatch.setattr(gui, "KEYS_FILE", str(keys_file))
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / ".gui_config.txt"))
+
+    try:
+        app1 = gui.TranslatorApp()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+
+    try:
+        app1.engine_var.set("OpenAI (API Key)")
+        app1.on_engine_change()
+        app1.context_mode_label_var.set("Sessão")
+        app1._on_context_combo_selected()
+        assert app1.context_mode_var.get() == "session"
+        assert app1._build_run_config().context_mode == "session"
+    finally:
+        if app1.winfo_exists():
+            app1.destroy()
+
+    app2 = gui.TranslatorApp()
+    try:
+        app2.update()
+        assert app2.context_mode_var.get() == "session"
+        assert app2.context_mode_label_var.get() == "Sessão"
+        assert app2._build_run_config().context_mode == "session"
+    finally:
+        if app2.winfo_exists():
+            app2.destroy()
