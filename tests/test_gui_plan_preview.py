@@ -1,10 +1,14 @@
 """Testes unitarios e de integracao Tk para o botao e modal Ver Plano (--plan-dry-run)."""
 
 import shutil
+import subprocess
 import sys
+import threading
 import time
 import tkinter as tk
 from pathlib import Path
+from queue import Queue
+from types import SimpleNamespace
 
 import pytest
 
@@ -313,3 +317,329 @@ def test_start_plan_preview_zero_key_end_to_end_preserves_queue_status(
     finally:
         if dlg.winfo_exists():
             dlg.destroy()
+
+
+def _make_headless_plan_preview_app(book_path):
+    btn_run_cfg = {}
+    btn_stop_cfg = {}
+    progress_cfg = {}
+    logs = []
+    shown_results = []
+    app = SimpleNamespace(
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        plan_preview_running=False,
+        stop_requested=False,
+        pause_requested=False,
+        running_proc=None,
+        book_queue=[
+            {"path": str(book_path), "status": gui.STATUS_PENDENTE, "percent": None}
+        ],
+        completed_books=[],
+        engine_var=SimpleNamespace(get=lambda: "OpenAI (API Key)"),
+        lang_var=SimpleNamespace(get=lambda: "pt-br"),
+        key_var=SimpleNamespace(get=lambda: ""),
+        model_var=SimpleNamespace(get=lambda: ""),
+        prompt_var=SimpleNamespace(get=lambda: ""),
+        batch_api_var=SimpleNamespace(get=lambda: False),
+        btn_run=SimpleNamespace(configure=lambda **kw: btn_run_cfg.update(kw)),
+        btn_stop=SimpleNamespace(configure=lambda **kw: btn_stop_cfg.update(kw)),
+        progress_lbl=SimpleNamespace(configure=lambda **kw: progress_cfg.update(kw)),
+        log_queue=Queue(),
+        _append_log_text=logs.append,
+        _show_plan_preview_result=lambda p, s: shown_results.append((p, s)),
+        winfo_exists=lambda: False,
+    )
+    app.log = lambda text: app.log_queue.put(("log", text))
+    return app, btn_run_cfg, btn_stop_cfg, progress_cfg, logs, shown_results
+
+
+def test_stop_translation_cancels_active_plan_preview_and_guards_reentry(monkeypatch):
+    terminated = []
+    logs = []
+    stop_cfg = {}
+    progress_cfg = {}
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            assert stop_cfg.get("state") == gui.tk.DISABLED
+            terminated.append(True)
+
+    app = SimpleNamespace(
+        queue_running=False,
+        plan_preview_running=True,
+        stop_requested=False,
+        pause_requested=False,
+        running_proc=FakeProc(),
+        btn_stop=SimpleNamespace(configure=lambda **kw: stop_cfg.update(kw)),
+        progress_lbl=SimpleNamespace(configure=lambda **kw: progress_cfg.update(kw)),
+        log=logs.append,
+    )
+
+    asked = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda *a, **kw: asked.append((a, kw)) or True,
+    )
+
+    gui.TranslatorApp.stop_translation(app)
+    assert asked == []
+    assert app.stop_requested is True
+    assert stop_cfg["state"] == gui.tk.DISABLED
+    assert "Cancelando" in progress_cfg["text"]
+    assert terminated == [True]
+    assert any("CANCELADO" in line for line in logs)
+
+    # Re-entry guard: calling again does not terminate or log a second time
+    gui.TranslatorApp.stop_translation(app)
+    assert terminated == [True]
+    assert len(logs) == 1
+
+
+def test_start_plan_preview_cancel_suppresses_error_and_restores_controls(
+    tmp_path, monkeypatch
+):
+    book = tmp_path / "demo.epub"
+    book.write_bytes(b"epub")
+    app, btn_run_cfg, btn_stop_cfg, progress_cfg, logs, shown_results = (
+        _make_headless_plan_preview_app(book)
+    )
+
+    started = threading.Event()
+    terminated_ev = threading.Event()
+    errors = []
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+    )
+
+    class BlockingProc:
+        def __init__(self, *args, **kwargs):
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+            terminated_ev.set()
+
+        def communicate(self, timeout=None):
+            assert timeout == 180
+            started.set()
+            assert terminated_ev.wait(timeout=5.0)
+            return ("", None)
+
+    monkeypatch.setattr(gui.subprocess, "Popen", BlockingProc)
+
+    gui.TranslatorApp.start_plan_preview(app)
+    assert started.wait(timeout=5.0)
+    assert app.plan_preview_running is True
+    assert btn_stop_cfg.get("state") == gui.tk.NORMAL
+    assert btn_run_cfg.get("state") == gui.tk.DISABLED
+    assert isinstance(app.running_proc, BlockingProc)
+
+    gui.TranslatorApp.stop_translation(app)
+
+    deadline = time.monotonic() + 5.0
+    while (
+        app.plan_preview_running or app.running_proc is not None
+    ) and time.monotonic() < deadline:
+        gui.TranslatorApp._drain_log_queue(app)
+        time.sleep(0.01)
+
+    assert app.plan_preview_running is False
+    assert app.stop_requested is False
+    assert app.running_proc is None
+    assert btn_stop_cfg.get("state") == gui.tk.DISABLED
+    assert btn_run_cfg.get("state") == gui.tk.NORMAL
+    assert progress_cfg.get("text") == ""
+    assert errors == []
+    assert shown_results == []
+    assert any("CANCELADO" in chunk for chunk in logs)
+
+
+def test_start_plan_preview_timeout_terminates_process_and_reports_error(
+    tmp_path, monkeypatch
+):
+    book = tmp_path / "slow.epub"
+    book.write_bytes(b"epub")
+    app, btn_run_cfg, btn_stop_cfg, progress_cfg, logs, shown_results = (
+        _make_headless_plan_preview_app(book)
+    )
+
+    errors = []
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+    )
+
+    terminated = []
+    timeouts_seen = []
+
+    class TimeoutProc:
+        def __init__(self, cmd, **kwargs):
+            self.cmd = cmd
+            self.returncode = None
+            self.calls = 0
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            terminated.append(True)
+            self.returncode = -15
+
+        def communicate(self, timeout=None):
+            timeouts_seen.append(timeout)
+            self.calls += 1
+            if self.calls == 1:
+                raise subprocess.TimeoutExpired(self.cmd, timeout)
+            return ("partial output\n", None)
+
+    monkeypatch.setattr(gui.subprocess, "Popen", TimeoutProc)
+
+    gui.TranslatorApp.start_plan_preview(app)
+
+    deadline = time.monotonic() + 5.0
+    while (
+        app.plan_preview_running or app.running_proc is not None
+    ) and time.monotonic() < deadline:
+        gui.TranslatorApp._drain_log_queue(app)
+        time.sleep(0.01)
+
+    assert timeouts_seen[0] == 180
+    assert terminated == [True]
+    assert app.plan_preview_running is False
+    assert app.running_proc is None
+    assert btn_stop_cfg.get("state") == gui.tk.DISABLED
+    assert btn_run_cfg.get("state") == gui.tk.NORMAL
+    assert progress_cfg.get("text") == ""
+    assert shown_results == []
+    assert len(errors) == 1
+    assert "180s" in errors[0][1]
+    assert any("partial output" in chunk for chunk in logs)
+
+
+def test_on_close_prompts_and_terminates_active_plan_preview(monkeypatch):
+    saved_queue = []
+    saved_completed = []
+    destroyed = []
+    prompts = []
+    answer = {"value": False}
+
+    monkeypatch.setattr(
+        gui.messagebox,
+        "askyesno",
+        lambda title, msg, **kw: (prompts.append((title, msg, kw)), answer["value"])[1],
+    )
+    monkeypatch.setattr(gui, "save_queue_state", lambda q: saved_queue.append(list(q)))
+    monkeypatch.setattr(
+        gui, "save_completed_state", lambda c: saved_completed.append(list(c))
+    )
+
+    terminated = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            terminated.append(True)
+
+    app = SimpleNamespace(
+        queue_running=False,
+        sample_running=False,
+        plan_preview_running=True,
+        gdrive_uploading=True,
+        stop_requested=False,
+        pause_requested=False,
+        running_proc=FakeProc(),
+        book_queue=[{"path": "a.epub", "status": gui.STATUS_PENDENTE}],
+        completed_books=[],
+        destroy=lambda: destroyed.append(True),
+    )
+
+    # Declining keeps the window open and leaves the plan preview running
+    gui.TranslatorApp.on_close(app)
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Fechar aplicativo"
+    assert "pr\u00e9via do plano" in prompts[0][1].lower()
+    assert "Google Drive" in prompts[0][1]
+    assert prompts[0][2].get("default") == gui.messagebox.NO
+    assert terminated == []
+    assert app.stop_requested is False
+    assert saved_queue == []
+    assert saved_completed == []
+    assert destroyed == []
+
+    # Confirming terminates the child process, saves state, and destroys the window
+    answer["value"] = True
+    gui.TranslatorApp.on_close(app)
+    assert len(prompts) == 2
+    assert terminated == [True]
+    assert app.stop_requested is True
+    assert len(saved_queue) == 1
+    assert len(saved_completed) == 1
+    assert destroyed == [True]
+
+
+def test_start_plan_preview_cancel_end_to_end_via_stop_button(
+    gui_app, tmp_path, monkeypatch
+):
+    book = tmp_path / "slow_book.epub"
+    book.write_bytes(b"epub")
+    errors = []
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+    )
+    monkeypatch.setattr(
+        gui,
+        "build_plan_dry_run_command",
+        lambda *_a, **_kw: [sys.executable, "-c", "import time; time.sleep(30)"],
+    )
+
+    gui_app.book_queue = [
+        {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app._refresh_queue_view()
+    gui_app.queue_listbox.selection_set(0)
+    gui_app._sync_queue_toolbar_state()
+    gui_app.update()
+
+    gui_app.start_plan_preview()
+
+    spawn_deadline = time.monotonic() + 5.0
+    while gui_app.running_proc is None and time.monotonic() < spawn_deadline:
+        gui_app.update()
+        time.sleep(0.02)
+
+    proc = gui_app.running_proc
+    assert proc is not None
+    assert gui_app.plan_preview_running is True
+    assert str(gui_app.btn_stop.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_run.cget("state")) == tk.DISABLED
+
+    t0 = time.monotonic()
+    gui_app.btn_stop.invoke()
+
+    cancel_deadline = time.monotonic() + 5.0
+    while gui_app.plan_preview_running and time.monotonic() < cancel_deadline:
+        gui_app._drain_log_queue()
+        gui_app.update()
+        time.sleep(0.02)
+
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0
+    assert gui_app.plan_preview_running is False
+    assert gui_app.running_proc is None
+    assert proc.poll() is not None
+    assert str(gui_app.btn_stop.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_run.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_plan_preview.cget("state")) == tk.NORMAL
+    assert gui_app.progress_lbl.cget("text") == ""
+    assert gui_app._plan_preview_dialog is None
+    assert errors == []
