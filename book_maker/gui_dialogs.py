@@ -18,7 +18,68 @@ def _resolve_gui_hook(name, default):
     return default
 
 
-class PdfEpubDialog(tk.Toplevel):
+MUTED_TEXT_COLOR = "#555555"
+ERROR_TEXT_COLOR = "#b00020"
+SUCCESS_TEXT_COLOR = "#1b6e2d"
+
+
+def bind_dynamic_wrap(container, label, padding=16, min_wrap=120):
+    """Dynamically keep a label's wraplength synced to its container width."""
+
+    def _update_wrap(event):
+        width = getattr(event, "width", 0)
+        if not isinstance(width, (int, float)) or width <= 1:
+            return
+        target = max(int(min_wrap), int(width) - int(padding))
+        try:
+            current = int(float(label.cget("wraplength") or 0))
+        except (tk.TclError, ValueError, TypeError):
+            return
+        if current != target:
+            try:
+                label.configure(wraplength=target)
+            except tk.TclError:
+                pass
+
+    container.bind("<Configure>", _update_wrap, add="+")
+    return _update_wrap
+
+
+class ModalDialogMixin:
+    """Shared modal ergonomics: Escape-to-close, initial focus, and safe grab_release."""
+
+    def configure_modal(self, parent, *, close_handler=None, initial_focus=None):
+        close_cb = close_handler or self.destroy
+        self.transient(parent)
+        self.grab_set()
+        self.protocol("WM_DELETE_WINDOW", close_cb)
+
+        def _on_escape(_event=None):
+            close_cb()
+            return "break"
+
+        self.bind("<Escape>", _on_escape)
+        target = initial_focus
+        if target is not None:
+            try:
+                if str(target.cget("state")) == tk.DISABLED:
+                    target = None
+            except Exception:
+                pass
+        try:
+            (target if target is not None else self).focus_set()
+        except Exception:
+            pass
+
+    def destroy(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        super().destroy()
+
+
+class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
     """Ficha 'Transformar em EPUB' de um PDF da fila. So le/grava parametros tipados."""
 
     def __init__(self, app, item):
@@ -28,9 +89,6 @@ class PdfEpubDialog(tk.Toplevel):
         self._busy = False
         self.title("Transformar em EPUB")
         self.resizable(False, False)
-        self.transient(app)
-        self.grab_set()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
         current = (
             pej.PdfEpubSettings.from_dict(item.get("pdf_epub")) or pej.PdfEpubSettings()
         )
@@ -51,7 +109,7 @@ class PdfEpubDialog(tk.Toplevel):
         ttk.Label(
             body,
             text="O texto e extraido localmente (Docling). OCR vem desligado.",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
         ).pack(anchor=tk.W, pady=(0, 6))
 
         for mode in (pej.MODE_CONVERT, pej.MODE_TRANSLATE):
@@ -61,7 +119,7 @@ class PdfEpubDialog(tk.Toplevel):
         ttk.Label(
             body,
             text="Sem traduzir: EPUB no idioma original, sem chave e sem enviar nada a IA.",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
         ).pack(anchor=tk.W)
 
         prow = ttk.Frame(body)
@@ -87,7 +145,7 @@ class PdfEpubDialog(tk.Toplevel):
         ttk.Label(
             grow,
             text="  (vazio = livro todo; amostra: 1-2; numero real da pagina no arquivo)",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
         ).pack(side=tk.LEFT)
 
         orow = ttk.Frame(body)
@@ -107,10 +165,10 @@ class PdfEpubDialog(tk.Toplevel):
         ttk.Label(
             lrow,
             text="  (opcional, ex.: en; vai no metadado do EPUB)",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
         ).pack(side=tk.LEFT)
 
-        self.status_lbl = ttk.Label(body, text="", foreground="gray")
+        self.status_lbl = ttk.Label(body, text="", foreground=MUTED_TEXT_COLOR)
         self.status_lbl.pack(anchor=tk.W, pady=(8, 0))
 
         brow = ttk.Frame(body)
@@ -136,6 +194,9 @@ class PdfEpubDialog(tk.Toplevel):
 
         self.parser_var.trace_add("write", self._on_parser_change)
         self._on_parser_change()
+        self.configure_modal(
+            app, close_handler=self._on_close, initial_focus=self.btn_save
+        )
 
     def _on_close(self):
         if getattr(self, "_busy", False) or getattr(self.app, "sample_running", False):
@@ -145,10 +206,6 @@ class PdfEpubDialog(tk.Toplevel):
     def destroy(self):
         if getattr(self.app, "_pdf_epub_dialog", None) is self:
             self.app._pdf_epub_dialog = None
-        try:
-            self.grab_release()
-        except Exception:
-            pass
         super().destroy()
 
     def _on_parser_change(self, *_args):
@@ -249,7 +306,7 @@ class PdfEpubDialog(tk.Toplevel):
         self.app.run_sample(self.item["path"], self._settings(pej.MODE_SAMPLE))
 
 
-class PromptEditorDialog(tk.Toplevel):
+class PromptEditorDialog(ModalDialogMixin, tk.Toplevel):
     """Dialogo rapido para editar secoes system, style e user de um prompt personalizado."""
 
     DEFAULT_USER_TEMPLATE = (
@@ -263,9 +320,6 @@ class PromptEditorDialog(tk.Toplevel):
         self.title("Editar Prompt Personalizado")
         self.geometry("560x440")
         self.minsize(460, 360)
-        self.transient(app)
-        self.grab_set()
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
 
         validate_prompt = _resolve_gui_hook(
             "validate_prompt_input", gui_state.validate_prompt_input
@@ -279,11 +333,15 @@ class PromptEditorDialog(tk.Toplevel):
         body = ttk.Frame(self, padding=12)
         body.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(
+        self.hint_lbl = ttk.Label(
             body,
             text="Edite as instruções do prompt. O campo Usuário precisa conter {text}.",
-            foreground="gray",
-        ).pack(anchor=tk.W, pady=(0, 8))
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=520,
+            justify=tk.LEFT,
+        )
+        self.hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
+        bind_dynamic_wrap(body, self.hint_lbl, padding=24, min_wrap=200)
 
         ttk.Label(body, text="System (papel do tradutor — opcional):").pack(anchor=tk.W)
         self.system_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
@@ -306,8 +364,11 @@ class PromptEditorDialog(tk.Toplevel):
             "1.0", str(parsed.get("user") or self.DEFAULT_USER_TEMPLATE)
         )
 
-        self.error_lbl = ttk.Label(body, text="", foreground="#b00020", wraplength=520)
+        self.error_lbl = ttk.Label(
+            body, text="", foreground=ERROR_TEXT_COLOR, wraplength=520
+        )
         self.error_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 6))
+        bind_dynamic_wrap(body, self.error_lbl, padding=24, min_wrap=200)
 
         btn_row = ttk.Frame(body)
         btn_row.pack(fill=tk.X)
@@ -317,6 +378,10 @@ class PromptEditorDialog(tk.Toplevel):
         ttk.Button(btn_row, text="Cancelar", command=self.destroy).pack(side=tk.RIGHT)
         ttk.Button(btn_row, text="Aplicar", command=self._apply).pack(
             side=tk.RIGHT, padx=(0, 6)
+        )
+
+        self.configure_modal(
+            app, close_handler=self.destroy, initial_focus=self.system_text
         )
 
     def _build_payload(self):
@@ -372,7 +437,7 @@ class PromptEditorDialog(tk.Toplevel):
         self.destroy()
 
 
-class SamplePreviewDialog(tk.Toplevel):
+class SamplePreviewDialog(ModalDialogMixin, tk.Toplevel):
     """Resumo somente leitura exibido ao concluir uma amostra (--test --test_num)."""
 
     def __init__(self, app, output_path, paragraph_count, source_path=""):
@@ -384,9 +449,6 @@ class SamplePreviewDialog(tk.Toplevel):
 
         self.title("Prévia da Amostra Concluída")
         self.resizable(False, False)
-        self.transient(app)
-        self.grab_set()
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
 
         body = ttk.Frame(self, padding=14)
         body.pack(fill=tk.BOTH, expand=True)
@@ -395,7 +457,7 @@ class SamplePreviewDialog(tk.Toplevel):
             body,
             text="Amostra traduzida com sucesso!",
             font=("Segoe UI", 10, "bold"),
-            foreground="#1b6e2d",
+            foreground=SUCCESS_TEXT_COLOR,
         ).pack(anchor=tk.W, pady=(0, 6))
 
         if self.source_path:
@@ -426,7 +488,7 @@ class SamplePreviewDialog(tk.Toplevel):
                 "A fila permaneceu intacta, nenhum arquivo original foi apagado "
                 "e nada foi enviado ao Google Drive."
             ),
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=460,
             justify=tk.LEFT,
         ).pack(anchor=tk.W, pady=(0, 12))
@@ -450,6 +512,17 @@ class SamplePreviewDialog(tk.Toplevel):
         self.btn_open_folder.pack(side=tk.LEFT, padx=(8, 0))
         self.btn_close = ttk.Button(btn_row, text="Fechar", command=self.destroy)
         self.btn_close.pack(side=tk.RIGHT)
+
+        self.configure_modal(
+            app,
+            close_handler=self.destroy,
+            initial_focus=self.btn_open_file if has_file else self.btn_close,
+        )
+
+    def destroy(self):
+        if getattr(self.app, "_sample_preview_dialog", None) is self:
+            self.app._sample_preview_dialog = None
+        super().destroy()
 
     def _open_file(self):
         if not self.output_path or not os.path.exists(self.output_path):
@@ -564,8 +637,10 @@ def _format_int_br(value):
     return f"{int(value):,}".replace(",", ".")
 
 
-class PlanPreviewDialog(tk.Toplevel):
+class PlanPreviewDialog(ModalDialogMixin, tk.Toplevel):
     """Modal somente leitura exibindo o relatorio de --plan-dry-run."""
+
+    COPY_STATUS_TIMEOUT_MS = 3000
 
     def __init__(self, app, book_path, summary):
         super().__init__(app)
@@ -575,14 +650,13 @@ class PlanPreviewDialog(tk.Toplevel):
             summary = gui_commands.parse_plan_dry_run_output(summary)
         self.summary = summary
         self.fixed_layout_banner = None
+        self.fixed_layout_warning_lbl = None
+        self._copy_status_after_id = None
 
         self.title("Prévia do Plano de Tradução (Custo Zero)")
         self.geometry("760x560")
         self.minsize(600, 420)
         self.resizable(True, True)
-        self.transient(app)
-        self.grab_set()
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
 
         body = ttk.Frame(self, padding=14)
         body.pack(fill=tk.BOTH, expand=True)
@@ -595,16 +669,18 @@ class PlanPreviewDialog(tk.Toplevel):
             text=f"Plano de tradução: {book_label}",
             font=("Segoe UI", 11, "bold"),
         ).pack(anchor=tk.W)
-        ttk.Label(
+        self.subtitle_lbl = ttk.Label(
             header_frame,
             text=(
                 "Análise local (--plan-dry-run) — nenhuma chamada de API, "
                 "nenhuma chave necessária e nenhum crédito consumido."
             ),
-            foreground="#555555",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=720,
             justify=tk.LEFT,
-        ).pack(anchor=tk.W, pady=(2, 0))
+        )
+        self.subtitle_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        bind_dynamic_wrap(header_frame, self.subtitle_lbl, padding=8, min_wrap=200)
 
         if self.summary.fixed_layout_warning:
             banner = tk.Frame(
@@ -624,7 +700,7 @@ class PlanPreviewDialog(tk.Toplevel):
                 fg="#664d03",
                 anchor=tk.W,
             ).pack(fill=tk.X)
-            tk.Label(
+            self.fixed_layout_warning_lbl = tk.Label(
                 banner,
                 text=self.summary.fixed_layout_warning,
                 font=("Segoe UI", 9),
@@ -633,13 +709,17 @@ class PlanPreviewDialog(tk.Toplevel):
                 justify=tk.LEFT,
                 wraplength=700,
                 anchor=tk.W,
-            ).pack(fill=tk.X, pady=(2, 0))
+            )
+            self.fixed_layout_warning_lbl.pack(fill=tk.X, pady=(2, 0))
+            bind_dynamic_wrap(
+                banner, self.fixed_layout_warning_lbl, padding=24, min_wrap=180
+            )
             self.fixed_layout_banner = banner
 
         summary_box = ttk.LabelFrame(body, text="Resumo do Plano", padding=10)
         summary_box.pack(fill=tk.X, pady=(0, 10))
         for col in range(5):
-            summary_box.columnconfigure(col, weight=1)
+            summary_box.columnconfigure(col, weight=1, uniform="metrics")
 
         docs_val = _format_int_br(self.summary.documents)
         chars_val = _format_int_br(self.summary.total_chars)
@@ -662,9 +742,15 @@ class PlanPreviewDialog(tk.Toplevel):
         for col, (key, title, val) in enumerate(metrics):
             cell = ttk.Frame(summary_box, padding=(4, 0))
             cell.grid(row=0, column=col, sticky="nsew")
-            ttk.Label(
-                cell, text=title, foreground="#555555", font=("Segoe UI", 8)
-            ).pack(anchor=tk.W)
+            title_lbl = ttk.Label(
+                cell,
+                text=title,
+                foreground=MUTED_TEXT_COLOR,
+                font=("Segoe UI", 8),
+                justify=tk.LEFT,
+            )
+            title_lbl.pack(anchor=tk.W, fill=tk.X)
+            bind_dynamic_wrap(cell, title_lbl, padding=10, min_wrap=80)
             val_lbl = ttk.Label(
                 cell,
                 text=val,
@@ -672,7 +758,8 @@ class PlanPreviewDialog(tk.Toplevel):
                 wraplength=150,
                 justify=tk.LEFT,
             )
-            val_lbl.pack(anchor=tk.W, pady=(2, 0))
+            val_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+            bind_dynamic_wrap(cell, val_lbl, padding=10, min_wrap=80)
             self.metrics_labels[key] = val_lbl
 
         if self.summary.batched_units is not None or self.summary.batch_limit:
@@ -686,7 +773,7 @@ class PlanPreviewDialog(tk.Toplevel):
             ttk.Label(
                 summary_box,
                 text=" · ".join(detail_parts),
-                foreground="#555555",
+                foreground=MUTED_TEXT_COLOR,
                 font=("Segoe UI", 8),
             ).grid(row=1, column=0, columnspan=5, sticky="w", padx=4, pady=(6, 0))
 
@@ -697,7 +784,7 @@ class PlanPreviewDialog(tk.Toplevel):
         )
         self.btn_copy_report.pack(side=tk.LEFT)
         self.copy_status_lbl = ttk.Label(
-            btn_row, text="", foreground="#1b6e2d", font=("Segoe UI", 8)
+            btn_row, text="", foreground=SUCCESS_TEXT_COLOR, font=("Segoe UI", 8)
         )
         self.copy_status_lbl.pack(side=tk.LEFT, padx=(8, 0))
         self.btn_close = ttk.Button(btn_row, text="Fechar", command=self.destroy)
@@ -738,18 +825,53 @@ class PlanPreviewDialog(tk.Toplevel):
         self.report_text.insert("1.0", report_content)
         self.report_text.configure(state=tk.DISABLED)
 
+        self.configure_modal(
+            app, close_handler=self.destroy, initial_focus=self.btn_copy_report
+        )
+
+    def _cancel_copy_status_timer(self):
+        after_id = getattr(self, "_copy_status_after_id", None)
+        if after_id is not None:
+            self._copy_status_after_id = None
+            try:
+                self.after_cancel(after_id)
+            except tk.TclError:
+                pass
+
+    def _clear_copy_status(self):
+        self._copy_status_after_id = None
+        try:
+            if self.winfo_exists():
+                self.copy_status_lbl.configure(text="")
+        except tk.TclError:
+            pass
+
     def copy_report(self):
         text = self.summary.raw_output or self.summary.plan_table or ""
-        self.clipboard_clear()
-        self.clipboard_append(text)
-        self.update_idletasks()
-        self.copy_status_lbl.configure(text="Relatório copiado!")
+        self._cancel_copy_status_timer()
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.update_idletasks()
+        except tk.TclError:
+            self.copy_status_lbl.configure(
+                text="Não foi possível copiar para a área de transferência.",
+                foreground=ERROR_TEXT_COLOR,
+            )
+        else:
+            self.copy_status_lbl.configure(
+                text="Relatório copiado!",
+                foreground=SUCCESS_TEXT_COLOR,
+            )
+        try:
+            self._copy_status_after_id = self.after(
+                self.COPY_STATUS_TIMEOUT_MS, self._clear_copy_status
+            )
+        except tk.TclError:
+            self._copy_status_after_id = None
 
     def destroy(self):
+        self._cancel_copy_status_timer()
         if getattr(self.app, "_plan_preview_dialog", None) is self:
             self.app._plan_preview_dialog = None
-        try:
-            self.grab_release()
-        except Exception:
-            pass
         super().destroy()

@@ -1,0 +1,424 @@
+"""Unit and Tk tests for shared dialog ergonomics, contrast, dynamic wrap, and clipboard handling."""
+
+import re
+import sys
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import ttk
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from test_gui_queue import gui  # noqa: E402
+
+from book_maker import gui_dialogs  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _relative_luminance(hex_color):
+    hex_color = hex_color.lstrip("#")
+    rgb = [int(hex_color[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _contrast_ratio(fg_hex, bg_hex):
+    l1 = _relative_luminance(fg_hex)
+    l2 = _relative_luminance(bg_hex)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _walk_widgets(widget):
+    yield widget
+    for child in widget.winfo_children():
+        yield from _walk_widgets(child)
+
+
+def _is_descendant(widget, ancestor):
+    cur = widget
+    while cur is not None:
+        if cur == ancestor:
+            return True
+        cur = getattr(cur, "master", None)
+    return False
+
+
+@pytest.fixture
+def gui_app(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "load_saved_queue", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_completed", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_key", lambda *a, **kw: "")
+    monkeypatch.setattr(gui, "load_saved_dir", lambda *a, **kw: str(tmp_path))
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "PREFS_FILE", str(tmp_path / ".gui_prefs.json"))
+    monkeypatch.setattr(gui, "KEYS_FILE", str(tmp_path / ".gui_keys.json"))
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / ".gui_config.txt"))
+    try:
+        app = gui.TranslatorApp()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+    try:
+        app.geometry("700x580")
+        app.update()
+        yield app
+    finally:
+        if app.winfo_exists():
+            app.destroy()
+
+
+# ---------------------------------------------------------------------------
+# Pure unit tests (run even without Tk display)
+# ---------------------------------------------------------------------------
+
+
+def test_no_low_contrast_gray_remains_in_gui_dialogs():
+    source = (ROOT / "book_maker" / "gui_dialogs.py").read_text(encoding="utf-8")
+    assert not re.search(r"""(?:foreground|fg)\s*=\s*["']gray["']""", source)
+    assert gui_dialogs.MUTED_TEXT_COLOR == "#555555"
+    assert _contrast_ratio(gui_dialogs.MUTED_TEXT_COLOR, "#f0f0f0") >= 4.5
+    assert _contrast_ratio(gui_dialogs.ERROR_TEXT_COLOR, "#f0f0f0") >= 4.5
+    assert _contrast_ratio(gui_dialogs.SUCCESS_TEXT_COLOR, "#f0f0f0") >= 4.5
+
+
+def test_bind_dynamic_wrap_is_idempotent_and_enforces_min_wrap():
+    bound = {}
+
+    class _FakeContainer:
+        def bind(self, seq, cb, add=None):
+            bound[(seq, add)] = cb
+
+    class _FakeLabel:
+        def __init__(self, wraplength=0):
+            self.wraplength = wraplength
+            self.configure_calls = []
+
+        def cget(self, key):
+            assert key == "wraplength"
+            return self.wraplength
+
+        def configure(self, **kwargs):
+            self.configure_calls.append(kwargs)
+            self.wraplength = kwargs["wraplength"]
+
+    container = _FakeContainer()
+    label = _FakeLabel(wraplength=720)
+    cb = gui_dialogs.bind_dynamic_wrap(container, label, padding=16, min_wrap=120)
+    assert bound[("<Configure>", "+")] is cb
+
+    # Unmapped / bogus widths are ignored
+    cb(SimpleNamespace(width=0))
+    cb(SimpleNamespace(width=1))
+    assert label.configure_calls == []
+
+    # Normal resize updates wraplength
+    cb(SimpleNamespace(width=500))
+    assert label.wraplength == 484
+    assert len(label.configure_calls) == 1
+
+    # Same width is idempotent (no extra configure call)
+    cb(SimpleNamespace(width=500))
+    assert len(label.configure_calls) == 1
+
+    # Narrow width clamps to min_wrap
+    cb(SimpleNamespace(width=100))
+    assert label.wraplength == 120
+    assert len(label.configure_calls) == 2
+
+    # Same clamped width does not trigger another configure
+    cb(SimpleNamespace(width=80))
+    assert len(label.configure_calls) == 2
+
+
+def test_plan_preview_copy_report_handles_tclerror_and_timer_lifecycle_unit():
+    class _FakeStatusLabel:
+        def __init__(self):
+            self.text = ""
+            self.foreground = ""
+
+        def configure(self, **kwargs):
+            if "text" in kwargs:
+                self.text = kwargs["text"]
+            if "foreground" in kwargs:
+                self.foreground = kwargs["foreground"]
+
+    scheduled = []
+    cancelled = []
+    should_fail = [True]
+
+    def _after(delay_ms, fn):
+        token = f"after-{len(scheduled) + 1}"
+        scheduled.append((token, delay_ms, fn))
+        return token
+
+    def _clipboard_clear():
+        if should_fail[0]:
+            raise tk.TclError("clipboard unavailable")
+
+    fake_dlg = SimpleNamespace(
+        summary=SimpleNamespace(raw_output="plan body", plan_table=""),
+        copy_status_lbl=_FakeStatusLabel(),
+        _copy_status_after_id=None,
+        COPY_STATUS_TIMEOUT_MS=gui_dialogs.PlanPreviewDialog.COPY_STATUS_TIMEOUT_MS,
+        clipboard_clear=_clipboard_clear,
+        clipboard_append=lambda _t: None,
+        update_idletasks=lambda: None,
+        after=_after,
+        after_cancel=lambda token: cancelled.append(token),
+        winfo_exists=lambda: True,
+    )
+    fake_dlg._cancel_copy_status_timer = lambda: (
+        gui_dialogs.PlanPreviewDialog._cancel_copy_status_timer(fake_dlg)
+    )
+    fake_dlg._clear_copy_status = lambda: (
+        gui_dialogs.PlanPreviewDialog._clear_copy_status(fake_dlg)
+    )
+
+    # 1. TclError does not propagate and shows inline error + schedules timer
+    gui_dialogs.PlanPreviewDialog.copy_report(fake_dlg)
+    assert "área de transferência" in fake_dlg.copy_status_lbl.text.lower()
+    assert fake_dlg.copy_status_lbl.foreground == gui_dialogs.ERROR_TEXT_COLOR
+    assert fake_dlg._copy_status_after_id == "after-1"
+    assert scheduled[0][1] == 3000
+
+    # 2. Second copy cancels previous timer and shows success message
+    should_fail[0] = False
+    gui_dialogs.PlanPreviewDialog.copy_report(fake_dlg)
+    assert cancelled == ["after-1"]
+    assert fake_dlg.copy_status_lbl.text == "Relatório copiado!"
+    assert fake_dlg.copy_status_lbl.foreground == gui_dialogs.SUCCESS_TEXT_COLOR
+    assert fake_dlg._copy_status_after_id == "after-2"
+
+    # 3. Timer callback clears status text
+    scheduled[1][2]()
+    assert fake_dlg.copy_status_lbl.text == ""
+    assert fake_dlg._copy_status_after_id is None
+
+
+# ---------------------------------------------------------------------------
+# Tk GUI tests (skipped automatically when no display is available)
+# ---------------------------------------------------------------------------
+
+
+def _sample_plan_summary():
+    return gui.parse_plan_dry_run_output(
+        "warning: this is a fixed-layout (pre-paginated) EPUB — its text boxes "
+        "are sized for the original words, so translated text may overflow or misplace.\n"
+        "Translation plan: 12 documents, 123456 chars, coverage 95.0%\n"
+        "signature                               units     chars      %  sample\n"
+        "block:p                                   140    117000   94.8  Sample text\n"
+        "skipped characters: svg=645, style=1200, script=430\n"
+        "batches: 140 unit(s) in 15 request(s) (<= 16 units / 1200 tokens per request)\n"
+    )
+
+
+def _assert_no_gray_labels(dialog):
+    for w in _walk_widgets(dialog):
+        if isinstance(w, (tk.Label, ttk.Label)):
+            fg = str(w.cget("foreground") or "").strip().lower()
+            assert fg != "gray", f"Low-contrast 'gray' label found in {dialog}: {w}"
+
+
+def _open_and_verify_modal_ergonomics(dialog, monkeypatch):
+    released = []
+    orig_release = dialog.grab_release
+
+    def _track_release():
+        released.append(True)
+        return orig_release()
+
+    monkeypatch.setattr(dialog, "grab_release", _track_release)
+
+    dialog.update()
+    _assert_no_gray_labels(dialog)
+
+    # Initial focus must be inside the dialog
+    focused = dialog.focus_lastfor()
+    assert focused is not None and _is_descendant(focused, dialog)
+
+    # Under Xvfb without a window manager, activate the focused child before sending Escape
+    focused.focus_force()
+    dialog.update()
+    focused.event_generate("<Escape>")
+    dialog.update()
+    assert not dialog.winfo_exists()
+    assert len(released) >= 1
+
+
+def test_prompt_editor_dialog_ergonomics(gui_app, monkeypatch):
+    dlg = gui.PromptEditorDialog(gui_app, initial_prompt="")
+    try:
+        dlg.update()
+        assert dlg.focus_lastfor() == dlg.system_text
+        _open_and_verify_modal_ergonomics(dlg, monkeypatch)
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+
+def test_sample_preview_dialog_ergonomics_with_and_without_file(
+    gui_app, tmp_path, monkeypatch
+):
+    sample_file = tmp_path / "sample_bilingual.epub"
+    sample_file.write_text("epub", encoding="utf-8")
+
+    dlg_with_file = gui.SamplePreviewDialog(
+        gui_app, str(sample_file), 10, source_path=str(tmp_path / "orig.epub")
+    )
+    try:
+        dlg_with_file.update()
+        assert dlg_with_file.focus_lastfor() == dlg_with_file.btn_open_file
+        _open_and_verify_modal_ergonomics(dlg_with_file, monkeypatch)
+    finally:
+        if dlg_with_file.winfo_exists():
+            dlg_with_file.destroy()
+
+    # Missing file disables btn_open_file, so initial focus falls back to btn_close
+    dlg_missing = gui.SamplePreviewDialog(
+        gui_app, str(tmp_path / "missing.epub"), 10, source_path=""
+    )
+    try:
+        dlg_missing.update()
+        assert str(dlg_missing.btn_open_file.cget("state")) == tk.DISABLED
+        assert dlg_missing.focus_lastfor() == dlg_missing.btn_close
+        _open_and_verify_modal_ergonomics(dlg_missing, monkeypatch)
+    finally:
+        if dlg_missing.winfo_exists():
+            dlg_missing.destroy()
+
+
+def test_plan_preview_dialog_ergonomics(gui_app, monkeypatch):
+    dlg = gui.PlanPreviewDialog(gui_app, "/tmp/comic.epub", _sample_plan_summary())
+    try:
+        dlg.update()
+        assert dlg.focus_lastfor() == dlg.btn_copy_report
+        _open_and_verify_modal_ergonomics(dlg, monkeypatch)
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+
+def test_pdf_epub_dialog_ergonomics_and_busy_escape_guard(
+    gui_app, tmp_path, monkeypatch
+):
+    pdf_path = tmp_path / "doc.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    dlg = gui.PdfEpubDialog(gui_app, {"path": str(pdf_path)})
+    try:
+        dlg.update()
+        _assert_no_gray_labels(dlg)
+        assert dlg.focus_lastfor() == dlg.btn_save
+
+        # Escape is blocked while busy
+        dlg.set_busy(True, "Verificando...")
+        dlg.update()
+        dlg.event_generate("<Escape>")
+        dlg.update()
+        assert dlg.winfo_exists()
+
+        # Once no longer busy, Escape closes and releases grab
+        dlg.set_busy(False)
+        dlg.update()
+        _open_and_verify_modal_ergonomics(dlg, monkeypatch)
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+
+def test_plan_preview_dialog_dynamic_wrap_on_resize(gui_app):
+    dlg = gui.PlanPreviewDialog(gui_app, "/tmp/comic.epub", _sample_plan_summary())
+    try:
+        dlg.geometry("760x560")
+        dlg.update()
+        wide_subtitle_wrap = int(float(dlg.subtitle_lbl.cget("wraplength")))
+        wide_warning_wrap = int(float(dlg.fixed_layout_warning_lbl.cget("wraplength")))
+
+        dlg.geometry("600x420")
+        dlg.update()
+        # Allow any queued <Configure> callbacks to settle
+        dlg.update_idletasks()
+        dlg.update()
+
+        narrow_subtitle_wrap = int(float(dlg.subtitle_lbl.cget("wraplength")))
+        narrow_warning_wrap = int(
+            float(dlg.fixed_layout_warning_lbl.cget("wraplength"))
+        )
+
+        assert 200 <= narrow_subtitle_wrap < wide_subtitle_wrap
+        assert narrow_subtitle_wrap <= dlg.subtitle_lbl.master.winfo_width()
+        assert 180 <= narrow_warning_wrap < wide_warning_wrap
+        assert narrow_warning_wrap <= dlg.fixed_layout_banner.winfo_width()
+
+        for key, lbl in dlg.metrics_labels.items():
+            wrap = int(float(lbl.cget("wraplength")))
+            cell_width = lbl.master.winfo_width()
+            assert wrap >= 80, f"{key} wrap below min_wrap: {wrap}"
+            assert wrap <= max(
+                80, cell_width
+            ), f"{key} wrap {wrap} exceeds cell width {cell_width}"
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+
+def test_plan_preview_dialog_copy_report_tclerror_and_auto_clear_tk(
+    gui_app, monkeypatch
+):
+    dlg = gui.PlanPreviewDialog(gui_app, "/tmp/comic.epub", _sample_plan_summary())
+    try:
+        dlg.update()
+        # 1. TclError on clipboard shows inline error instead of raising
+        orig_clear = dlg.clipboard_clear
+
+        def _boom():
+            raise tk.TclError("X11 clipboard error")
+
+        monkeypatch.setattr(dlg, "clipboard_clear", _boom)
+        dlg.copy_report()
+        assert "área de transferência" in dlg.copy_status_lbl.cget("text").lower()
+        assert (
+            str(dlg.copy_status_lbl.cget("foreground")) == gui_dialogs.ERROR_TEXT_COLOR
+        )
+        assert dlg._copy_status_after_id is not None
+
+        # 2. Normal copy auto-clears after timeout
+        monkeypatch.setattr(dlg, "clipboard_clear", orig_clear)
+        dlg.COPY_STATUS_TIMEOUT_MS = 60
+        dlg.copy_report()
+        assert dlg.copy_status_lbl.cget("text") == "Relatório copiado!"
+        assert (
+            str(dlg.copy_status_lbl.cget("foreground"))
+            == gui_dialogs.SUCCESS_TEXT_COLOR
+        )
+
+        deadline = time.monotonic() + 2.0
+        while dlg.copy_status_lbl.cget("text") != "" and time.monotonic() < deadline:
+            dlg.update()
+            time.sleep(0.02)
+        assert dlg.copy_status_lbl.cget("text") == ""
+        assert dlg._copy_status_after_id is None
+
+        # 3. Destroy cancels any pending timer cleanly
+        dlg.COPY_STATUS_TIMEOUT_MS = 3000
+        dlg.copy_report()
+        pending_id = dlg._copy_status_after_id
+        assert pending_id is not None
+        cancelled = []
+        orig_cancel = dlg.after_cancel
+
+        def _track_cancel(after_id):
+            cancelled.append(after_id)
+            return orig_cancel(after_id)
+
+        monkeypatch.setattr(dlg, "after_cancel", _track_cancel)
+        dlg.destroy()
+        assert pending_id in cancelled
+        assert dlg._copy_status_after_id is None
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
