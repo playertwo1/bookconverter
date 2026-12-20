@@ -622,6 +622,7 @@ def test_sample_button_and_quality_controls_fit_at_700x580_and_150_dpi(gui_app):
             for widget in (
                 gui_app.btn_glossary_clear,
                 gui_app.btn_prompt_edit,
+                gui_app.btn_prompt_clear,
                 gui_app.sample_count_spin,
             ):
                 assert widget.winfo_width() > 0
@@ -663,8 +664,70 @@ def test_engine_switch_updates_quality_and_batch_api_controls(gui_app):
     gui_app.on_engine_change()
     assert str(gui_app.glossary_entry.cget("state")) == tk.DISABLED
     assert str(gui_app.prompt_combo.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_prompt_clear.cget("state")) == tk.DISABLED
     assert str(gui_app.batch_api_chk.cget("state")) == tk.DISABLED
     assert str(gui_app.btn_sample.cget("state")) == tk.DISABLED
+
+
+def test_prompt_clear_button_resets_to_default_and_respects_plan_preview_busy(
+    gui_app, monkeypatch
+):
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    assert str(gui_app.btn_prompt_clear.cget("state")) == tk.NORMAL
+
+    gui_app.prompt_var.set("prompt_template.json")
+    gui_app.update()
+    assert "{text}" in gui_app.prompt_status_lbl.cget("text")
+
+    # Clicking Limpar resets prompt to default label and updates status immediately
+    gui_app.btn_prompt_clear.invoke()
+    gui_app.update()
+    assert gui_app.prompt_var.get() == gui.PROMPT_DEFAULT_LABEL
+    assert "padrão" in gui_app.prompt_status_lbl.cget("text").lower()
+
+    # Plan preview running disables btn_prompt_clear and blocks prompt/glossary handlers
+    gui_app.prompt_var.set("prompt_template.json")
+    gui_app.glossary_path_var.set("glossario.txt")
+    gui_app.plan_preview_running = True
+    gui_app._set_controls_locked(True)
+    gui_app.update()
+
+    assert str(gui_app.btn_prompt_clear.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_prompt_edit.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_prompt_browse.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_glossary_clear.cget("state")) == tk.DISABLED
+
+    # Also verify _update_quality_controls_for_engine keeps btn_prompt_clear disabled while plan_preview_running
+    gui_app._update_quality_controls_for_engine()
+    assert str(gui_app.btn_prompt_clear.cget("state")) == tk.DISABLED
+
+    called = []
+    monkeypatch.setattr(
+        gui.filedialog,
+        "askopenfilename",
+        lambda *a, **kw: called.append("open") or "ignored.json",
+    )
+    monkeypatch.setattr(
+        gui,
+        "PromptEditorDialog",
+        lambda *a, **kw: called.append("edit"),
+    )
+
+    gui_app._choose_glossary_file()
+    gui_app._clear_glossary_file()
+    gui_app._choose_prompt_file()
+    gui_app._clear_prompt_file()
+    gui_app._edit_prompt_dialog()
+
+    assert called == []
+    assert gui_app.prompt_var.get() == "prompt_template.json"
+    assert gui_app.glossary_path_var.get() == "glossario.txt"
+
+    gui_app.plan_preview_running = False
+    gui_app._set_controls_locked(False)
+    gui_app.update()
+    assert str(gui_app.btn_prompt_clear.cget("state")) == tk.NORMAL
 
 
 def test_quality_prefs_persist_across_restart_and_sample_dialog(monkeypatch, tmp_path):
@@ -1198,3 +1261,85 @@ def test_context_mode_persists_across_restart(monkeypatch, tmp_path):
     finally:
         if app2.winfo_exists():
             app2.destroy()
+
+
+def _iter_descendants(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _iter_descendants(child)
+
+
+def test_no_gray_labels_and_muted_text_color_contrast(gui_app, monkeypatch):
+    from book_maker import gui_dialogs, gui_state
+
+    assert gui_state.MUTED_TEXT_COLOR == "#555555"
+    assert gui_dialogs.MUTED_TEXT_COLOR == gui_state.MUTED_TEXT_COLOR
+    assert gui.MUTED_TEXT_COLOR == gui_state.MUTED_TEXT_COLOR
+    assert _contrast_ratio(gui.MUTED_TEXT_COLOR, "#f0f0f0") >= 4.5
+    assert _contrast_ratio(gui.MUTED_TEXT_COLOR, "#d9d9d9") >= 4.5
+
+    def _assert_no_gray_labels():
+        for widget in _iter_descendants(gui_app):
+            if isinstance(widget, (tk.Label, ttk.Label)):
+                fg = str(widget.cget("foreground")).strip().lower()
+                assert fg not in {
+                    "gray",
+                    "grey",
+                    "#808080",
+                }, f"Low-contrast gray foreground on {widget!r}: {fg!r}"
+
+    _assert_no_gray_labels()
+
+    # Verify dynamic status transitions also use MUTED_TEXT_COLOR
+    for names in gui.FORMAT_ENV_KEYS.values():
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
+
+    gui_app.engine_var.set("Google Tradutor (Grátis / Sem API Key)")
+    gui_app.on_engine_change()
+    gui_app.update()
+    assert (
+        str(gui_app.key_status_lbl.cget("foreground")).lower() == gui.MUTED_TEXT_COLOR
+    )
+    assert (
+        str(gui_app.glossary_status_lbl.cget("foreground")).lower()
+        == gui.MUTED_TEXT_COLOR
+    )
+    assert (
+        str(gui_app.prompt_status_lbl.cget("foreground")).lower()
+        == gui.MUTED_TEXT_COLOR
+    )
+    _assert_no_gray_labels()
+
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.key_var.set("")
+    gui_app.glossary_path_var.set("")
+    gui_app.prompt_var.set(gui.PROMPT_DEFAULT_LABEL)
+    gui_app.update()
+    assert (
+        str(gui_app.key_status_lbl.cget("foreground")).lower() == gui.MUTED_TEXT_COLOR
+    )
+    assert (
+        str(gui_app.glossary_status_lbl.cget("foreground")).lower()
+        == gui.MUTED_TEXT_COLOR
+    )
+    assert (
+        str(gui_app.prompt_status_lbl.cget("foreground")).lower()
+        == gui.MUTED_TEXT_COLOR
+    )
+    _assert_no_gray_labels()
+
+
+def test_action_bar_buttons_have_visible_focus_rings(gui_app):
+    action_buttons = (
+        gui_app.btn_run,
+        gui_app.btn_sample,
+        gui_app.btn_plan_preview,
+        gui_app.btn_pause,
+        gui_app.btn_stop,
+    )
+    for btn in action_buttons:
+        assert int(btn.cget("highlightthickness")) > 0
+        assert str(btn.cget("highlightcolor")).lower() == "#0d631b"
+        assert str(btn.cget("highlightbackground")) != ""

@@ -433,3 +433,149 @@ def test_plan_preview_dialog_copy_report_tclerror_and_auto_clear_tk(
     finally:
         if dlg.winfo_exists():
             dlg.destroy()
+
+
+def test_prompt_editor_dialog_shows_initial_load_errors(gui_app, tmp_path):
+    # 1. Missing file path shows validation error in error_lbl
+    missing_path = str(tmp_path / "does_not_exist.json")
+    dlg_missing = gui.PromptEditorDialog(gui_app, initial_prompt=missing_path)
+    try:
+        dlg_missing.update()
+        err_text = dlg_missing.error_lbl.cget("text")
+        assert err_text != ""
+        assert "não encontrado" in err_text.lower()
+        assert str(dlg_missing.error_lbl.cget("foreground")) == (
+            gui_dialogs.ERROR_TEXT_COLOR
+        )
+    finally:
+        if dlg_missing.winfo_exists():
+            dlg_missing.destroy()
+
+    # 2. Invalid prompt text (missing {text} placeholder) shows validation error
+    dlg_invalid = gui.PromptEditorDialog(
+        gui_app, initial_prompt='{"user": "Translate without placeholder"}'
+    )
+    try:
+        dlg_invalid.update()
+        err_text = dlg_invalid.error_lbl.cget("text")
+        assert "{text}" in err_text
+    finally:
+        if dlg_invalid.winfo_exists():
+            dlg_invalid.destroy()
+
+    # 3. Default prompt label shows no error
+    dlg_default = gui.PromptEditorDialog(
+        gui_app, initial_prompt=gui.PROMPT_DEFAULT_LABEL
+    )
+    try:
+        dlg_default.update()
+        assert dlg_default.error_lbl.cget("text") == ""
+    finally:
+        if dlg_default.winfo_exists():
+            dlg_default.destroy()
+
+
+def test_prompt_editor_dialog_closes_without_confirm_when_unmodified(
+    gui_app, monkeypatch
+):
+    ask_calls = []
+
+    def _unexpected_ask(*args, **kwargs):
+        ask_calls.append((args, kwargs))
+        return True
+
+    monkeypatch.setattr(gui_dialogs.messagebox, "askyesno", _unexpected_ask)
+
+    # Cancel button on unmodified dialog closes immediately
+    dlg_cancel = gui.PromptEditorDialog(gui_app, initial_prompt="")
+    try:
+        dlg_cancel.update()
+        dlg_cancel.btn_cancel.invoke()
+        dlg_cancel.update()
+        assert not dlg_cancel.winfo_exists()
+    finally:
+        if dlg_cancel.winfo_exists():
+            dlg_cancel.destroy()
+
+    # WM_DELETE_WINDOW on unmodified dialog closes immediately
+    dlg_wm = gui.PromptEditorDialog(gui_app, initial_prompt="")
+    try:
+        dlg_wm.update()
+        dlg_wm._request_close()
+        dlg_wm.update()
+        assert not dlg_wm.winfo_exists()
+    finally:
+        if dlg_wm.winfo_exists():
+            dlg_wm.destroy()
+
+    # Reverting an edit back to initial text closes without confirmation
+    dlg_revert = gui.PromptEditorDialog(gui_app, initial_prompt="")
+    try:
+        dlg_revert.update()
+        dlg_revert.system_text.insert("1.0", "temporary")
+        assert dlg_revert._has_unsaved_changes() is True
+        dlg_revert.system_text.delete("1.0", "end")
+        assert dlg_revert._has_unsaved_changes() is False
+        dlg_revert.btn_cancel.invoke()
+        dlg_revert.update()
+        assert not dlg_revert.winfo_exists()
+    finally:
+        if dlg_revert.winfo_exists():
+            dlg_revert.destroy()
+
+    assert ask_calls == []
+
+
+def test_prompt_editor_dialog_confirms_unsaved_changes_on_all_dismiss_paths(
+    gui_app, monkeypatch
+):
+    ask_calls = []
+    answer = [False]
+
+    def _fake_askyesno(title, message, **kwargs):
+        ask_calls.append((title, message, kwargs))
+        return answer[0]
+
+    monkeypatch.setattr(gui_dialogs.messagebox, "askyesno", _fake_askyesno)
+
+    dlg = gui.PromptEditorDialog(gui_app, initial_prompt="")
+    try:
+        dlg.update()
+        dlg.style_text.insert("1.0", "Tom literário elegante.")
+        dlg.update()
+
+        # 1. Cancel declined -> stays open with edits preserved and parented to dialog
+        dlg.btn_cancel.invoke()
+        dlg.update()
+        assert dlg.winfo_exists()
+        assert dlg.style_text.get("1.0", "end-1c") == "Tom literário elegante."
+        assert len(ask_calls) == 1
+        assert ask_calls[-1][2].get("parent") is dlg
+        assert ask_calls[-1][2].get("default") == gui_dialogs.messagebox.NO
+
+        # 2. Escape declined -> stays open with edits preserved
+        dlg.style_text.focus_force()
+        dlg.update()
+        dlg.style_text.event_generate("<Escape>")
+        dlg.update()
+        assert dlg.winfo_exists()
+        assert dlg.style_text.get("1.0", "end-1c") == "Tom literário elegante."
+        assert len(ask_calls) == 2
+        assert ask_calls[-1][2].get("parent") is dlg
+
+        # 3. WM_DELETE_WINDOW declined -> stays open
+        wm_handler = dlg.protocol("WM_DELETE_WINDOW")
+        dlg.tk.call(wm_handler)
+        dlg.update()
+        assert dlg.winfo_exists()
+        assert len(ask_calls) == 3
+
+        # 4. Confirmed discard -> closes dialog cleanly
+        answer[0] = True
+        dlg.btn_cancel.invoke()
+        dlg.update()
+        assert not dlg.winfo_exists()
+        assert len(ask_calls) == 4
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()

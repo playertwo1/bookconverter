@@ -67,6 +67,7 @@ from book_maker.gui_state import (  # noqa: E402
     ENGINE_STOP_WORDS as ENGINE_STOP_WORDS,
     FORMAT_ENV_KEYS as FORMAT_ENV_KEYS,
     MODEL_EXAMPLES as MODEL_EXAMPLES,
+    MUTED_TEXT_COLOR as MUTED_TEXT_COLOR,
     PERCENT_RE as PERCENT_RE,
     PROMPT_DEFAULT_LABEL as PROMPT_DEFAULT_LABEL,
     PROMPT_PRESETS as PROMPT_PRESETS,
@@ -753,7 +754,7 @@ class TranslatorApp(tk.Tk):
         ]
 
         self.queue_summary_lbl = ttk.Label(
-            self.tab_queue, text="Fila vazia.", foreground="gray"
+            self.tab_queue, text="Fila vazia.", foreground=MUTED_TEXT_COLOR
         )
         self.queue_summary_lbl.pack(anchor=tk.W, pady=(6, 0))
 
@@ -841,7 +842,7 @@ class TranslatorApp(tk.Tk):
         self.completed_summary_lbl = ttk.Label(
             self.tab_completed,
             text="Nenhum livro conclu\u00eddo ainda.",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
         )
         self.completed_summary_lbl.pack(anchor=tk.W, pady=(6, 0))
 
@@ -907,7 +908,7 @@ class TranslatorApp(tk.Tk):
         self.key_status_lbl = ttk.Label(
             self.key_frame,
             text="",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -943,7 +944,7 @@ class TranslatorApp(tk.Tk):
         self.lang_hint_lbl = ttk.Label(
             row3,
             text="(ex: pt-br, Portuguese, en, es, fr)",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -967,7 +968,7 @@ class TranslatorApp(tk.Tk):
         self.effort_hint_lbl = ttk.Label(
             self.effort_frame,
             text="(medium = equilibrado, low/none = rápido, high/max = profundo)",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -992,7 +993,7 @@ class TranslatorApp(tk.Tk):
         self.deliver_hint_lbl = ttk.Label(
             row9,
             text="(opcional; copia segura, sem upload)",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -1043,7 +1044,7 @@ class TranslatorApp(tk.Tk):
         self.glossary_status_lbl = ttk.Label(
             glossary_col,
             text="",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -1121,11 +1122,17 @@ class TranslatorApp(tk.Tk):
             command=self._edit_prompt_dialog,
         )
         self.btn_prompt_edit.pack(side=tk.LEFT, padx=(4, 0))
+        self.btn_prompt_clear = ttk.Button(
+            prompt_btn_row,
+            text="Limpar",
+            command=self._clear_prompt_file,
+        )
+        self.btn_prompt_clear.pack(side=tk.LEFT, padx=(4, 0))
 
         self.prompt_status_lbl = ttk.Label(
             prompt_col,
             text="",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -1205,7 +1212,7 @@ class TranslatorApp(tk.Tk):
         self.quality_compat_lbl = ttk.Label(
             quality_frame,
             text="",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=520,
             justify=tk.LEFT,
         )
@@ -1335,6 +1342,9 @@ class TranslatorApp(tk.Tk):
             padx=8,
             pady=6,
             relief=tk.FLAT,
+            highlightthickness=2,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
         )
         self.btn_run.pack(side=tk.LEFT)
 
@@ -1349,7 +1359,9 @@ class TranslatorApp(tk.Tk):
             pady=5,
             relief=tk.SOLID,
             bd=1,
-            highlightthickness=0,
+            highlightthickness=2,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
             cursor="hand2",
         )
         self.btn_sample.pack(side=tk.LEFT, padx=(4, 0))
@@ -1365,7 +1377,9 @@ class TranslatorApp(tk.Tk):
             pady=5,
             relief=tk.SOLID,
             bd=1,
-            highlightthickness=0,
+            highlightthickness=2,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
             cursor="hand2",
         )
         self.btn_plan_preview.pack(side=tk.LEFT, padx=(4, 0))
@@ -1379,6 +1393,9 @@ class TranslatorApp(tk.Tk):
             padx=6,
             pady=6,
             relief=tk.FLAT,
+            highlightthickness=2,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
         )
         self.btn_pause.pack(side=tk.LEFT, padx=(4, 0))
 
@@ -1390,6 +1407,9 @@ class TranslatorApp(tk.Tk):
             padx=6,
             pady=6,
             relief=tk.FLAT,
+            highlightthickness=2,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
         )
         self.btn_stop.pack(side=tk.LEFT, padx=(4, 0))
 
@@ -1541,7 +1561,7 @@ class TranslatorApp(tk.Tk):
         if api_format is None:
             lbl.configure(
                 text="N\u00e3o requer API Key para esta ferramenta",
-                foreground="gray",
+                foreground=MUTED_TEXT_COLOR,
             )
             return
         explicit = (
@@ -1563,7 +1583,7 @@ class TranslatorApp(tk.Tk):
         primary_env = PROVIDER_PRIMARY_ENV.get(api_format, "BBM_API_KEY")
         lbl.configure(
             text=f"Nenhuma chave configurada (digite ou defina {primary_env})",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
         )
 
     def on_engine_change(self, event=None):
@@ -1636,6 +1656,7 @@ class TranslatorApp(tk.Tk):
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             return
         chosen = filedialog.askopenfilename(
@@ -1658,6 +1679,7 @@ class TranslatorApp(tk.Tk):
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             return
         self.glossary_path_var.set("")
@@ -1667,6 +1689,7 @@ class TranslatorApp(tk.Tk):
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             return
         chosen = filedialog.askopenfilename(
@@ -1687,11 +1710,22 @@ class TranslatorApp(tk.Tk):
         if err:
             messagebox.showerror("Prompt inv\u00e1lido", err)
 
+    def _clear_prompt_file(self):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
+        ):
+            return
+        self.prompt_var.set(PROMPT_DEFAULT_LABEL)
+
     def _edit_prompt_dialog(self):
         if (
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             return
         current = self.prompt_var.get() if hasattr(self, "prompt_var") else ""
@@ -1737,13 +1771,14 @@ class TranslatorApp(tk.Tk):
         )
         if not caps["glossary"]:
             lbl.configure(
-                text="Dispon\u00edvel em OpenAI e Codex CLI", foreground="gray"
+                text="Dispon\u00edvel em OpenAI e Codex CLI",
+                foreground=MUTED_TEXT_COLOR,
             )
             return
         if not path:
             lbl.configure(
                 text="Opcional: arquivo 'termo -> tradu\u00e7\u00e3o'",
-                foreground="gray",
+                foreground=MUTED_TEXT_COLOR,
             )
             return
         glossary, err = validate_glossary_file(path)
@@ -1762,11 +1797,14 @@ class TranslatorApp(tk.Tk):
         caps = engine_capabilities(engine)
         val = self.prompt_var.get().strip() if hasattr(self, "prompt_var") else ""
         if not caps["prompt"]:
-            lbl.configure(text="Indispon\u00edvel neste motor", foreground="gray")
+            lbl.configure(
+                text="Indispon\u00edvel neste motor", foreground=MUTED_TEXT_COLOR
+            )
             return
         if not val or val == PROMPT_DEFAULT_LABEL:
             lbl.configure(
-                text="Usando prompt padr\u00e3o do tradutor", foreground="gray"
+                text="Usando prompt padr\u00e3o do tradutor",
+                foreground=MUTED_TEXT_COLOR,
             )
             return
         parsed, err = validate_prompt_input(val)
@@ -2055,7 +2093,12 @@ class TranslatorApp(tk.Tk):
                 widget.configure(state=glossary_state)
 
         prompt_state = tk.NORMAL if (caps["prompt"] and not locked) else tk.DISABLED
-        for attr in ("prompt_combo", "btn_prompt_browse", "btn_prompt_edit"):
+        for attr in (
+            "prompt_combo",
+            "btn_prompt_browse",
+            "btn_prompt_edit",
+            "btn_prompt_clear",
+        ):
             widget = getattr(self, attr, None)
             if widget is not None:
                 widget.configure(state=prompt_state)
@@ -2363,6 +2406,7 @@ class TranslatorApp(tk.Tk):
                 "prompt_combo",
                 "btn_prompt_browse",
                 "btn_prompt_edit",
+                "btn_prompt_clear",
                 "batch_api_chk",
                 "sample_count_spin",
                 "context_mode_combo",
@@ -3026,7 +3070,9 @@ class TranslatorApp(tk.Tk):
                 default=messagebox.NO,
             ):
                 return
+            self.stop_requested = True
             TranslatorApp.cancel_sample(self)
+            self.stop_requested = True
         elif getattr(self, "plan_preview_running", False):
             if not messagebox.askyesno(
                 "Fechar aplicativo",
@@ -3228,6 +3274,8 @@ class TranslatorApp(tk.Tk):
                 elif kind == "translation_sample_done":
                     TranslatorApp._finish_sample_ui(self)
                     self._show_translation_sample_result(item[1], item[2], item[3])
+                elif kind == "sample_canceled":
+                    TranslatorApp._finish_sample_ui(self)
                 elif kind == "plan_preview_done":
                     TranslatorApp._finish_plan_preview_ui(self)
                     self._show_plan_preview_result(item[1], item[2])
@@ -3836,17 +3884,31 @@ class TranslatorApp(tk.Tk):
 
     def _finish_sample_ui(self):
         self.sample_running = False
+        self.stop_requested = False
         self._sample_cancel_event = None
         self._sample_preflight_proc = None
         dlg = TranslatorApp._active_pdf_epub_dialog(self)
         if dlg is not None:
             dlg.set_busy(False)
-        if not getattr(self, "queue_running", False) and not getattr(
-            self, "queue_checking", False
+        if (
+            not getattr(self, "queue_running", False)
+            and not getattr(self, "queue_checking", False)
+            and not getattr(self, "plan_preview_running", False)
         ):
-            btn_run = getattr(self, "btn_run", None)
-            if btn_run is not None:
-                btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_run", None),
+                True,
+                active_bg=ACTION_BTN_RUN_BG,
+                active_fg=ACTION_BTN_RUN_FG,
+            )
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_stop", None),
+                False,
+                active_bg=ACTION_BTN_STOP_BG,
+                active_fg=ACTION_BTN_STOP_FG,
+            )
             TranslatorApp._set_controls_locked(self, False)
             TranslatorApp._set_progress_bar(
                 self, mode="determinate", value=0, running=False
@@ -4192,8 +4254,20 @@ class TranslatorApp(tk.Tk):
         self.pause_requested = False
         self.last_stop_status = None
         btn_run = getattr(self, "btn_run", None)
-        if btn_run is not None:
-            btn_run.configure(state=tk.DISABLED, bg="#555555")
+        TranslatorApp._set_action_button_state(
+            self,
+            btn_run,
+            False,
+            active_bg=ACTION_BTN_RUN_BG,
+            active_fg=ACTION_BTN_RUN_FG,
+        )
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_stop", None),
+            True,
+            active_bg=ACTION_BTN_STOP_BG,
+            active_fg=ACTION_BTN_STOP_FG,
+        )
         TranslatorApp._set_controls_locked(self, True)
         TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
         progress_lbl = getattr(self, "progress_lbl", None)
@@ -4234,8 +4308,15 @@ class TranslatorApp(tk.Tk):
                 self.log(
                     f"\n[AMOSTRA {test_num} PAR\u00c1GRAFOS] {' '.join(pej.redact_command(cmd))}\n\n"
                 )
+                if getattr(self, "stop_requested", False):
+                    self.log_queue.put(("sample_canceled",))
+                    finished_queued = True
+                    return
                 ok, saved_book = self._run_process(cmd, None)
-                if ok:
+                if getattr(self, "stop_requested", False):
+                    self.log_queue.put(("sample_canceled",))
+                    finished_queued = True
+                elif ok:
                     output_path = find_translated_book(book_path, saved_book) or (
                         saved_book or ""
                     )
@@ -4726,6 +4807,11 @@ class TranslatorApp(tk.Tk):
                 errors="replace",
             )
             self.running_proc = proc
+            if getattr(self, "stop_requested", False) and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
             for line in proc.stdout:
                 self.log(line)
                 percent = parse_progress_percent(line)
@@ -4843,6 +4929,34 @@ class TranslatorApp(tk.Tk):
             self.log(
                 "\n[CANCELADO] Pr\u00e9via do plano interrompida pelo usu\u00e1rio.\n"
             )
+            return
+        if getattr(self, "sample_running", False) and not getattr(
+            self, "queue_running", False
+        ):
+            self.stop_requested = True
+            self.pause_requested = False
+            btn_stop = getattr(self, "btn_stop", None)
+            if btn_stop is not None:
+                if isinstance(btn_stop, tk.Widget):
+                    TranslatorApp._set_action_button_state(
+                        self,
+                        btn_stop,
+                        False,
+                        active_bg=ACTION_BTN_STOP_BG,
+                        active_fg=ACTION_BTN_STOP_FG,
+                    )
+                else:
+                    btn_stop.configure(state=tk.DISABLED)
+            if getattr(self, "progress_lbl", None) is not None:
+                self.progress_lbl.configure(text="Cancelando amostra...")
+            TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
+            proc = getattr(self, "running_proc", None)
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            self.log("\n[CANCELADO] Amostra interrompida pelo usu\u00e1rio.\n")
             return
         if not getattr(self, "queue_running", False):
             return

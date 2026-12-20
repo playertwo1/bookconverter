@@ -395,3 +395,76 @@ def test_parallel_workers_do_not_replay_the_batch_concurrently(
     assert len(fake.created) == 1 and fake.live == []
     out = " ".join(capsys.readouterr().out.split())
     assert " ".join(PARALLEL_SET_ASIDE.split()) in out
+
+
+def test_submitted_keys_cached_from_disk_and_updated_on_submit(tmp_path, fake):
+    path = tmp_path / "state.claude-batch.json"
+    disk_keys = ["k_disk_1", "k_disk_2"]
+    path.write_text(
+        json.dumps(
+            {
+                "endpoint": "https://api.anthropic.com",
+                "model": "claude-sonnet-5-5",
+                "batches": [{"id": "msgbatch_0", "keys": disk_keys}],
+                "submitting": None,
+                "results": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    queue = ClaudeBatchQueue(
+        path, endpoint="https://api.anthropic.com", model="claude-sonnet-5-5"
+    )
+    assert isinstance(queue._submitted_keys, set)
+    assert queue._submitted("k_disk_1")
+    assert queue._submitted("k_disk_2")
+    assert not queue._submitted("k_new_1")
+
+    # Submitting a new batch updates the in-memory set and keeps JSON lists on disk.
+    queue.pending["k_new_1"] = {
+        "model": "claude-sonnet-5-5",
+        "max_tokens": 10,
+        "messages": [{"role": "user", "content": "```hello```"}],
+    }
+    queue._submit(fake, ["k_new_1"])
+    assert queue._submitted("k_new_1")
+    assert queue._submitted("k_disk_1")
+    assert not queue._submitted("k_unknown")
+
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert persisted["batches"][-1]["keys"] == ["k_new_1"]
+
+    # Direct mutation of state["batches"] is still reflected accurately.
+    queue.state["batches"].append({"id": "msgbatch_manual", "keys": ["k_manual"]})
+    assert queue._submitted("k_manual")
+
+
+def test_submitted_lookup_scales_to_full_batch(tmp_path):
+    import time
+
+    from book_maker.translator.claude_batch import MAX_REQUESTS_PER_BATCH
+
+    keys = [f"k{i:06d}" for i in range(MAX_REQUESTS_PER_BATCH)]
+    path = tmp_path / "large.claude-batch.json"
+    path.write_text(
+        json.dumps(
+            {
+                "endpoint": "https://api.anthropic.com",
+                "model": "claude-sonnet-5-5",
+                "batches": [{"id": "msgbatch_big", "keys": keys}],
+                "submitting": None,
+                "results": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    queue = ClaudeBatchQueue(
+        path, endpoint="https://api.anthropic.com", model="claude-sonnet-5-5"
+    )
+    start = time.perf_counter()
+    assert all(queue._submitted(key) for key in keys)
+    assert not queue._submitted("missing_key")
+    elapsed = time.perf_counter() - start
+    assert elapsed < 0.5, f"_submitted() took {elapsed:.3f}s for {len(keys)} keys"

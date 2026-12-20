@@ -147,6 +147,7 @@ class ClaudeBatchQueue:
         self.pending = {}
         self.sleep = sleep
         self.state = self._load()
+        self._rebuild_submitted_keys()
 
     # -- the translator's side ----------------------------------------
     def request(self, params):
@@ -242,8 +243,17 @@ class ClaudeBatchQueue:
         )
         os.replace(partial, self.state_path)
 
+    def _rebuild_submitted_keys(self):
+        batches = self.state["batches"]
+        self._submitted_keys = {
+            key for batch in batches for key in (batch.get("keys") or ())
+        }
+        self._submitted_batches_count = len(batches)
+
     def _submitted(self, key):
-        return any(key in batch.get("keys", ()) for batch in self.state["batches"])
+        if len(self.state["batches"]) != self._submitted_batches_count:
+            self._rebuild_submitted_keys()
+        return key in self._submitted_keys
 
     def _refuse_unknown_submission(self):
         if self.state.get("submitting"):
@@ -301,6 +311,11 @@ class ClaudeBatchQueue:
                 "submitted_at": self.state["submitting"]["at"],
             }
         )
+        if len(self.state["batches"]) == self._submitted_batches_count + 1:
+            self._submitted_keys.update(keys)
+            self._submitted_batches_count += 1
+        else:
+            self._rebuild_submitted_keys()
         self.state["submitting"] = None
         self._save()
         print(

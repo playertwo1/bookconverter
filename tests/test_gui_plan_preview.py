@@ -880,3 +880,102 @@ def test_epub_chapter_picker_dialog_and_multi_book_scoping(
     assert "--exclude_filelist" not in captured_cmds[1]
     assert "--only_filelist" not in captured_cmds[1]
     assert captured_cmds[1][captured_cmds[1].index("--use_context") + 1] == "session"
+
+
+def test_widget_tooltip_keyboard_focus_escape_and_edge_cases(gui_app):
+    # Plan preview button carries keyboard tooltip bindings
+    assert gui_app.btn_plan_preview.bind("<FocusIn>")
+    assert gui_app.btn_plan_preview.bind("<FocusOut>")
+    assert gui_app.btn_plan_preview.bind("<Escape>")
+
+    # Verify real btn_plan_preview tooltip responds to FocusIn, Escape, and FocusOut
+    gui_app.book_queue = [
+        {"path": "/tmp/a.epub", "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app._refresh_queue_view()
+    gui_app._plan_preview_tooltip.delay_ms = 10
+    gui_app.update()
+
+    gui_app.btn_plan_preview.focus_force()
+    gui_app.btn_plan_preview.event_generate("<FocusIn>", when="now")
+    deadline = time.monotonic() + 2.0
+    while (
+        gui_app._plan_preview_tooltip._tip_window is None
+        and time.monotonic() < deadline
+    ):
+        gui_app.update()
+        time.sleep(0.01)
+    assert gui_app._plan_preview_tooltip._tip_window is not None
+    assert gui_app._plan_preview_tooltip._tip_window.winfo_exists()
+
+    gui_app.btn_plan_preview.event_generate("<Escape>", when="now")
+    gui_app.update()
+    assert gui_app._plan_preview_tooltip._tip_window is None
+    assert gui_app._plan_preview_tooltip._after_id is None
+
+    # Verify add="+" preserves pre-existing bindings and handles edge cases
+    events_seen = []
+    win = tk.Toplevel(gui_app)
+    try:
+        btn = tk.Button(win, text="Teste Tooltip")
+        btn.bind("<FocusIn>", lambda _e: events_seen.append("focus_in"), add="+")
+        btn.bind("<FocusOut>", lambda _e: events_seen.append("focus_out"), add="+")
+        btn.bind("<Escape>", lambda _e: events_seen.append("escape"), add="+")
+        btn.pack()
+        win.update()
+
+        tooltip = gui.WidgetTooltip(btn, "Dica acessivel por teclado", delay_ms=10)
+
+        # FocusIn schedules and shows tooltip without overwriting existing bindings
+        btn.event_generate("<FocusIn>", when="now")
+        win.update()
+        assert "focus_in" in events_seen
+        assert tooltip._after_id is not None or tooltip._tip_window is not None
+
+        deadline = time.monotonic() + 2.0
+        while tooltip._tip_window is None and time.monotonic() < deadline:
+            win.update()
+            time.sleep(0.01)
+        assert tooltip._tip_window is not None
+        assert tooltip._tip_window.winfo_exists()
+
+        # Escape dismisses visible tooltip while preserving existing binding
+        btn.focus_force()
+        win.update()
+        btn.event_generate("<Escape>", when="now")
+        win.update()
+        assert "escape" in events_seen
+        assert tooltip._tip_window is None
+        assert tooltip._after_id is None
+
+        # FocusIn -> show -> FocusOut hides tooltip while preserving existing binding
+        btn.event_generate("<FocusIn>", when="now")
+        deadline = time.monotonic() + 2.0
+        while tooltip._tip_window is None and time.monotonic() < deadline:
+            win.update()
+            time.sleep(0.01)
+        assert tooltip._tip_window is not None
+
+        btn.event_generate("<FocusOut>", when="now")
+        win.update()
+        assert "focus_out" in events_seen
+        assert tooltip._tip_window is None
+        assert tooltip._after_id is None
+
+        # Empty message ignores FocusIn
+        tooltip.set_text("")
+        btn.event_generate("<FocusIn>", when="now")
+        win.update()
+        assert tooltip._after_id is None
+        assert tooltip._tip_window is None
+
+        # Destroyed widget ignores _schedule safely
+        tooltip.set_text("Texto apos destruir")
+        btn.destroy()
+        win.update()
+        tooltip._schedule()
+        assert tooltip._after_id is None
+        assert tooltip._tip_window is None
+    finally:
+        if win.winfo_exists():
+            win.destroy()
