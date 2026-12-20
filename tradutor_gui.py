@@ -55,6 +55,7 @@ from book_maker.gui_state import (  # noqa: E402
     ACTION_BTN_STOP_BG as ACTION_BTN_STOP_BG,
     ACTION_BTN_STOP_FG as ACTION_BTN_STOP_FG,
     API_KEY_PROVIDERS as API_KEY_PROVIDERS,
+    CURATED_PROVIDER_PRESETS as CURATED_PROVIDER_PRESETS,
     DEFAULT_GUI_PREFS as DEFAULT_GUI_PREFS,
     DEFAULT_MODELS as DEFAULT_MODELS,
     ENGINE_MODELS as ENGINE_MODELS,
@@ -65,6 +66,7 @@ from book_maker.gui_state import (  # noqa: E402
     PERCENT_RE as PERCENT_RE,
     PROMPT_DEFAULT_LABEL as PROMPT_DEFAULT_LABEL,
     PROMPT_PRESETS as PROMPT_PRESETS,
+    PROVIDER_DEFAULT_LABEL as PROVIDER_DEFAULT_LABEL,
     PROVIDER_PRIMARY_ENV as PROVIDER_PRIMARY_ENV,
     REASONING_EFFORT_CHOICES as REASONING_EFFORT_CHOICES,
     SAMPLE_PARAGRAPHS_DEFAULT as SAMPLE_PARAGRAPHS_DEFAULT,
@@ -79,6 +81,9 @@ from book_maker.gui_state import (  # noqa: E402
     STATUS_TRADUZINDO as STATUS_TRADUZINDO,
     STOP_NOTES as STOP_NOTES,
     STOP_PREFIX as STOP_PREFIX,
+    TRANSLATION_COLOR_PRESETS as TRANSLATION_COLOR_PRESETS,
+    TRANSLATION_STYLE_DEFAULT_LABEL as TRANSLATION_STYLE_DEFAULT_LABEL,
+    TRANSLATION_STYLE_PRESETS as TRANSLATION_STYLE_PRESETS,
     VALID_EFFORTS as VALID_EFFORTS,
     RunConfig as RunConfig,
     _PROMPT_SECTIONS as _PROMPT_SECTIONS,
@@ -88,6 +93,7 @@ from book_maker.gui_state import (  # noqa: E402
     _format_error_note as _format_error_note,
     _infer_provider_from_key as _infer_provider_from_key,
     active_env_key_name as active_env_key_name,
+    available_provider_presets as available_provider_presets,
     checkpoint_path_for as checkpoint_path_for,
     clamp_test_num as clamp_test_num,
     engine_capabilities as engine_capabilities,
@@ -95,6 +101,7 @@ from book_maker.gui_state import (  # noqa: E402
     format_queue_item as format_queue_item,
     format_queue_summary as format_queue_summary,
     is_epub_path as is_epub_path,
+    is_local_api_base as is_local_api_base,
     parse_stop_status as parse_stop_status,
     pdf_epub_item_settings as pdf_epub_item_settings,
     pdf_epub_label as pdf_epub_label,
@@ -102,9 +109,13 @@ from book_maker.gui_state import (  # noqa: E402
     resolve_plan_preview_target as resolve_plan_preview_target,
     resolve_prompt_arg as resolve_prompt_arg,
     runnable_statuses as runnable_statuses,
+    validate_advanced_inputs as validate_advanced_inputs,
+    validate_api_base_url as validate_api_base_url,
     validate_glossary_file as validate_glossary_file,
     validate_prompt_input as validate_prompt_input,
     validate_quality_inputs as validate_quality_inputs,
+    validate_translation_color as validate_translation_color,
+    validate_translation_style as validate_translation_style,
 )
 
 ERROR_LOG = os.path.join(BASE_DIR, "gui_error.log")
@@ -228,6 +239,10 @@ def build_translate_command(
     glossary_auto=False,
     prompt_arg=None,
     batch_api=False,
+    api_base=None,
+    provider=None,
+    translation_color=None,
+    translation_style=None,
 ):
     return _gui_commands.build_translate_command(
         python_exe,
@@ -248,6 +263,10 @@ def build_translate_command(
         glossary_auto=glossary_auto,
         prompt_arg=prompt_arg,
         batch_api=batch_api,
+        api_base=api_base,
+        provider=provider,
+        translation_color=translation_color,
+        translation_style=translation_style,
         base_dir=BASE_DIR,
     )
 
@@ -302,6 +321,10 @@ def build_pdf_epub_translate_command(
     glossary_auto=False,
     prompt_arg=None,
     batch_api=False,
+    api_base=None,
+    provider=None,
+    translation_color=None,
+    translation_style=None,
 ):
     return _gui_commands.build_pdf_epub_translate_command(
         python_exe,
@@ -316,6 +339,10 @@ def build_pdf_epub_translate_command(
         glossary_auto=glossary_auto,
         prompt_arg=prompt_arg,
         batch_api=batch_api,
+        api_base=api_base,
+        provider=provider,
+        translation_color=translation_color,
+        translation_style=translation_style,
         base_dir=BASE_DIR,
     )
 
@@ -1245,6 +1272,196 @@ class TranslatorApp(tk.Tk):
             self._on_cleanup_toggle,
         )
 
+        # Secao recolhivel: Avancado (Endpoint personalizado e Estilo Bilingue)
+        ttk.Separator(opts_frame, orient=tk.HORIZONTAL).grid(
+            row=7, column=0, columnspan=2, sticky="ew", pady=(6, 4)
+        )
+
+        self._advanced_expanded = False
+        self.advanced_header_frame = ttk.Frame(opts_frame)
+        self.advanced_header_frame.grid(
+            row=8, column=0, columnspan=2, sticky="ew", pady=(0, 2)
+        )
+        self.btn_toggle_advanced = ttk.Button(
+            self.advanced_header_frame,
+            text="\u25b6 Avan\u00e7ado: Endpoint e Estilo Bil\u00edngue",
+            command=self.toggle_advanced_panel,
+        )
+        self.btn_toggle_advanced.pack(side=tk.LEFT)
+        self.advanced_summary_lbl = ttk.Label(
+            self.advanced_header_frame,
+            text="",
+            foreground="gray",
+            wraplength=300,
+            justify=tk.LEFT,
+        )
+        self.advanced_summary_lbl.pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0)
+        )
+        self._bind_dynamic_wrap(
+            self.advanced_header_frame, self.advanced_summary_lbl, padding=220
+        )
+
+        self.advanced_body_frame = ttk.Frame(opts_frame, padding=(4, 6, 4, 2))
+        self.advanced_body_frame.grid(row=9, column=0, columnspan=2, sticky="ew")
+        self.advanced_body_frame.columnconfigure(0, weight=1, uniform="advanced")
+        self.advanced_body_frame.columnconfigure(1, weight=1, uniform="advanced")
+
+        # Coluna esquerda: Endpoint personalizado (--api_base e --provider)
+        endpoint_col = ttk.Frame(self.advanced_body_frame)
+        endpoint_col.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        ttk.Label(
+            endpoint_col,
+            text="Endpoint Personalizado",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(anchor=tk.W, pady=(0, 4))
+
+        ttk.Label(endpoint_col, text="URL Base da API (--api_base):").pack(anchor=tk.W)
+        self.api_base_var = tk.StringVar(value=saved_prefs["api_base"])
+        self.api_base_entry = ttk.Entry(
+            endpoint_col, textvariable=self.api_base_var, width=18
+        )
+        self.api_base_entry.pack(fill=tk.X, pady=(2, 0))
+        self.api_base_status_lbl = ttk.Label(
+            endpoint_col,
+            text="",
+            foreground="gray",
+            wraplength=260,
+            justify=tk.LEFT,
+        )
+        self.api_base_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 4))
+        self._bind_dynamic_wrap(endpoint_col, self.api_base_status_lbl)
+
+        ttk.Label(endpoint_col, text="Perfil de Provedor (--provider):").pack(
+            anchor=tk.W
+        )
+        initial_provider = saved_prefs["provider"] or PROVIDER_DEFAULT_LABEL
+        self.provider_var = tk.StringVar(value=initial_provider)
+        self.provider_combo = ttk.Combobox(
+            endpoint_col,
+            textvariable=self.provider_var,
+            values=list(available_provider_presets(BASE_DIR)),
+            width=18,
+        )
+        self.provider_combo.pack(fill=tk.X, pady=(2, 0))
+        self.provider_hint_lbl = ttk.Label(
+            endpoint_col,
+            text="(opcional; ex.: ollama, openrouter, groq)",
+            foreground="gray",
+            wraplength=260,
+            justify=tk.LEFT,
+        )
+        self.provider_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(endpoint_col, self.provider_hint_lbl)
+
+        # Coluna direita: Estilo Bilingue (--translation_color e --translation_style)
+        style_col = ttk.Frame(self.advanced_body_frame)
+        style_col.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        ttk.Label(
+            style_col,
+            text="Estilo Bil\u00edngue",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(anchor=tk.W, pady=(0, 4))
+
+        ttk.Label(
+            style_col, text="Cor da Tradu\u00e7\u00e3o (--translation_color):"
+        ).pack(anchor=tk.W)
+        swatch_row = ttk.Frame(style_col)
+        swatch_row.pack(fill=tk.X, pady=(2, 4))
+        self._color_swatch_buttons = []
+        self._color_swatch_tooltips = []
+        for label, hex_val in TRANSLATION_COLOR_PRESETS:
+            if not hex_val:
+                btn = ttk.Button(
+                    swatch_row,
+                    text="Padr\u00e3o",
+                    width=7,
+                    command=lambda v=hex_val: self._select_translation_color_preset(v),
+                )
+            else:
+                btn = tk.Button(
+                    swatch_row,
+                    text="",
+                    width=1,
+                    padx=5,
+                    pady=0,
+                    bg=hex_val,
+                    activebackground=hex_val,
+                    relief=tk.SOLID,
+                    bd=1,
+                    cursor="hand2",
+                    command=lambda v=hex_val: self._select_translation_color_preset(v),
+                )
+            btn.pack(side=tk.LEFT, padx=(0, 3))
+            tip_text = f"{label} ({hex_val})" if hex_val else "Sem cor personalizada"
+            self._color_swatch_tooltips.append(WidgetTooltip(btn, tip_text))
+            self._color_swatch_buttons.append(btn)
+
+        color_input_row = ttk.Frame(style_col)
+        color_input_row.pack(fill=tk.X, pady=(0, 2))
+        self.translation_color_preview = tk.Label(
+            color_input_row,
+            text="  ",
+            width=3,
+            relief=tk.SOLID,
+            bd=1,
+            bg="#f0f0f0",
+        )
+        self.translation_color_preview.pack(side=tk.LEFT, padx=(0, 4))
+        self.translation_color_var = tk.StringVar(
+            value=saved_prefs["translation_color"]
+        )
+        self.translation_color_entry = ttk.Entry(
+            color_input_row, textvariable=self.translation_color_var, width=10
+        )
+        self.translation_color_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.btn_translation_color_clear = ttk.Button(
+            color_input_row,
+            text="Limpar",
+            command=self._clear_translation_color,
+        )
+        self.btn_translation_color_clear.pack(side=tk.LEFT, padx=(4, 0))
+
+        self.translation_color_status_lbl = ttk.Label(
+            style_col,
+            text="",
+            foreground="gray",
+            wraplength=260,
+            justify=tk.LEFT,
+        )
+        self.translation_color_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 4))
+        self._bind_dynamic_wrap(style_col, self.translation_color_status_lbl)
+
+        ttk.Label(style_col, text="Estilo CSS (--translation_style):").pack(anchor=tk.W)
+        initial_style = (
+            saved_prefs["translation_style"] or TRANSLATION_STYLE_DEFAULT_LABEL
+        )
+        self.translation_style_var = tk.StringVar(value=initial_style)
+        self.translation_style_combo = ttk.Combobox(
+            style_col,
+            textvariable=self.translation_style_var,
+            values=list(TRANSLATION_STYLE_PRESETS),
+            width=18,
+        )
+        self.translation_style_combo.pack(fill=tk.X, pady=(2, 0))
+        self.translation_style_status_lbl = ttk.Label(
+            style_col,
+            text="",
+            foreground="gray",
+            wraplength=260,
+            justify=tk.LEFT,
+        )
+        self.translation_style_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(style_col, self.translation_style_status_lbl)
+
+        # Recolhido por padrao para manter a interface limpa para usuarios casuais
+        self.advanced_body_frame.grid_remove()
+
+        self.api_base_var.trace_add("write", self._on_advanced_var_change)
+        self.provider_var.trace_add("write", self._on_advanced_var_change)
+        self.translation_color_var.trace_add("write", self._on_advanced_var_change)
+        self.translation_style_var.trace_add("write", self._on_advanced_var_change)
+
         # Buttons Frame (fixo no rodape do painel superior em duas linhas fixas)
         btn_frame = ttk.Frame(self.upper_container)
         btn_frame.pack(fill=tk.X, pady=(6, 4))
@@ -1434,6 +1651,7 @@ class TranslatorApp(tk.Tk):
         self.paned.bind("<ButtonRelease-1>", self._clamp_sash, add="+")
 
         self.on_engine_change()
+        self._update_advanced_status()
         self._sync_plan_preview_button_state()
         self._loading_prefs = False
 
@@ -1666,6 +1884,165 @@ class TranslatorApp(tk.Tk):
     def _on_sample_count_change(self, *_args):
         self._update_sample_button_label()
         TranslatorApp._save_prefs(self)
+
+    def toggle_advanced_panel(self, expand=None):
+        """Alterna (ou define) o estado expandido do painel Avancado."""
+        target = (
+            (not getattr(self, "_advanced_expanded", False))
+            if expand is None
+            else bool(expand)
+        )
+        self._advanced_expanded = target
+        body = getattr(self, "advanced_body_frame", None)
+        btn = getattr(self, "btn_toggle_advanced", None)
+        if body is not None:
+            if target:
+                body.grid()
+            else:
+                body.grid_remove()
+        if btn is not None:
+            arrow = "\u25bc" if target else "\u25b6"
+            btn.configure(
+                text=f"{arrow} Avan\u00e7ado: Endpoint e Estilo Bil\u00edngue"
+            )
+        self._update_advanced_status()
+        canvas = getattr(self, "upper_canvas", None)
+        if canvas is not None:
+            try:
+                canvas.configure(scrollregion=canvas.bbox("all"))
+            except Exception:
+                pass
+
+    def _select_translation_color_preset(self, hex_value):
+        if getattr(self, "_controls_locked", False):
+            return
+        if hasattr(self, "translation_color_var"):
+            self.translation_color_var.set(hex_value)
+
+    def _clear_translation_color(self):
+        if getattr(self, "_controls_locked", False):
+            return
+        if hasattr(self, "translation_color_var"):
+            self.translation_color_var.set("")
+
+    def _on_advanced_var_change(self, *_args):
+        self._update_advanced_status()
+        TranslatorApp._save_prefs(self)
+
+    def _update_advanced_status(self):
+        api_base = (
+            self.api_base_var.get().strip() if hasattr(self, "api_base_var") else ""
+        )
+        raw_provider = (
+            self.provider_var.get().strip() if hasattr(self, "provider_var") else ""
+        )
+        provider = "" if raw_provider == PROVIDER_DEFAULT_LABEL else raw_provider
+        color = (
+            self.translation_color_var.get().strip()
+            if hasattr(self, "translation_color_var")
+            else ""
+        )
+        raw_style = (
+            self.translation_style_var.get().strip()
+            if hasattr(self, "translation_style_var")
+            else ""
+        )
+        style = "" if raw_style == TRANSLATION_STYLE_DEFAULT_LABEL else raw_style
+
+        _, url_err = validate_api_base_url(api_base)
+        _, color_err = validate_translation_color(color)
+        _, style_err = validate_translation_style(style)
+
+        url_lbl = getattr(self, "api_base_status_lbl", None)
+        if url_lbl is not None:
+            if url_err:
+                url_lbl.configure(text=url_err, foreground="#c62828")
+            elif api_base and is_local_api_base(api_base):
+                url_lbl.configure(
+                    text="Endpoint local detectado (API Key opcional).",
+                    foreground="#1b6e2d",
+                )
+            elif api_base:
+                url_lbl.configure(
+                    text="Endpoint personalizado pronto (--api_base).",
+                    foreground="#1b6e2d",
+                )
+            else:
+                url_lbl.configure(
+                    text="(ex.: http://localhost:11434/v1 ou https://openrouter.ai/api/v1)",
+                    foreground="gray",
+                )
+
+        preview = getattr(self, "translation_color_preview", None)
+        if preview is not None:
+            if color and not color_err:
+                try:
+                    preview.configure(bg=color)
+                except tk.TclError:
+                    preview.configure(bg="#f0f0f0")
+            else:
+                preview.configure(bg="#f0f0f0")
+
+        color_lbl = getattr(self, "translation_color_status_lbl", None)
+        if color_lbl is not None:
+            if color_err:
+                color_lbl.configure(text=color_err, foreground="#c62828")
+            elif color:
+                color_lbl.configure(text=f"Cor ativa: {color}", foreground="#1b6e2d")
+            else:
+                color_lbl.configure(
+                    text="(opcional; ex.: #1e6091 ou selecione uma amostra acima)",
+                    foreground="gray",
+                )
+
+        style_lbl = getattr(self, "translation_style_status_lbl", None)
+        if style_lbl is not None:
+            if style_err:
+                style_lbl.configure(text=style_err, foreground="#c62828")
+            elif style and color and not color_err:
+                style_lbl.configure(
+                    text="CSS personalizado ativo (substitui --translation_color no CLI).",
+                    foreground="#8a5a00",
+                )
+            elif style:
+                style_lbl.configure(
+                    text="Estilo CSS personalizado ativo (--translation_style).",
+                    foreground="#1b6e2d",
+                )
+            else:
+                style_lbl.configure(
+                    text="(opcional; ex.: color: #5c6773; font-style: italic;)",
+                    foreground="gray",
+                )
+
+        summary_lbl = getattr(self, "advanced_summary_lbl", None)
+        if summary_lbl is not None:
+            has_error = bool(url_err or color_err or style_err)
+            if has_error:
+                summary_lbl.configure(
+                    text="\u26a0 Configura\u00e7\u00e3o avan\u00e7ada inv\u00e1lida",
+                    foreground="#c62828",
+                )
+            else:
+                parts = []
+                if api_base:
+                    parts.append("Endpoint")
+                if provider:
+                    parts.append(f"Provedor: {provider}")
+                if style:
+                    parts.append("CSS")
+                elif color:
+                    parts.append(f"Cor {color}")
+                if parts:
+                    summary_lbl.configure(
+                        text="Ativo: " + " \u2022 ".join(parts),
+                        foreground="#1b6e2d",
+                    )
+                else:
+                    summary_lbl.configure(
+                        text="Opcional (Ollama, OpenRouter, cores bil\u00edngues)",
+                        foreground="gray",
+                    )
 
     def _update_sample_button_label(self):
         btn = getattr(self, "btn_sample", None)
@@ -2015,10 +2392,17 @@ class TranslatorApp(tk.Tk):
             "deliver_entry",
             "btn_deliver_dir",
             "gdrive_folder_entry",
+            "api_base_entry",
+            "provider_combo",
+            "translation_color_entry",
+            "btn_translation_color_clear",
+            "translation_style_combo",
         ):
             widget = getattr(self, attr, None)
             if widget is not None:
                 widget.configure(state=state)
+        for btn in getattr(self, "_color_swatch_buttons", ()):
+            btn.configure(state=state)
         for chk in getattr(self, "_option_checkbuttons", ()):
             chk.configure(state=state)
         if locked:
@@ -2094,6 +2478,12 @@ class TranslatorApp(tk.Tk):
         raw_prompt = _get_str("prompt_var", "")
         if raw_prompt == PROMPT_DEFAULT_LABEL:
             raw_prompt = ""
+        raw_provider = _get_str("provider_var", "")
+        if raw_provider == PROVIDER_DEFAULT_LABEL:
+            raw_provider = ""
+        raw_style = _get_str("translation_style_var", "")
+        if raw_style == TRANSLATION_STYLE_DEFAULT_LABEL:
+            raw_style = ""
 
         def _get_opt_int(attr):
             raw = _get_str(attr, "")
@@ -2128,6 +2518,10 @@ class TranslatorApp(tk.Tk):
             context_mode=_get_str("context_mode_var", ""),
             accumulated_num=_get_opt_int("accumulated_num_var"),
             max_batch_units=_get_opt_int("max_batch_units_var"),
+            api_base=_get_str("api_base_var", ""),
+            provider=raw_provider,
+            translation_color=_get_str("translation_color_var", ""),
+            translation_style=raw_style,
         )
 
     # ------------------------------------------------------------------
@@ -2246,6 +2640,12 @@ class TranslatorApp(tk.Tk):
         prompt_val = _str_val("prompt_var", "")
         if prompt_val == PROMPT_DEFAULT_LABEL:
             prompt_val = ""
+        provider_val = _str_val("provider_var", "")
+        if provider_val == PROVIDER_DEFAULT_LABEL:
+            provider_val = ""
+        style_val = _str_val("translation_style_var", "")
+        if style_val == TRANSLATION_STYLE_DEFAULT_LABEL:
+            style_val = ""
         return {
             "engine": _str_val("engine_var", DEFAULT_GUI_PREFS["engine"]),
             "model": _str_val("model_var", DEFAULT_GUI_PREFS["model"]),
@@ -2272,6 +2672,10 @@ class TranslatorApp(tk.Tk):
             "batch_api": bool(
                 self.batch_api_var.get() if hasattr(self, "batch_api_var") else False
             ),
+            "api_base": _str_val("api_base_var", ""),
+            "provider": provider_val,
+            "translation_color": _str_val("translation_color_var", ""),
+            "translation_style": style_val,
         }
 
     def _save_prefs(self):
@@ -3007,11 +3411,50 @@ class TranslatorApp(tk.Tk):
             or pdf_epub_item_settings(i).mode == pej.MODE_TRANSLATE
             for i in runnable
         )
+        api_base_val = (
+            self.api_base_var.get().strip() if hasattr(self, "api_base_var") else ""
+        )
+        raw_provider_val = (
+            self.provider_var.get().strip() if hasattr(self, "provider_var") else ""
+        )
+        provider_val = (
+            "" if raw_provider_val == PROVIDER_DEFAULT_LABEL else raw_provider_val
+        )
+        color_val = (
+            self.translation_color_var.get().strip()
+            if hasattr(self, "translation_color_var")
+            else ""
+        )
+        raw_style_val = (
+            self.translation_style_var.get().strip()
+            if hasattr(self, "translation_style_var")
+            else ""
+        )
+        style_val = (
+            "" if raw_style_val == TRANSLATION_STYLE_DEFAULT_LABEL else raw_style_val
+        )
+
+        if needs_translation:
+            advanced_errors = validate_advanced_inputs(
+                api_base=api_base_val,
+                translation_color=color_val,
+                translation_style=style_val,
+            )
+            if advanced_errors:
+                if hasattr(self, "toggle_advanced_panel"):
+                    self.toggle_advanced_panel(expand=True)
+                messagebox.showerror(
+                    "Configura\u00e7\u00e3o inv\u00e1lida",
+                    "\n\n".join(advanced_errors),
+                )
+                return
+
         api_format = engine_to_api_format(engine)
         if needs_translation and api_format is not None:
             explicit_key = self.key_var.get().strip()
             env_key_name = active_env_key_name(api_format)
-            if not explicit_key and not env_key_name:
+            key_optional = is_local_api_base(api_base_val) or bool(provider_val)
+            if not explicit_key and not env_key_name and not key_optional:
                 env_names = ", ".join(FORMAT_ENV_KEYS.get(api_format, ()))
                 messagebox.showerror(
                     "Aviso",
@@ -3421,6 +3864,10 @@ class TranslatorApp(tk.Tk):
                 glossary_auto = run_config.glossary_auto
                 prompt_arg = run_config.prompt_arg or None
                 batch_api = run_config.batch_api
+                api_base = run_config.api_base or None
+                provider = run_config.provider or None
+                translation_color = run_config.translation_color or None
+                translation_style = run_config.translation_style or None
             else:
                 model = self.model_var.get().strip() or None
                 effort = self.effort_var.get().strip() or None
@@ -3444,6 +3891,26 @@ class TranslatorApp(tk.Tk):
                     if hasattr(self, "batch_api_var")
                     else False
                 )
+                api_base = (
+                    self.api_base_var.get().strip() or None
+                    if hasattr(self, "api_base_var")
+                    else None
+                )
+                provider = (
+                    self.provider_var.get().strip() or None
+                    if hasattr(self, "provider_var")
+                    else None
+                )
+                translation_color = (
+                    self.translation_color_var.get().strip() or None
+                    if hasattr(self, "translation_color_var")
+                    else None
+                )
+                translation_style = (
+                    self.translation_style_var.get().strip() or None
+                    if hasattr(self, "translation_style_var")
+                    else None
+                )
             cmd = build_pdf_epub_translate_command(
                 VENV_PYTHON,
                 book_path,
@@ -3457,6 +3924,10 @@ class TranslatorApp(tk.Tk):
                 glossary_auto=glossary_auto,
                 prompt_arg=prompt_arg,
                 batch_api=batch_api,
+                api_base=api_base,
+                provider=provider,
+                translation_color=translation_color,
+                translation_style=translation_style,
             )
         else:
             cmd = pej.build_pdf_epub_command(
@@ -3826,11 +4297,28 @@ class TranslatorApp(tk.Tk):
             )
             return
 
+        advanced_errors = validate_advanced_inputs(
+            api_base=run_config.api_base,
+            translation_color=run_config.translation_color,
+            translation_style=run_config.translation_style,
+        )
+        if advanced_errors:
+            if hasattr(self, "toggle_advanced_panel"):
+                self.toggle_advanced_panel(expand=True)
+            messagebox.showerror(
+                "Configura\u00e7\u00e3o inv\u00e1lida",
+                "\n\n".join(advanced_errors),
+            )
+            return
+
         api_format = engine_to_api_format(run_config.engine)
         if api_format is not None:
             explicit_key = run_config.api_key
             env_key_name = active_env_key_name(api_format)
-            if not explicit_key and not env_key_name:
+            key_optional = is_local_api_base(run_config.api_base) or bool(
+                run_config.provider
+            )
+            if not explicit_key and not env_key_name and not key_optional:
                 env_names = ", ".join(FORMAT_ENV_KEYS.get(api_format, ()))
                 messagebox.showerror(
                     "Aviso",
@@ -3903,6 +4391,10 @@ class TranslatorApp(tk.Tk):
                     glossary_auto=run_config.glossary_auto,
                     prompt_arg=run_config.prompt_arg or None,
                     batch_api=False,
+                    api_base=run_config.api_base or None,
+                    provider=run_config.provider or None,
+                    translation_color=run_config.translation_color or None,
+                    translation_style=run_config.translation_style or None,
                 )
                 self.log(
                     f"\n[AMOSTRA {test_num} PAR\u00c1GRAFOS] {' '.join(pej.redact_command(cmd))}\n\n"
@@ -4306,6 +4798,10 @@ class TranslatorApp(tk.Tk):
             glossary_auto = run_config.glossary_auto
             prompt_arg = run_config.prompt_arg or None
             batch_api = run_config.batch_api
+            api_base = run_config.api_base or None
+            provider = run_config.provider or None
+            translation_color = run_config.translation_color or None
+            translation_style = run_config.translation_style or None
         else:
             resume_wanted = self.resume_var.get()
             single_mode = self.single_var.get()
@@ -4328,6 +4824,26 @@ class TranslatorApp(tk.Tk):
                 bool(self.batch_api_var.get())
                 if hasattr(self, "batch_api_var")
                 else False
+            )
+            api_base = (
+                self.api_base_var.get().strip() or None
+                if hasattr(self, "api_base_var")
+                else None
+            )
+            provider = (
+                self.provider_var.get().strip() or None
+                if hasattr(self, "provider_var")
+                else None
+            )
+            translation_color = (
+                self.translation_color_var.get().strip() or None
+                if hasattr(self, "translation_color_var")
+                else None
+            )
+            translation_style = (
+                self.translation_style_var.get().strip() or None
+                if hasattr(self, "translation_style_var")
+                else None
             )
 
         if has_checkpoint and resume_wanted:
@@ -4359,6 +4875,10 @@ class TranslatorApp(tk.Tk):
             glossary_auto=glossary_auto,
             prompt_arg=prompt_arg,
             batch_api=batch_api,
+            api_base=api_base,
+            provider=provider,
+            translation_color=translation_color,
+            translation_style=translation_style,
         )
 
         self.log(f"Iniciando comando:\n{' '.join(pej.redact_command(cmd))}\n\n")

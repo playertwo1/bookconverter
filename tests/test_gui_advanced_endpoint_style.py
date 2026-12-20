@@ -1,0 +1,424 @@
+"""Tests for collapsible Advanced Endpoint & Bilingual Style GUI controls."""
+
+import sys
+import tkinter as tk
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from test_gui_queue import gui  # noqa: E402
+from book_maker import pdf_epub_job as pej  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# Pure validation tests (non-Tk)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "   ",
+        "http://localhost:11434/v1",
+        "https://openrouter.ai/api/v1",
+        "http://127.0.0.1:4000",
+        "https://api.example.com/v1/",
+    ],
+)
+def test_validate_api_base_url_accepts_valid_or_empty(url):
+    normalized, err = gui.validate_api_base_url(url)
+    assert err is None
+    assert normalized == url.strip()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://localhost:11434/v1",
+        "localhost:11434/v1",
+        "http://",
+        "https://",
+        "http://localhost:notaport/v1",
+        "https://example.com/with spaces",
+        "javascript:alert(1)",
+    ],
+)
+def test_validate_api_base_url_rejects_malformed(url):
+    normalized, err = gui.validate_api_base_url(url)
+    assert normalized is None
+    assert err is not None
+
+
+def test_is_local_api_base():
+    assert gui.is_local_api_base("http://localhost:11434/v1") is True
+    assert gui.is_local_api_base("http://127.0.0.1:8080/v1") is True
+    assert gui.is_local_api_base("http://[::1]:11434/v1") is True
+    assert gui.is_local_api_base("https://openrouter.ai/api/v1") is False
+    assert gui.is_local_api_base("") is False
+
+
+@pytest.mark.parametrize(
+    "color",
+    ["", "   ", "#fff", "#1e6091", "#ABCDEF", "#000000"],
+)
+def test_validate_translation_color_accepts_valid_hex(color):
+    normalized, err = gui.validate_translation_color(color)
+    assert err is None
+    assert normalized == color.strip()
+
+
+@pytest.mark.parametrize(
+    "color",
+    [
+        "1e6091",
+        "#12",
+        "#1234",
+        "#12345",
+        "#1234567",
+        "#gggggg",
+        "blue",
+        "rgb(1,2,3)",
+    ],
+)
+def test_validate_translation_color_rejects_malformed(color):
+    normalized, err = gui.validate_translation_color(color)
+    assert normalized is None
+    assert err is not None
+
+
+def test_validate_translation_style_accepts_and_rejects():
+    val, err = gui.validate_translation_style("color: #5c6773; font-style: italic;")
+    assert err is None
+    assert val == "color: #5c6773; font-style: italic;"
+
+    val_default, err_default = gui.validate_translation_style(
+        gui.TRANSLATION_STYLE_DEFAULT_LABEL
+    )
+    assert err_default is None
+    assert val_default == ""
+
+    for bad in (
+        'color: red;" onclick="x',
+        "color: red; <script>",
+        "color: red;\nfont-weight: bold;",
+    ):
+        val_bad, err_bad = gui.validate_translation_style(bad)
+        assert val_bad is None
+        assert err_bad is not None
+
+
+# ---------------------------------------------------------------------------
+# Persistence round-trip tests
+# ---------------------------------------------------------------------------
+
+
+def test_advanced_prefs_roundtrip(tmp_path):
+    prefs_file = tmp_path / ".gui_prefs.json"
+    gui.save_prefs(
+        {
+            "api_base": "  http://localhost:11434/v1  ",
+            "provider": "  ollama  ",
+            "translation_color": "  #1e6091  ",
+            "translation_style": "  color: #5c6773; font-style: italic;  ",
+        },
+        filepath=str(prefs_file),
+    )
+    loaded = gui.load_saved_prefs(filepath=str(prefs_file))
+    assert loaded["api_base"] == "http://localhost:11434/v1"
+    assert loaded["provider"] == "ollama"
+    assert loaded["translation_color"] == "#1e6091"
+    assert loaded["translation_style"] == "color: #5c6773; font-style: italic;"
+
+    # Default sentinel labels normalize back to empty strings
+    gui.save_prefs(
+        {
+            "provider": gui.PROVIDER_DEFAULT_LABEL,
+            "translation_style": gui.TRANSLATION_STYLE_DEFAULT_LABEL,
+        },
+        filepath=str(prefs_file),
+    )
+    loaded_default = gui.load_saved_prefs(filepath=str(prefs_file))
+    assert loaded_default["provider"] == ""
+    assert loaded_default["translation_style"] == ""
+
+
+# ---------------------------------------------------------------------------
+# Command builder tests
+# ---------------------------------------------------------------------------
+
+
+def test_build_translate_command_omits_advanced_flags_when_empty():
+    cmd = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "OpenAI (API Key)",
+        "pt-br",
+        api_key="sk-test",
+    )
+    assert "--api_base" not in cmd
+    assert "--provider" not in cmd
+    assert "--translation_color" not in cmd
+    assert "--translation_style" not in cmd
+
+
+def test_build_translate_command_forwards_endpoint_and_style_flags():
+    cmd = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "OpenAI (API Key)",
+        "pt-br",
+        model="llama3.2",
+        api_base="http://localhost:11434/v1",
+        provider="ollama",
+        translation_color="#1e6091",
+        translation_style="color: #1e6091; font-style: italic;",
+    )
+    assert cmd[cmd.index("--api_base") + 1] == "http://localhost:11434/v1"
+    assert cmd[cmd.index("--provider") + 1] == "ollama"
+    assert cmd[cmd.index("--translation_color") + 1] == "#1e6091"
+    assert (
+        cmd[cmd.index("--translation_style") + 1]
+        == "color: #1e6091; font-style: italic;"
+    )
+
+
+def test_build_translate_command_normalizes_default_sentinel_labels():
+    cmd = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "OpenAI (API Key)",
+        "pt-br",
+        api_key="sk-test",
+        provider=gui.PROVIDER_DEFAULT_LABEL,
+        translation_style=gui.TRANSLATION_STYLE_DEFAULT_LABEL,
+    )
+    assert "--provider" not in cmd
+    assert "--translation_style" not in cmd
+
+
+def test_build_translate_command_rejects_invalid_url_and_color():
+    with pytest.raises(ValueError, match="URL base"):
+        gui.build_translate_command(
+            "py.exe",
+            "livro.epub",
+            "OpenAI (API Key)",
+            "pt-br",
+            api_base="ftp://localhost:11434/v1",
+        )
+
+    with pytest.raises(ValueError, match="Cor de tradu"):
+        gui.build_translate_command(
+            "py.exe",
+            "livro.epub",
+            "OpenAI (API Key)",
+            "pt-br",
+            translation_color="not-a-hex",
+        )
+
+    with pytest.raises(ValueError, match="Estilo CSS"):
+        gui.build_translate_command(
+            "py.exe",
+            "livro.epub",
+            "OpenAI (API Key)",
+            "pt-br",
+            translation_style='color: red;" onclick="bad',
+        )
+
+
+def test_build_pdf_epub_translate_command_forwards_endpoint_and_style():
+    settings = pej.PdfEpubSettings(mode=pej.MODE_TRANSLATE)
+    cmd = gui.build_pdf_epub_translate_command(
+        "py.exe",
+        "livro.pdf",
+        "OpenAI (API Key)",
+        "pt-br",
+        settings,
+        api_base="http://localhost:11434/v1",
+        provider="ollama",
+        translation_color="#2d6a4f",
+        translation_style="color: #2d6a4f; font-style: italic;",
+    )
+    assert cmd[cmd.index("--api_base") + 1] == "http://localhost:11434/v1"
+    assert cmd[cmd.index("--provider") + 1] == "ollama"
+    assert cmd[cmd.index("--translation_color") + 1] == "#2d6a4f"
+    assert (
+        cmd[cmd.index("--translation_style") + 1]
+        == "color: #2d6a4f; font-style: italic;"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tk UI tests (skipped if no display)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def gui_app(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "load_saved_queue", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_completed", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_key", lambda *a, **kw: "")
+    monkeypatch.setattr(gui, "load_saved_dir", lambda *a, **kw: str(tmp_path))
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "PREFS_FILE", str(tmp_path / ".gui_prefs.json"))
+    monkeypatch.setattr(gui, "KEYS_FILE", str(tmp_path / ".gui_keys.json"))
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / ".gui_config.txt"))
+    try:
+        app = gui.TranslatorApp()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+    try:
+        app.geometry("700x580")
+        app.update()
+        yield app
+    finally:
+        if app.winfo_exists():
+            app.destroy()
+
+
+def test_advanced_panel_starts_collapsed_and_toggles_cleanly(gui_app):
+    assert gui_app._advanced_expanded is False
+    assert gui_app.advanced_body_frame.winfo_ismapped() == 0
+
+    gui_app.toggle_advanced_panel()
+    gui_app.update()
+    assert gui_app._advanced_expanded is True
+    assert gui_app.advanced_body_frame.winfo_ismapped() == 1
+
+    opts_right = gui_app.opts_frame.winfo_rootx() + gui_app.opts_frame.winfo_width()
+    for widget in (
+        gui_app.api_base_entry,
+        gui_app.provider_combo,
+        gui_app.translation_color_entry,
+        gui_app.btn_translation_color_clear,
+        gui_app.translation_style_combo,
+        *gui_app._color_swatch_buttons,
+    ):
+        assert widget.winfo_width() > 0
+        assert widget.winfo_rootx() + widget.winfo_width() <= opts_right + 2
+
+    gui_app.toggle_advanced_panel()
+    gui_app.update()
+    assert gui_app._advanced_expanded is False
+    assert gui_app.advanced_body_frame.winfo_ismapped() == 0
+
+
+def test_color_swatch_and_prefs_persist_across_restart(monkeypatch, tmp_path):
+    prefs_file = tmp_path / ".gui_prefs.json"
+    monkeypatch.setattr(gui, "load_saved_queue", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_completed", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_key", lambda *a, **kw: "")
+    monkeypatch.setattr(gui, "load_saved_dir", lambda *a, **kw: str(tmp_path))
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "PREFS_FILE", str(prefs_file))
+    monkeypatch.setattr(gui, "KEYS_FILE", str(tmp_path / ".gui_keys.json"))
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / ".gui_config.txt"))
+
+    try:
+        app1 = gui.TranslatorApp()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+    try:
+        app1.api_base_var.set("http://localhost:11434/v1")
+        app1.provider_var.set("ollama")
+        app1._select_translation_color_preset("#1e6091")
+        app1.translation_style_var.set("color: #1e6091; font-style: italic;")
+        app1.update()
+        cfg = app1._build_run_config()
+        assert cfg.api_base == "http://localhost:11434/v1"
+        assert cfg.provider == "ollama"
+        assert cfg.translation_color == "#1e6091"
+        assert cfg.translation_style == "color: #1e6091; font-style: italic;"
+    finally:
+        app1.destroy()
+
+    app2 = gui.TranslatorApp()
+    try:
+        assert app2.api_base_var.get() == "http://localhost:11434/v1"
+        assert app2.provider_var.get() == "ollama"
+        assert app2.translation_color_var.get() == "#1e6091"
+        assert app2.translation_style_var.get() == "color: #1e6091; font-style: italic;"
+        assert "Endpoint" in app2.advanced_summary_lbl.cget("text")
+    finally:
+        app2.destroy()
+
+
+def test_invalid_url_and_color_show_inline_warning_and_block_start_queue(
+    gui_app, tmp_path, monkeypatch
+):
+    book = tmp_path / "book.epub"
+    book.write_bytes(b"epub")
+    gui_app.book_queue = [
+        {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.key_var.set("sk-test")
+
+    errors = []
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+    )
+    launched = []
+    monkeypatch.setattr(
+        gui.TranslatorApp,
+        "_begin_queue_execution",
+        lambda self, *a, **kw: launched.append(True),
+    )
+
+    # Invalid URL
+    gui_app.api_base_var.set("ftp://bad-host")
+    gui_app.update()
+    assert str(gui_app.api_base_status_lbl.cget("foreground")) == "#c62828"
+    assert "inválida" in gui_app.api_base_status_lbl.cget("text").lower()
+
+    gui_app.start_queue()
+    gui_app.update()
+    assert len(errors) == 1
+    assert not launched
+    # Panel auto-expands so the user sees the inline warning
+    assert gui_app._advanced_expanded is True
+
+    # Fix URL, set malformed hex color
+    gui_app.api_base_var.set("http://localhost:11434/v1")
+    gui_app.translation_color_var.set("not-hex")
+    gui_app.update()
+    assert str(gui_app.translation_color_status_lbl.cget("foreground")) == "#c62828"
+
+    gui_app.start_queue()
+    gui_app.update()
+    assert len(errors) == 2
+    assert not launched
+
+
+def test_local_api_base_allows_openai_engine_without_api_key(
+    gui_app, tmp_path, monkeypatch
+):
+    book = tmp_path / "book.epub"
+    book.write_bytes(b"epub")
+    gui_app.book_queue = [
+        {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.key_var.set("")
+    gui_app.api_base_var.set("http://localhost:11434/v1")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("BBM_OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("BBM_API_KEY", raising=False)
+
+    errors = []
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+    )
+    launched = []
+    monkeypatch.setattr(
+        gui.TranslatorApp,
+        "_begin_queue_execution",
+        lambda self, *a, **kw: launched.append(True),
+    )
+
+    gui_app.start_queue()
+    assert not errors
+    assert launched == [True]

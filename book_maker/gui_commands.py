@@ -13,10 +13,14 @@ import time
 from book_maker import pdf_epub_job as pej
 from book_maker.gui_state import (
     BASE_DIR,
+    PROVIDER_DEFAULT_LABEL,
     checkpoint_path_for,
     clamp_test_num,
     engine_capabilities,
     resolve_prompt_arg,
+    validate_api_base_url,
+    validate_translation_color,
+    validate_translation_style,
 )
 
 GDRIVE_FOLDER_ID_ENV = "BOOKCONVERTER_GDRIVE_FOLDER_ID"
@@ -87,6 +91,10 @@ def build_translate_command(
     glossary_auto=False,
     prompt_arg=None,
     batch_api=False,
+    api_base=None,
+    provider=None,
+    translation_color=None,
+    translation_style=None,
     base_dir=None,
 ):
     """Monta a linha de comando do make_book.py para um unico livro.
@@ -132,6 +140,30 @@ def build_translate_command(
 
     if model and not ("Grátis" in engine or "Gratis" in engine):
         cmd.extend(["--model", model])
+
+    cleaned_api_base, api_base_err = validate_api_base_url(api_base)
+    if api_base_err:
+        raise ValueError(api_base_err)
+    if cleaned_api_base:
+        cmd.extend(["--api_base", cleaned_api_base])
+
+    cleaned_provider = str(provider or "").strip()
+    if cleaned_provider == PROVIDER_DEFAULT_LABEL:
+        cleaned_provider = ""
+    if cleaned_provider:
+        cmd.extend(["--provider", cleaned_provider])
+
+    cleaned_color, color_err = validate_translation_color(translation_color)
+    if color_err:
+        raise ValueError(color_err)
+    if cleaned_color:
+        cmd.extend(["--translation_color", cleaned_color])
+
+    cleaned_style, style_err = validate_translation_style(translation_style)
+    if style_err:
+        raise ValueError(style_err)
+    if cleaned_style:
+        cmd.extend(["--translation_style", cleaned_style])
 
     if effort and ("none" in effort.lower() or "no-thinking" in effort.lower()):
         if any(x in engine for x in ("OpenAI", "Claude")):
@@ -450,6 +482,10 @@ def build_pdf_epub_translate_command(
     glossary_auto=False,
     prompt_arg=None,
     batch_api=False,
+    api_base=None,
+    provider=None,
+    translation_color=None,
+    translation_style=None,
     base_dir=None,
 ):
     """Comando da rota --to-epub (EPUB bilingue) para um PDF da fila.
@@ -475,6 +511,10 @@ def build_pdf_epub_translate_command(
         glossary_auto=glossary_auto,
         prompt_arg=prompt_arg,
         batch_api=False,
+        api_base=api_base,
+        provider=provider,
+        translation_color=translation_color,
+        translation_style=translation_style,
         base_dir=base_dir,
     )
     if batch_api and engine_capabilities(engine)["batch_api"]:

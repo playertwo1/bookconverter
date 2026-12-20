@@ -12,6 +12,7 @@ import json
 import os
 import re
 import string
+from urllib.parse import urlparse
 
 from book_maker import pdf_epub_job as pej
 from book_maker.atomic import atomic_write_bytes
@@ -78,6 +79,39 @@ PROMPT_PRESETS = (
     "prompt_md.prompt.md",
     "prompt_template_sample.txt",
 )
+PROVIDER_DEFAULT_LABEL = "(Padrão)"
+CURATED_PROVIDER_PRESETS = (
+    "ollama",
+    "openrouter",
+    "groq",
+    "xai",
+    "qwen",
+    "siliconflow",
+    "orcarouter",
+    "litellm",
+    "openai",
+    "anthropic",
+    "gemini",
+)
+TRANSLATION_STYLE_DEFAULT_LABEL = "(Padrão)"
+TRANSLATION_COLOR_PRESETS = (
+    ("Padrão", ""),
+    ("Azul Leitura", "#1e6091"),
+    ("Cinza Suave", "#5c6773"),
+    ("Verde Floresta", "#2d6a4f"),
+    ("Bordô Clássico", "#7f1d1d"),
+    ("Roxo Discreto", "#5b21b6"),
+    ("Âmbar Escuro", "#92400e"),
+)
+TRANSLATION_STYLE_PRESETS = (
+    TRANSLATION_STYLE_DEFAULT_LABEL,
+    "color: #5c6773; font-style: italic;",
+    "color: #1e6091; border-left: 3px solid #1e6091; padding-left: 8px;",
+    "color: #374151; background-color: #f3f4f6; padding: 4px 8px;",
+    "font-size: 0.92em; font-style: italic; color: #4b5563;",
+)
+_LOCAL_API_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 SAMPLE_PARAGRAPHS_MIN = 1
 SAMPLE_PARAGRAPHS_MAX = 50
 SAMPLE_PARAGRAPHS_DEFAULT = 10
@@ -102,6 +136,10 @@ DEFAULT_GUI_PREFS = {
     "prompt_arg": "",
     "test_num": SAMPLE_PARAGRAPHS_DEFAULT,
     "batch_api": False,
+    "api_base": "",
+    "provider": "",
+    "translation_color": "",
+    "translation_style": "",
 }
 
 # Status possiveis de um item da fila
@@ -153,6 +191,10 @@ class RunConfig:
     context_mode: str = ""
     accumulated_num: int | None = None
     max_batch_units: int | None = None
+    api_base: str = ""
+    provider: str = ""
+    translation_color: str = ""
+    translation_style: str = ""
 
 
 _UNSET = object()
@@ -465,6 +507,26 @@ def load_saved_prefs(filepath=None):
             )
         if "test_num" in data:
             prefs["test_num"] = clamp_test_num(data.get("test_num"))
+        api_base = data.get("api_base")
+        if isinstance(api_base, str):
+            prefs["api_base"] = api_base.strip()
+        provider = data.get("provider")
+        if isinstance(provider, str):
+            cleaned_provider = provider.strip()
+            prefs["provider"] = (
+                "" if cleaned_provider == PROVIDER_DEFAULT_LABEL else cleaned_provider
+            )
+        translation_color = data.get("translation_color")
+        if isinstance(translation_color, str):
+            prefs["translation_color"] = translation_color.strip()
+        translation_style = data.get("translation_style")
+        if isinstance(translation_style, str):
+            cleaned_style = translation_style.strip()
+            prefs["translation_style"] = (
+                ""
+                if cleaned_style == TRANSLATION_STYLE_DEFAULT_LABEL
+                else cleaned_style
+            )
         return prefs
     except Exception:
         return dict(DEFAULT_GUI_PREFS)
@@ -502,6 +564,26 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
         prompt_arg = prompt_arg.strip() if isinstance(prompt_arg, str) else ""
         if prompt_arg == PROMPT_DEFAULT_LABEL:
             prompt_arg = ""
+        api_base = prefs.get("api_base", DEFAULT_GUI_PREFS["api_base"])
+        api_base = api_base.strip() if isinstance(api_base, str) else ""
+        provider = prefs.get("provider", DEFAULT_GUI_PREFS["provider"])
+        provider = provider.strip() if isinstance(provider, str) else ""
+        if provider == PROVIDER_DEFAULT_LABEL:
+            provider = ""
+        translation_color = prefs.get(
+            "translation_color", DEFAULT_GUI_PREFS["translation_color"]
+        )
+        translation_color = (
+            translation_color.strip() if isinstance(translation_color, str) else ""
+        )
+        translation_style = prefs.get(
+            "translation_style", DEFAULT_GUI_PREFS["translation_style"]
+        )
+        translation_style = (
+            translation_style.strip() if isinstance(translation_style, str) else ""
+        )
+        if translation_style == TRANSLATION_STYLE_DEFAULT_LABEL:
+            translation_style = ""
         payload = {
             "engine": engine,
             "model": model,
@@ -536,6 +618,10 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
                 prefs.get("test_num", DEFAULT_GUI_PREFS["test_num"])
             ),
             "batch_api": bool(prefs.get("batch_api", DEFAULT_GUI_PREFS["batch_api"])),
+            "api_base": api_base,
+            "provider": provider,
+            "translation_color": translation_color,
+            "translation_style": translation_style,
         }
         data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         atomic_write_bytes(path, data)
@@ -728,6 +814,146 @@ def validate_quality_inputs(
         _, err = validate_prompt_input(prompt_value, base_dir=base_dir)
         if err:
             errors.append(err)
+    return errors
+
+
+def available_provider_presets(base_dir=BASE_DIR):
+    """Retorna perfis de provedor disponiveis (padrao + configurados + curados)."""
+    discovered = []
+    candidate_paths = (
+        os.path.join(base_dir, "bbm_providers.example.json"),
+        os.path.join(os.path.expanduser("~"), ".bbm", "providers.json"),
+        os.path.join(base_dir, "bbm_providers.json"),
+    )
+    for path in candidate_paths:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except Exception:
+            continue
+        providers = data.get("providers") if isinstance(data, dict) else None
+        if not isinstance(providers, dict):
+            continue
+        for name, entry in providers.items():
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if isinstance(entry, dict) and entry.get("api_style") == "jev":
+                continue
+            if "FILL-ME" in json.dumps(entry):
+                continue
+            discovered.append(name.strip())
+
+    ordered = [PROVIDER_DEFAULT_LABEL]
+    seen = {PROVIDER_DEFAULT_LABEL}
+    for name in (*CURATED_PROVIDER_PRESETS, *discovered):
+        if name and name not in seen:
+            seen.add(name)
+            ordered.append(name)
+    return tuple(ordered)
+
+
+def is_local_api_base(url):
+    """Retorna True se a URL aponta para um host local (ex.: Ollama)."""
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        return False
+    try:
+        host = (urlparse(cleaned).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in _LOCAL_API_HOSTS
+
+
+def validate_api_base_url(url):
+    """Valida URL base personalizada (esquema http/https e host valido).
+
+    Retorna (url_normalizada|None, mensagem_erro_pt_br|None).
+    """
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        return "", None
+    if any(ch.isspace() for ch in cleaned):
+        return (
+            None,
+            "URL base da API inv\u00e1lida: n\u00e3o use espa\u00e7os na URL "
+            "(ex.: http://localhost:11434/v1).",
+        )
+    try:
+        parsed = urlparse(cleaned)
+        _ = parsed.port
+    except ValueError:
+        return (
+            None,
+            "URL base da API inv\u00e1lida: porta ou formato de URL malformado "
+            "(ex.: http://localhost:11434/v1).",
+        )
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return (
+            None,
+            "URL base da API inv\u00e1lida: use o esquema http:// ou https:// "
+            "(ex.: http://localhost:11434/v1 ou https://openrouter.ai/api/v1).",
+        )
+    if not parsed.netloc or not parsed.hostname:
+        return (
+            None,
+            "URL base da API inv\u00e1lida: informe um host v\u00e1lido ap\u00f3s "
+            f"{scheme}:// (ex.: http://localhost:11434/v1).",
+        )
+    return cleaned, None
+
+
+def validate_translation_color(color):
+    """Valida cor hexadecimal (#RGB ou #RRGGBB) para --translation_color.
+
+    Retorna (cor_normalizada|None, mensagem_erro_pt_br|None).
+    """
+    cleaned = str(color or "").strip()
+    if not cleaned:
+        return "", None
+    if not _HEX_COLOR_RE.match(cleaned):
+        return (
+            None,
+            "Cor de tradu\u00e7\u00e3o inv\u00e1lida: use formato hexadecimal "
+            "#RGB ou #RRGGBB (ex.: #1e6091 ou #555).",
+        )
+    return cleaned, None
+
+
+def validate_translation_style(style):
+    """Valida declaracao CSS inline para --translation_style.
+
+    Retorna (estilo_normalizado|None, mensagem_erro_pt_br|None).
+    """
+    cleaned = str(style or "").strip()
+    if not cleaned or cleaned == TRANSLATION_STYLE_DEFAULT_LABEL:
+        return "", None
+    if any(ch in cleaned for ch in ("\r", "\n", "<", ">", '"')):
+        return (
+            None,
+            "Estilo CSS inv\u00e1lido: use uma linha sem aspas duplas ou "
+            'caracteres "<" / ">" (ex.: color: #5c6773; font-style: italic;).',
+        )
+    return cleaned, None
+
+
+def validate_advanced_inputs(api_base="", translation_color="", translation_style=""):
+    """Valida URL base, cor hexadecimal e estilo CSS antes da execucao.
+
+    Retorna lista de mensagens de erro em portugues (vazia se tudo valido).
+    """
+    errors = []
+    _, url_err = validate_api_base_url(api_base)
+    if url_err:
+        errors.append(url_err)
+    _, color_err = validate_translation_color(translation_color)
+    if color_err:
+        errors.append(color_err)
+    _, style_err = validate_translation_style(translation_style)
+    if style_err:
+        errors.append(style_err)
     return errors
 
 
