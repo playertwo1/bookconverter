@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from book_maker import gui_commands, gui_state, pdf_epub_job as pej
+from book_maker.gui_state import MUTED_TEXT_COLOR
 
 
 def _resolve_gui_hook(name, default):
@@ -18,7 +19,6 @@ def _resolve_gui_hook(name, default):
     return default
 
 
-MUTED_TEXT_COLOR = "#555555"
 ERROR_TEXT_COLOR = "#b00020"
 SUCCESS_TEXT_COLOR = "#1b6e2d"
 
@@ -760,6 +760,9 @@ class WidgetTooltip:
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<FocusIn>", self._schedule, add="+")
+        widget.bind("<FocusOut>", self._hide, add="+")
+        widget.bind("<Escape>", self._hide, add="+")
         widget.bind("<Destroy>", self._hide, add="+")
 
     def set_text(self, text):
@@ -772,6 +775,8 @@ class WidgetTooltip:
         if not self.text:
             return
         try:
+            if not self.widget.winfo_exists():
+                return
             self._after_id = self.widget.after(self.delay_ms, self._show)
         except Exception:
             self._after_id = None
