@@ -82,6 +82,32 @@ SAMPLE_PARAGRAPHS_MIN = 1
 SAMPLE_PARAGRAPHS_MAX = 50
 SAMPLE_PARAGRAPHS_DEFAULT = 10
 
+CONTEXT_MODE_OFF = ""
+CONTEXT_MODE_WINDOW = "window"
+CONTEXT_MODE_SESSION = "session"
+
+CONTEXT_MODE_LABELS = {
+    CONTEXT_MODE_OFF: "Desativado",
+    CONTEXT_MODE_WINDOW: "Janela anterior",
+    CONTEXT_MODE_SESSION: "Sess\u00e3o",
+}
+CONTEXT_MODE_VALUES = {
+    "": CONTEXT_MODE_OFF,
+    "off": CONTEXT_MODE_OFF,
+    "none": CONTEXT_MODE_OFF,
+    "desativado": CONTEXT_MODE_OFF,
+    "window": CONTEXT_MODE_WINDOW,
+    "janela anterior": CONTEXT_MODE_WINDOW,
+    "session": CONTEXT_MODE_SESSION,
+    "sess\u00e3o": CONTEXT_MODE_SESSION,
+    "sessao": CONTEXT_MODE_SESSION,
+}
+VALID_CONTEXT_MODES = (
+    CONTEXT_MODE_OFF,
+    CONTEXT_MODE_WINDOW,
+    CONTEXT_MODE_SESSION,
+)
+
 _PROMPT_SECTIONS = ("user", "system", "style")
 _USER_TEMPLATE_PLACEHOLDERS = ("text", "language", "crlf")
 
@@ -102,6 +128,7 @@ DEFAULT_GUI_PREFS = {
     "prompt_arg": "",
     "test_num": SAMPLE_PARAGRAPHS_DEFAULT,
     "batch_api": False,
+    "context_mode": CONTEXT_MODE_OFF,
 }
 
 # Status possiveis de um item da fila
@@ -465,6 +492,8 @@ def load_saved_prefs(filepath=None):
             )
         if "test_num" in data:
             prefs["test_num"] = clamp_test_num(data.get("test_num"))
+        if "context_mode" in data:
+            prefs["context_mode"] = normalize_context_mode(data.get("context_mode"))
         return prefs
     except Exception:
         return dict(DEFAULT_GUI_PREFS)
@@ -536,6 +565,9 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
                 prefs.get("test_num", DEFAULT_GUI_PREFS["test_num"])
             ),
             "batch_api": bool(prefs.get("batch_api", DEFAULT_GUI_PREFS["batch_api"])),
+            "context_mode": normalize_context_mode(
+                prefs.get("context_mode", DEFAULT_GUI_PREFS["context_mode"])
+            ),
         }
         data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         atomic_write_bytes(path, data)
@@ -558,12 +590,45 @@ def clamp_test_num(value, default=SAMPLE_PARAGRAPHS_DEFAULT):
     return max(SAMPLE_PARAGRAPHS_MIN, min(SAMPLE_PARAGRAPHS_MAX, parsed))
 
 
+def normalize_context_mode(value):
+    """Normaliza rotulo da GUI ou valor de CLI para '', 'window' ou 'session'."""
+    cleaned = str(value or "").strip().lower()
+    return CONTEXT_MODE_VALUES.get(cleaned, CONTEXT_MODE_OFF)
+
+
+def context_mode_label(value):
+    """Retorna o rotulo em portugues correspondente ao modo de contexto."""
+    return CONTEXT_MODE_LABELS[normalize_context_mode(value)]
+
+
+def available_context_modes(engine):
+    """Modos canonicos de contexto suportados pelo motor informado."""
+    caps = engine_capabilities(engine)
+    if not caps["context"]:
+        return (CONTEXT_MODE_OFF,)
+    if caps["context_session"]:
+        return (CONTEXT_MODE_OFF, CONTEXT_MODE_WINDOW, CONTEXT_MODE_SESSION)
+    return (CONTEXT_MODE_OFF, CONTEXT_MODE_WINDOW)
+
+
+def resolve_context_mode_for_engine(engine, context_mode):
+    """Resolve o valor de --use_context compativel com o motor ativo."""
+    normalized = normalize_context_mode(context_mode)
+    if not normalized:
+        return CONTEXT_MODE_OFF
+    if normalized in available_context_modes(engine):
+        return normalized
+    return CONTEXT_MODE_OFF
+
+
 def engine_capabilities(engine):
     """Capacidades de qualidade e lote suportadas por cada motor da GUI.
 
     Alinhado com book_maker/cli.py:
     - glossary / glossary_auto: rotas OpenAI e Codex (SUPPORTS_GLOSSARY)
     - prompt: rotas LLM via make_book.py (Codex, OpenAI, Gemini, Claude)
+    - context: rotas LLM via make_book.py (window em todas; session exceto Gemini)
+    - context_session: rotas com SUPPORTS_SESSION_CONTEXT (Codex, OpenAI, Claude)
     - batch_api: apenas Claude / Anthropic (SUPPORTS_MESSAGE_BATCHES)
     - sample_preview: qualquer rota executada via make_book.py (exceto Antigravity)
     """
@@ -574,10 +639,13 @@ def engine_capabilities(engine):
     is_gemini = "Gemini" in eng
     is_google = "Grátis" in eng or "Gratis" in eng
     is_antigravity = "Antigravity" in eng
+    is_llm = is_codex or is_openai or is_gemini or is_claude
     return {
         "glossary": is_codex or is_openai,
         "glossary_auto": is_codex or is_openai,
-        "prompt": is_codex or is_openai or is_gemini or is_claude,
+        "prompt": is_llm,
+        "context": is_llm,
+        "context_session": is_codex or is_openai or is_claude,
         "batch_api": is_claude,
         "sample_preview": not is_antigravity,
         "is_google": is_google,
@@ -926,6 +994,169 @@ def save_completed_state(
 def is_epub_path(path):
     """Retorna True se o caminho aponta para um arquivo EPUB."""
     return bool(path and str(path).strip().lower().endswith(".epub"))
+
+
+@dataclass(frozen=True)
+class EpubChapterInfo:
+    """Metadados basicos de um documento XHTML/HTML dentro de um EPUB."""
+
+    file_name: str
+    title: str = ""
+    char_count: int = 0
+    in_spine: bool = True
+
+
+def _collect_toc_titles(toc_entries, mapping):
+    """Extrai mapa href (sem #fragmento) -> titulo a partir do TOC do ebooklib."""
+    for entry in toc_entries or ():
+        if isinstance(entry, tuple) and len(entry) == 2:
+            section, children = entry
+            href = getattr(section, "href", "") or ""
+            title = str(getattr(section, "title", "") or "").strip()
+            if href and title:
+                base_href = href.split("#", 1)[0].lstrip("./")
+                mapping.setdefault(base_href, title)
+                mapping.setdefault(os.path.basename(base_href), title)
+            _collect_toc_titles(children, mapping)
+        else:
+            href = getattr(entry, "href", "") or ""
+            title = str(getattr(entry, "title", "") or "").strip()
+            if href and title:
+                base_href = href.split("#", 1)[0].lstrip("./")
+                mapping.setdefault(base_href, title)
+                mapping.setdefault(os.path.basename(base_href), title)
+
+
+def _extract_html_title_and_chars(raw_bytes):
+    """Extrai titulo visivel (heading ou <title>) e contagem aproximada de texto."""
+    if not raw_bytes:
+        return "", 0
+    try:
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(raw_bytes, "html.parser")
+        for tag_name in ("h1", "h2", "h3", "title"):
+            tag = soup.find(tag_name)
+            if tag is not None:
+                text = " ".join(tag.get_text(" ", strip=True).split())
+                if text:
+                    body = soup.body or soup
+                    chars = len(" ".join(body.get_text(" ", strip=True).split()))
+                    return text[:80], chars
+        body = soup.body or soup
+        chars = len(" ".join(body.get_text(" ", strip=True).split()))
+        return "", chars
+    except Exception:
+        return "", 0
+
+
+def inspect_epub_chapters(epub_path):
+    """Le a lista de documentos traduziveis de um EPUB em ordem do spine.
+
+    Retorna lista de ``EpubChapterInfo`` com ``file_name`` exatamente como
+    esperado por ``--only_filelist`` e ``--exclude_filelist``.
+    """
+    path = str(epub_path or "").strip()
+    if not path or not os.path.isfile(path):
+        raise FileNotFoundError(f"Arquivo EPUB n\u00e3o encontrado: {path}")
+
+    import ebooklib
+    from ebooklib import epub
+
+    try:
+        book = epub.read_epub(path, options={"ignore_ncx": False})
+    except TypeError:
+        book = epub.read_epub(path)
+
+    toc_titles = {}
+    _collect_toc_titles(getattr(book, "toc", ()), toc_titles)
+
+    doc_items = list(book.get_items_of_type(ebooklib.ITEM_DOCUMENT))
+    by_id = {}
+    for item in doc_items:
+        item_id = item.get_id() if hasattr(item, "get_id") else getattr(item, "id", "")
+        if item_id:
+            by_id[item_id] = item
+
+    ordered = []
+    seen_files = set()
+    for spine_entry in getattr(book, "spine", ()) or ():
+        spine_id = spine_entry[0] if isinstance(spine_entry, tuple) else spine_entry
+        item = by_id.get(spine_id)
+        if item is not None and item.file_name not in seen_files:
+            seen_files.add(item.file_name)
+            ordered.append((item, True))
+
+    for item in doc_items:
+        if item.file_name not in seen_files:
+            seen_files.add(item.file_name)
+            ordered.append((item, False))
+
+    chapters = []
+    for item, in_spine in ordered:
+        fname = item.file_name
+        norm_fname = fname.lstrip("./")
+        raw = item.get_content() if hasattr(item, "get_content") else b""
+        html_title, char_count = _extract_html_title_and_chars(raw)
+        toc_title = toc_titles.get(norm_fname) or toc_titles.get(
+            os.path.basename(norm_fname)
+        )
+        title = toc_title or html_title or os.path.basename(fname)
+        chapters.append(
+            EpubChapterInfo(
+                file_name=fname,
+                title=title,
+                char_count=char_count,
+                in_spine=in_spine,
+            )
+        )
+    return chapters
+
+
+def resolve_selected_chapters(all_file_names, only_filelist="", exclude_filelist=""):
+    """Retorna a lista de arquivos marcados dado only_filelist / exclude_filelist."""
+    ordered = [str(f).strip() for f in (all_file_names or ()) if str(f).strip()]
+    only_set = {
+        part.strip() for part in str(only_filelist or "").split(",") if part.strip()
+    }
+    exclude_set = {
+        part.strip() for part in str(exclude_filelist or "").split(",") if part.strip()
+    }
+    if only_set:
+        return [f for f in ordered if f in only_set]
+    if exclude_set:
+        return [f for f in ordered if f not in exclude_set]
+    return list(ordered)
+
+
+def compute_chapter_filter_args(all_file_names, selected_file_names):
+    """Converte selecao de capitulos em (only_filelist, exclude_filelist).
+
+    Nunca preenche ambos ao mesmo tempo para evitar o aviso B10 do CLI.
+    Escolhe a representacao mais curta (exclude quando a maioria esta marcada;
+    only quando metade ou menos esta marcada; ambos vazios quando todos estao
+    marcados).
+    """
+    ordered = [str(f).strip() for f in (all_file_names or ()) if str(f).strip()]
+    selected_set = {
+        str(f).strip() for f in (selected_file_names or ()) if str(f).strip()
+    }
+    selected = [f for f in ordered if f in selected_set]
+    excluded = [f for f in ordered if f not in selected_set]
+    if not ordered or not excluded:
+        return "", ""
+    if not selected:
+        return "", ",".join(excluded)
+    if len(excluded) < len(selected):
+        return "", ",".join(excluded)
+    return ",".join(selected), ""
+
+
+def format_chapter_filter_badge(selected_count, total_count):
+    """Formata o badge curto de selecao de capitulos para a GUI."""
+    if not total_count or selected_count >= total_count:
+        return "Todos os cap\u00edtulos"
+    return f"{selected_count}/{total_count} cap\u00edtulos"
 
 
 def resolve_plan_preview_target(book_queue, selection=()):

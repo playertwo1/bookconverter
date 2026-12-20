@@ -1108,3 +1108,224 @@ class PlanPreviewDialog(ModalDialogMixin, tk.Toplevel):
         if getattr(self.app, "_plan_preview_dialog", None) is self:
             self.app._plan_preview_dialog = None
         super().destroy()
+
+
+class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
+    """Dialogo modal com checklist de capitulos/documentos de um EPUB."""
+
+    def __init__(
+        self,
+        app,
+        book_path,
+        chapters=None,
+        *,
+        only_filelist="",
+        exclude_filelist="",
+    ):
+        super().__init__(app)
+        self.app = app
+        self.book_path = book_path
+        if chapters is None:
+            inspect_fn = _resolve_gui_hook(
+                "inspect_epub_chapters", gui_state.inspect_epub_chapters
+            )
+            chapters = inspect_fn(book_path)
+        self.chapters = list(chapters or ())
+        self.result = None
+        self.chapter_vars = {}
+        self.chapter_checks = []
+
+        self.title("Cap\u00edtulos do EPUB")
+        self.geometry("580x460")
+        self.minsize(440, 340)
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            body,
+            text=os.path.basename(str(book_path or "")),
+            font=("Segoe UI", 10, "bold"),
+        ).pack(anchor=tk.W)
+        self.hint_lbl = ttk.Label(
+            body,
+            text=(
+                "Marque os cap\u00edtulos/documentos que deseja traduzir. "
+                "Desmarque capa, sum\u00e1rio ou ap\u00eandices para pular."
+            ),
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=540,
+            justify=tk.LEFT,
+        )
+        self.hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 8))
+        bind_dynamic_wrap(body, self.hint_lbl, padding=24, min_wrap=220)
+
+        toolbar = ttk.Frame(body)
+        toolbar.pack(fill=tk.X, pady=(0, 6))
+        self.btn_select_all = ttk.Button(
+            toolbar, text="Selecionar todos", command=self.select_all
+        )
+        self.btn_select_all.pack(side=tk.LEFT)
+        self.btn_clear_all = ttk.Button(
+            toolbar, text="Limpar sele\u00e7\u00e3o", command=self.clear_all
+        )
+        self.btn_clear_all.pack(side=tk.LEFT, padx=(6, 0))
+        self.btn_invert = ttk.Button(
+            toolbar, text="Inverter", command=self.invert_selection
+        )
+        self.btn_invert.pack(side=tk.LEFT, padx=(6, 0))
+        self.summary_lbl = ttk.Label(
+            toolbar, text="", font=("Segoe UI", 9, "bold"), foreground="#005cba"
+        )
+        self.summary_lbl.pack(side=tk.RIGHT)
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        self.btn_cancel = ttk.Button(btn_row, text="Cancelar", command=self.destroy)
+        self.btn_cancel.pack(side=tk.RIGHT)
+        self.btn_apply = ttk.Button(btn_row, text="Aplicar", command=self._apply)
+        self.btn_apply.pack(side=tk.RIGHT, padx=(0, 6))
+
+        self.error_lbl = ttk.Label(
+            body, text="", foreground=ERROR_TEXT_COLOR, wraplength=540
+        )
+        self.error_lbl.pack(side=tk.BOTTOM, anchor=tk.W, fill=tk.X, pady=(4, 0))
+        bind_dynamic_wrap(body, self.error_lbl, padding=24, min_wrap=220)
+
+        list_container = ttk.Frame(body, relief=tk.SOLID, borderwidth=1)
+        list_container.pack(fill=tk.BOTH, expand=True)
+        list_container.rowconfigure(0, weight=1)
+        list_container.columnconfigure(0, weight=1)
+
+        self._canvas = tk.Canvas(list_container, highlightthickness=0)
+        v_scroll = ttk.Scrollbar(
+            list_container, orient=tk.VERTICAL, command=self._canvas.yview
+        )
+        h_scroll = ttk.Scrollbar(
+            list_container, orient=tk.HORIZONTAL, command=self._canvas.xview
+        )
+        self._canvas.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
+        self._canvas.grid(row=0, column=0, sticky="nsew")
+        v_scroll.grid(row=0, column=1, sticky="ns")
+        h_scroll.grid(row=1, column=0, sticky="ew")
+
+        self._list_frame = ttk.Frame(self._canvas, padding=6)
+        self._canvas_window = self._canvas.create_window(
+            (0, 0), window=self._list_frame, anchor="nw"
+        )
+
+        def _on_frame_configure(_event=None):
+            try:
+                self._canvas.configure(scrollregion=self._canvas.bbox("all"))
+            except tk.TclError:
+                pass
+
+        self._list_frame.bind("<Configure>", _on_frame_configure)
+
+        all_files = [ch.file_name for ch in self.chapters]
+        selected_files = set(
+            gui_state.resolve_selected_chapters(
+                all_files,
+                only_filelist=only_filelist,
+                exclude_filelist=exclude_filelist,
+            )
+        )
+
+        if not self.chapters:
+            ttk.Label(
+                self._list_frame,
+                text="Nenhum documento HTML/XHTML encontrado neste EPUB.",
+                foreground=MUTED_TEXT_COLOR,
+            ).pack(anchor=tk.W, pady=6)
+        else:
+            for idx, chapter in enumerate(self.chapters, start=1):
+                var = tk.BooleanVar(value=chapter.file_name in selected_files)
+                self.chapter_vars[chapter.file_name] = var
+                label = self._format_chapter_label(idx, chapter)
+                chk = ttk.Checkbutton(
+                    self._list_frame,
+                    text=label,
+                    variable=var,
+                    command=self._update_summary,
+                )
+                chk.pack(anchor=tk.W, fill=tk.X, pady=1)
+                self.chapter_checks.append(chk)
+
+        self._update_summary()
+        self.configure_modal(
+            app, close_handler=self.destroy, initial_focus=self.btn_apply
+        )
+
+    @staticmethod
+    def _format_chapter_label(idx, chapter):
+        base = os.path.basename(chapter.file_name)
+        title = (chapter.title or "").strip()
+        if len(title) > 44:
+            title = title[:41].rstrip() + "..."
+        if title and title != base and title != chapter.file_name:
+            name_part = f"{title}  [{chapter.file_name}]"
+        else:
+            name_part = chapter.file_name
+        if chapter.char_count > 0:
+            chars_part = f" ({_format_int_br(chapter.char_count)} chars)"
+        else:
+            chars_part = " (sem texto)"
+        return f"{idx}. {name_part}{chars_part}"
+
+    def selected_file_names(self):
+        return [
+            ch.file_name
+            for ch in self.chapters
+            if self.chapter_vars.get(ch.file_name)
+            and self.chapter_vars[ch.file_name].get()
+        ]
+
+    def _update_summary(self):
+        total = len(self.chapters)
+        selected = len(self.selected_file_names())
+        self.summary_lbl.configure(text=f"{selected}/{total} cap\u00edtulos")
+        if total == 0:
+            self.error_lbl.configure(
+                text="Nenhum cap\u00edtulo dispon\u00edvel neste EPUB."
+            )
+            self.btn_apply.configure(state=tk.DISABLED)
+        elif selected == 0:
+            self.error_lbl.configure(
+                text="Selecione ao menos 1 cap\u00edtulo para traduzir."
+            )
+            self.btn_apply.configure(state=tk.DISABLED)
+        else:
+            self.error_lbl.configure(text="")
+            self.btn_apply.configure(state=tk.NORMAL)
+
+    def select_all(self):
+        for var in self.chapter_vars.values():
+            var.set(True)
+        self._update_summary()
+
+    def clear_all(self):
+        for var in self.chapter_vars.values():
+            var.set(False)
+        self._update_summary()
+
+    def invert_selection(self):
+        for var in self.chapter_vars.values():
+            var.set(not var.get())
+        self._update_summary()
+
+    def _apply(self):
+        selected = self.selected_file_names()
+        if not selected:
+            self._update_summary()
+            return
+        all_files = [ch.file_name for ch in self.chapters]
+        only_csv, exclude_csv = gui_state.compute_chapter_filter_args(
+            all_files, selected
+        )
+        self.result = (only_csv, exclude_csv, len(selected), len(all_files))
+        self.destroy()
+
+    def destroy(self):
+        if getattr(self.app, "_chapter_picker_dialog", None) is self:
+            self.app._chapter_picker_dialog = None
+        super().destroy()
