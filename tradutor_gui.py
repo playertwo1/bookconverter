@@ -1099,6 +1099,12 @@ class TranslatorApp(tk.Tk):
             command=self._edit_prompt_dialog,
         )
         self.btn_prompt_edit.pack(side=tk.LEFT, padx=(4, 0))
+        self.btn_prompt_clear = ttk.Button(
+            prompt_btn_row,
+            text="Limpar",
+            command=self._clear_prompt_file,
+        )
+        self.btn_prompt_clear.pack(side=tk.LEFT, padx=(4, 0))
 
         self.prompt_status_lbl = ttk.Label(
             prompt_col,
@@ -1557,6 +1563,7 @@ class TranslatorApp(tk.Tk):
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             return
         chosen = filedialog.askopenfilename(
@@ -1579,6 +1586,7 @@ class TranslatorApp(tk.Tk):
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             return
         self.glossary_path_var.set("")
@@ -1588,6 +1596,7 @@ class TranslatorApp(tk.Tk):
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             return
         chosen = filedialog.askopenfilename(
@@ -1608,11 +1617,22 @@ class TranslatorApp(tk.Tk):
         if err:
             messagebox.showerror("Prompt inv\u00e1lido", err)
 
+    def _clear_prompt_file(self):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
+        ):
+            return
+        self.prompt_var.set(PROMPT_DEFAULT_LABEL)
+
     def _edit_prompt_dialog(self):
         if (
             self.queue_running
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
         ):
             return
         current = self.prompt_var.get() if hasattr(self, "prompt_var") else ""
@@ -1726,7 +1746,12 @@ class TranslatorApp(tk.Tk):
                 widget.configure(state=glossary_state)
 
         prompt_state = tk.NORMAL if (caps["prompt"] and not locked) else tk.DISABLED
-        for attr in ("prompt_combo", "btn_prompt_browse", "btn_prompt_edit"):
+        for attr in (
+            "prompt_combo",
+            "btn_prompt_browse",
+            "btn_prompt_edit",
+            "btn_prompt_clear",
+        ):
             widget = getattr(self, attr, None)
             if widget is not None:
                 widget.configure(state=prompt_state)
@@ -1991,6 +2016,7 @@ class TranslatorApp(tk.Tk):
                 "prompt_combo",
                 "btn_prompt_browse",
                 "btn_prompt_edit",
+                "btn_prompt_clear",
                 "batch_api_chk",
                 "sample_count_spin",
             ):

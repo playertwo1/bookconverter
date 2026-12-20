@@ -519,10 +519,13 @@ class PromptEditorDialog(ModalDialogMixin, tk.Toplevel):
             "validate_prompt_input", gui_state.validate_prompt_input
         )
         parsed = {}
+        initial_error = ""
         if initial_prompt:
-            cfg, _ = validate_prompt(initial_prompt)
+            cfg, err = validate_prompt(initial_prompt)
             if isinstance(cfg, dict):
                 parsed = cfg
+            if err:
+                initial_error = str(err)
 
         body = ttk.Frame(self, padding=12)
         body.pack(fill=tk.BOTH, expand=True)
@@ -558,8 +561,14 @@ class PromptEditorDialog(ModalDialogMixin, tk.Toplevel):
             "1.0", str(parsed.get("user") or self.DEFAULT_USER_TEMPLATE)
         )
 
+        self._initial_values = self._current_values()
+
         self.error_lbl = ttk.Label(
-            body, text="", foreground=ERROR_TEXT_COLOR, wraplength=520
+            body,
+            text=initial_error,
+            foreground=ERROR_TEXT_COLOR,
+            wraplength=520,
+            justify=tk.LEFT,
         )
         self.error_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 6))
         bind_dynamic_wrap(body, self.error_lbl, padding=24, min_wrap=200)
@@ -569,14 +578,39 @@ class PromptEditorDialog(ModalDialogMixin, tk.Toplevel):
         ttk.Button(
             btn_row, text="Salvar como JSON...", command=self._save_to_file
         ).pack(side=tk.LEFT)
-        ttk.Button(btn_row, text="Cancelar", command=self.destroy).pack(side=tk.RIGHT)
+        self.btn_cancel = ttk.Button(
+            btn_row, text="Cancelar", command=self._request_close
+        )
+        self.btn_cancel.pack(side=tk.RIGHT)
         ttk.Button(btn_row, text="Aplicar", command=self._apply).pack(
             side=tk.RIGHT, padx=(0, 6)
         )
 
         self.configure_modal(
-            app, close_handler=self.destroy, initial_focus=self.system_text
+            app, close_handler=self._request_close, initial_focus=self.system_text
         )
+
+    def _current_values(self):
+        return (
+            self.system_text.get("1.0", "end-1c"),
+            self.style_text.get("1.0", "end-1c"),
+            self.user_text.get("1.0", "end-1c"),
+        )
+
+    def _has_unsaved_changes(self):
+        return self._current_values() != self._initial_values
+
+    def _request_close(self):
+        if self._has_unsaved_changes():
+            discard = messagebox.askyesno(
+                "Descartar alterações?",
+                "Existem alterações não salvas no prompt. Deseja descartá-las e fechar?",
+                default=messagebox.NO,
+                parent=self,
+            )
+            if not discard:
+                return
+        self.destroy()
 
     def _build_payload(self):
         payload = {}
