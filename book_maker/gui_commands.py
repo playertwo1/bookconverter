@@ -17,6 +17,8 @@ from book_maker.gui_state import (
     checkpoint_path_for,
     clamp_test_num,
     engine_capabilities,
+    normalize_context_mode,
+    resolve_context_mode_for_engine,
     resolve_prompt_arg,
     validate_api_base_url,
     validate_translation_color,
@@ -95,6 +97,9 @@ def build_translate_command(
     provider=None,
     translation_color=None,
     translation_style=None,
+    only_filelist=None,
+    exclude_filelist=None,
+    context_mode=None,
     base_dir=None,
 ):
     """Monta a linha de comando do make_book.py para um unico livro.
@@ -193,6 +198,20 @@ def build_translate_command(
     if use_batch_api:
         cmd.append("--batch-api")
 
+    if ext == ".epub":
+        only_csv = _normalize_csv_arg(only_filelist)
+        if only_csv:
+            cmd.extend(["--only_filelist", only_csv])
+        exclude_csv = _normalize_csv_arg(exclude_filelist)
+        if exclude_csv:
+            cmd.extend(["--exclude_filelist", exclude_csv])
+
+    resolved_ctx = (
+        "" if use_batch_api else resolve_context_mode_for_engine(engine, context_mode)
+    )
+    if resolved_ctx:
+        cmd.extend(["--use_context", resolved_ctx])
+
     if use_resume:
         cmd.append("--resume")
     elif test_mode:
@@ -208,6 +227,7 @@ def build_translate_command(
         is_parallel_api = (
             any(x in engine for x in ("OpenAI", "Gemini", "Claude"))
             and not use_batch_api
+            and resolved_ctx != "session"
         )
         if is_llm:
             if ext == ".epub":
@@ -324,7 +344,8 @@ def build_plan_dry_run_command(
     if resolved_prompt and caps["prompt"]:
         cmd.extend(["--prompt", resolved_prompt])
 
-    if batch_api and caps["batch_api"] and ext == ".epub":
+    use_batch_api = bool(batch_api and caps["batch_api"] and ext == ".epub")
+    if use_batch_api:
         cmd.append("--batch-api")
 
     only_csv = _normalize_csv_arg(only_filelist)
@@ -339,7 +360,12 @@ def build_plan_dry_run_command(
     if exclude_tags_csv:
         cmd.extend(["--exclude_translate_tags", exclude_tags_csv])
 
-    ctx = str(context_mode or "").strip()
+    if use_batch_api:
+        ctx = ""
+    elif eng.strip():
+        ctx = resolve_context_mode_for_engine(eng, context_mode)
+    else:
+        ctx = normalize_context_mode(context_mode)
     if ctx:
         cmd.extend(["--use_context", ctx])
 
