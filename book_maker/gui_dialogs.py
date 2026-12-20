@@ -48,10 +48,13 @@ def bind_dynamic_wrap(container, label, padding=16, min_wrap=120):
 class ModalDialogMixin:
     """Shared modal ergonomics: Escape-to-close, initial focus, and safe grab_release."""
 
-    def configure_modal(self, parent, *, close_handler=None, initial_focus=None):
+    def configure_modal(
+        self, parent, *, close_handler=None, initial_focus=None, modal=True
+    ):
         close_cb = close_handler or self.destroy
         self.transient(parent)
-        self.grab_set()
+        if modal:
+            self.grab_set()
         self.protocol("WM_DELETE_WINDOW", close_cb)
 
         def _on_escape(_event=None):
@@ -87,8 +90,12 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
         self.app = app
         self.item = item
         self._busy = False
+        self._active_task = None
+        self._preflight_cancel_event = None
+        self._preflight_proc = None
+        self._preflight_token = 0
         self.title("Transformar em EPUB")
-        self.resizable(False, False)
+        self.resizable(True, False)
         current = (
             pej.PdfEpubSettings.from_dict(item.get("pdf_epub")) or pej.PdfEpubSettings()
         )
@@ -103,28 +110,33 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
 
         body = ttk.Frame(self, padding=12)
         body.pack(fill=tk.BOTH, expand=True)
+        self._body = body
         ttk.Label(
             body, text=os.path.basename(item["path"]), font=("Segoe UI", 9, "bold")
         ).pack(anchor=tk.W)
-        ttk.Label(
+        self._subtitle_lbl = ttk.Label(
             body,
             text="O texto e extraido localmente (Docling). OCR vem desligado.",
             foreground=MUTED_TEXT_COLOR,
-        ).pack(anchor=tk.W, pady=(0, 6))
+            justify=tk.LEFT,
+        )
+        self._subtitle_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 6))
 
         for mode in (pej.MODE_CONVERT, pej.MODE_TRANSLATE):
             ttk.Radiobutton(
                 body, text=pej.MODE_LABELS[mode], value=mode, variable=self.mode_var
             ).pack(anchor=tk.W)
-        ttk.Label(
+        self._mode_hint_lbl = ttk.Label(
             body,
             text="Sem traduzir: EPUB no idioma original, sem chave e sem enviar nada a IA.",
             foreground=MUTED_TEXT_COLOR,
-        ).pack(anchor=tk.W)
+            justify=tk.LEFT,
+        )
+        self._mode_hint_lbl.pack(anchor=tk.W, fill=tk.X)
 
         prow = ttk.Frame(body)
         prow.pack(fill=tk.X, pady=(8, 2))
-        ttk.Label(prow, text="Motor:", width=10).pack(side=tk.LEFT)
+        ttk.Label(prow, text="Motor:", width=14).pack(side=tk.LEFT)
         ttk.Radiobutton(
             prow,
             text="Docling local (padrao)",
@@ -139,52 +151,83 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
         ).pack(side=tk.LEFT, padx=(8, 0))
 
         grow = ttk.Frame(body)
-        grow.pack(fill=tk.X, pady=2)
-        ttk.Label(grow, text="Paginas:", width=10).pack(side=tk.LEFT)
-        ttk.Entry(grow, textvariable=self.pages_var, width=14).pack(side=tk.LEFT)
-        ttk.Label(
-            grow,
-            text="  (vazio = livro todo; amostra: 1-2; numero real da pagina no arquivo)",
+        grow.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(grow, text="Paginas:", width=14).pack(side=tk.LEFT)
+        self.pages_entry = ttk.Entry(grow, textvariable=self.pages_var, width=16)
+        self.pages_entry.pack(side=tk.LEFT)
+        self.pages_hint_lbl = ttk.Label(
+            body,
+            text="Vazio = livro todo; amostra: 1-2; numero real da pagina no arquivo.",
             foreground=MUTED_TEXT_COLOR,
-        ).pack(side=tk.LEFT)
+            justify=tk.LEFT,
+        )
+        self.pages_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(1, 4))
 
         orow = ttk.Frame(body)
-        orow.pack(fill=tk.X, pady=2)
+        orow.pack(fill=tk.X, pady=(2, 4))
         self.ocr_check = ttk.Checkbutton(
             orow, text="Ativar OCR (paginas escaneadas)", variable=self.ocr_var
         )
         self.ocr_check.pack(side=tk.LEFT)
-        ttk.Label(orow, text="  Idioma do OCR:").pack(side=tk.LEFT)
+        self.ocr_lang_lbl = ttk.Label(orow, text="Idioma do OCR:")
+        self.ocr_lang_lbl.pack(side=tk.LEFT, padx=(12, 4))
         self.ocr_lang_entry = ttk.Entry(orow, textvariable=self.ocr_lang_var, width=12)
         self.ocr_lang_entry.pack(side=tk.LEFT)
 
         lrow = ttk.Frame(body)
-        lrow.pack(fill=tk.X, pady=2)
+        lrow.pack(fill=tk.X, pady=(2, 0))
         ttk.Label(lrow, text="Idioma do livro:", width=14).pack(side=tk.LEFT)
-        ttk.Entry(lrow, textvariable=self.src_lang_var, width=12).pack(side=tk.LEFT)
-        ttk.Label(
-            lrow,
-            text="  (opcional, ex.: en; vai no metadado do EPUB)",
+        self.src_lang_entry = ttk.Entry(lrow, textvariable=self.src_lang_var, width=12)
+        self.src_lang_entry.pack(side=tk.LEFT)
+        self.src_lang_hint_lbl = ttk.Label(
+            body,
+            text="Opcional, ex.: en; vai no metadado do EPUB.",
             foreground=MUTED_TEXT_COLOR,
-        ).pack(side=tk.LEFT)
+            justify=tk.LEFT,
+        )
+        self.src_lang_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(1, 4))
 
-        self.status_lbl = ttk.Label(body, text="", foreground=MUTED_TEXT_COLOR)
-        self.status_lbl.pack(anchor=tk.W, pady=(8, 0))
+        self.status_row = ttk.Frame(body)
+        self.status_row.pack(fill=tk.X, pady=(6, 0))
+        self.status_lbl = ttk.Label(
+            self.status_row, text="", foreground=MUTED_TEXT_COLOR, justify=tk.LEFT
+        )
+        self.status_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.btn_cancel_task = ttk.Button(
+            self.status_row,
+            text="Cancelar operacao",
+            command=self._cancel_active_task,
+            state=tk.DISABLED,
+        )
+        self.btn_cancel_task.pack(side=tk.RIGHT, padx=(8, 0))
 
         brow = ttk.Frame(body)
-        brow.pack(fill=tk.X, pady=(8, 0))
+        brow.pack(fill=tk.X, pady=(10, 0))
+        btn_style = "PdfDialog.TButton"
+        try:
+            ttk.Style(self).configure(btn_style, padding=(4, 3))
+        except Exception:
+            btn_style = "TButton"
         self.btn_sample = ttk.Button(
-            brow, text="Testar ate 2 paginas", command=self._sample
+            brow, text="Testar ate 2 paginas", command=self._sample, style=btn_style
         )
         self.btn_sample.pack(side=tk.LEFT)
         self.btn_check = ttk.Button(
-            brow, text="Verificar requisitos", command=self._check
+            brow, text="Verificar requisitos", command=self._check, style=btn_style
         )
-        self.btn_check.pack(side=tk.LEFT, padx=(6, 0))
-        self.btn_save = ttk.Button(brow, text="Salvar na fila", command=self._save)
+        self.btn_check.pack(side=tk.LEFT, padx=(4, 0))
+        self.btn_save = ttk.Button(
+            brow, text="Salvar na fila", command=self._save, style=btn_style
+        )
         self.btn_save.pack(side=tk.RIGHT)
-        self.btn_clear = ttk.Button(brow, text="Remover ficha", command=self._clear)
-        self.btn_clear.pack(side=tk.RIGHT, padx=(0, 6))
+        self.btn_cancel = ttk.Button(
+            brow, text="Cancelar", command=self._on_close, style=btn_style
+        )
+        self.btn_cancel.pack(side=tk.RIGHT, padx=(0, 4))
+        self.btn_clear = ttk.Button(
+            brow, text="Remover ficha", command=self._clear, style=btn_style
+        )
+        self.btn_clear.pack(side=tk.RIGHT, padx=(0, 4))
         self._action_buttons = [
             self.btn_sample,
             self.btn_check,
@@ -192,31 +235,145 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
             self.btn_clear,
         ]
 
+        self._wrapped_labels = [
+            self._subtitle_lbl,
+            self._mode_hint_lbl,
+            self.pages_hint_lbl,
+            self.src_lang_hint_lbl,
+        ]
+        for lbl in self._wrapped_labels:
+            lbl.configure(wraplength=520)
+        body.bind("<Configure>", self._update_wraplengths, add="+")
+
         self.parser_var.trace_add("write", self._on_parser_change)
+        self.ocr_var.trace_add("write", self._on_parser_change)
         self._on_parser_change()
         self.configure_modal(
-            app, close_handler=self._on_close, initial_focus=self.btn_save
+            app,
+            close_handler=self._on_close,
+            initial_focus=self.pages_entry,
+            modal=False,
         )
 
-    def _on_close(self):
-        if getattr(self, "_busy", False) or getattr(self.app, "sample_running", False):
+        self.bind("<Return>", self._on_return)
+
+        self.update_idletasks()
+        req_w = min(max(self.winfo_reqwidth(), 540), 690)
+        req_h = min(self.winfo_reqheight(), 540)
+        self.minsize(min(req_w, 690), req_h)
+        self.geometry(f"{req_w}x{req_h}")
+        self.btn_cancel_task.pack_forget()
+        self.after_idle(self._focus_initial)
+
+    def _update_wraplengths(self, event=None):
+        width = getattr(event, "width", 0) or self._body.winfo_width()
+        if width <= 1:
             return
+        wrap = max(200, width - 24)
+        for lbl in getattr(self, "_wrapped_labels", ()):
+            try:
+                if int(lbl.cget("wraplength") or 0) != wrap:
+                    lbl.configure(wraplength=wrap)
+            except Exception:
+                pass
+
+    def _focus_initial(self):
+        try:
+            if self.winfo_exists():
+                self.pages_entry.focus_set()
+        except Exception:
+            pass
+
+    def _on_return(self, _event=None):
+        if getattr(self, "_busy", False) or getattr(self.app, "sample_running", False):
+            return "break"
+        self._save()
+        return "break"
+
+    def _has_active_task(self):
+        return bool(
+            getattr(self, "_busy", False) or getattr(self.app, "sample_running", False)
+        )
+
+    def _cancel_active_task(self):
+        cancelled = False
+        cancel_event = getattr(self, "_preflight_cancel_event", None)
+        preflight_proc = getattr(self, "_preflight_proc", None)
+        if (
+            getattr(self, "_active_task", None) == "preflight"
+            or cancel_event is not None
+            or preflight_proc is not None
+        ):
+            self._preflight_token = getattr(self, "_preflight_token", 0) + 1
+            if cancel_event is not None:
+                cancel_event.set()
+            gui_commands._terminate_process(preflight_proc)
+            self._preflight_proc = None
+            self._preflight_cancel_event = None
+            self._active_task = None
+            cancelled = True
+            if hasattr(self.app, "log"):
+                self.app.log("\n[INFO] Verificacao de requisitos cancelada.\n")
+            self.set_busy(False)
+        if getattr(self.app, "sample_running", False):
+            if hasattr(self.app, "cancel_sample"):
+                self.app.cancel_sample()
+            else:
+                app_cls = _resolve_gui_hook("TranslatorApp", None)
+                if app_cls is not None:
+                    app_cls.cancel_sample(self.app)
+            cancelled = True
+        elif not cancelled and getattr(self, "_busy", False):
+            self.set_busy(False)
+        return cancelled
+
+    def _on_close(self):
+        if PdfEpubDialog._has_active_task(self):
+            if not messagebox.askyesno(
+                "Operacao em andamento",
+                "Ha uma operacao de PDF em andamento.\n\n"
+                "Deseja cancelar a operacao e fechar esta janela?",
+                parent=self,
+            ):
+                return
+            PdfEpubDialog._cancel_active_task(self)
         self.destroy()
 
     def destroy(self):
+        cancel_event = getattr(self, "_preflight_cancel_event", None)
+        preflight_proc = getattr(self, "_preflight_proc", None)
+        if cancel_event is not None:
+            cancel_event.set()
+        gui_commands._terminate_process(preflight_proc)
+        self._preflight_proc = None
+        self._preflight_cancel_event = None
+        self._preflight_token = getattr(self, "_preflight_token", 0) + 1
         if getattr(self.app, "_pdf_epub_dialog", None) is self:
             self.app._pdf_epub_dialog = None
         super().destroy()
 
     def _on_parser_change(self, *_args):
         if self.parser_var.get() == pej.PARSER_DATALAB:
-            self.ocr_var.set(False)
-            self.ocr_lang_var.set("")
+            if self.ocr_var.get():
+                self.ocr_var.set(False)
+            if self.ocr_lang_var.get():
+                self.ocr_lang_var.set("")
             self.ocr_check.configure(state=tk.DISABLED)
             self.ocr_lang_entry.configure(state=tk.DISABLED)
+            ocr_lang_lbl = getattr(self, "ocr_lang_lbl", None)
+            if ocr_lang_lbl is not None:
+                ocr_lang_lbl.configure(foreground=MUTED_TEXT_COLOR)
         else:
             self.ocr_check.configure(state=tk.NORMAL)
-            self.ocr_lang_entry.configure(state=tk.NORMAL)
+            ocr_enabled = bool(self.ocr_var.get())
+            self.ocr_lang_entry.configure(
+                state=tk.NORMAL if ocr_enabled else tk.DISABLED
+            )
+            ocr_lang_lbl = getattr(self, "ocr_lang_lbl", None)
+            if ocr_lang_lbl is not None:
+                ocr_lang_lbl.configure(
+                    foreground="" if ocr_enabled else MUTED_TEXT_COLOR
+                )
 
     def set_busy(self, busy, status_text=""):
         self._busy = bool(busy)
@@ -231,6 +388,17 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
         status_lbl = getattr(self, "status_lbl", None)
         if status_lbl is not None:
             status_lbl.configure(text=status_text if self._busy else "")
+        btn_cancel_task = getattr(self, "btn_cancel_task", None)
+        if btn_cancel_task is not None:
+            btn_cancel_task.configure(state=tk.NORMAL if self._busy else tk.DISABLED)
+            if hasattr(btn_cancel_task, "pack") and hasattr(
+                btn_cancel_task, "pack_forget"
+            ):
+                if self._busy:
+                    if not btn_cancel_task.winfo_ismapped():
+                        btn_cancel_task.pack(side=tk.RIGHT, padx=(8, 0))
+                else:
+                    btn_cancel_task.pack_forget()
 
     def _settings(self, mode=None):
         return pej.PdfEpubSettings(
@@ -269,34 +437,60 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
         self.destroy()
 
     def _check(self):
-        if getattr(self, "_busy", False):
+        if getattr(self, "_busy", False) or getattr(self.app, "sample_running", False):
             return
         parser = self.parser_var.get()
+        token = getattr(self, "_preflight_token", 0) + 1
+        self._preflight_token = token
+        cancel_event = threading.Event()
+        self._preflight_cancel_event = cancel_event
+        self._preflight_proc = None
+        self._active_task = "preflight"
         self.set_busy(True, "Verificando requisitos do PDF...")
         preflight = _resolve_gui_hook(
             "run_pdf_preflight", gui_commands.run_pdf_preflight
         )
         python_exe = _resolve_gui_hook("VENV_PYTHON", gui_commands.find_python())
 
+        def set_proc(proc):
+            if getattr(self, "_preflight_token", token) == token:
+                self._preflight_proc = proc
+
         def work():
-            report = preflight(python_exe, parser)
+            report = gui_commands._invoke_pdf_preflight(
+                preflight,
+                python_exe,
+                parser,
+                cancel_event=cancel_event,
+                on_process=set_proc,
+            )
+            if cancel_event.is_set() or report is None:
+                return
             log_queue = getattr(self.app, "log_queue", None)
             if log_queue is not None:
-                log_queue.put(("pdf_preflight_done", self, report))
+                log_queue.put(("pdf_preflight_done", self, report, token))
             else:
                 try:
-                    self.after(0, self._on_preflight_done, report)
+                    self.after(0, self._on_preflight_done, report, token)
                 except Exception:
                     pass
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_preflight_done(self, report):
+    def _on_preflight_done(self, report, token=None):
+        if token is not None and token != getattr(self, "_preflight_token", token):
+            return
+        cancel_event = getattr(self, "_preflight_cancel_event", None)
+        if cancel_event is not None and cancel_event.is_set():
+            return
         try:
             if not self.winfo_exists():
                 return
         except Exception:
             return
+        self._active_task = None
+        self._preflight_cancel_event = None
+        self._preflight_proc = None
         self.set_busy(False)
         notes = "\n".join(report.notes)
         body = report.text() + (f"\n\n{notes}" if notes else "")

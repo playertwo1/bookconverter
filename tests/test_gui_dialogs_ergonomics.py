@@ -312,16 +312,27 @@ def test_pdf_epub_dialog_ergonomics_and_busy_escape_guard(
     try:
         dlg.update()
         _assert_no_gray_labels(dlg)
-        assert dlg.focus_lastfor() == dlg.btn_save
+        assert dlg.grab_current() is None
+        assert dlg.focus_lastfor() == dlg.pages_entry
 
-        # Escape is blocked while busy
+        # Escape while busy prompts to cancel & close; declining keeps dialog open
+        prompts = []
+        monkeypatch.setattr(
+            gui_dialogs.messagebox,
+            "askyesno",
+            lambda title, msg, **kw: prompts.append((title, msg, kw)) or False,
+        )
         dlg.set_busy(True, "Verificando...")
         dlg.update()
-        dlg.event_generate("<Escape>")
+        dlg.pages_entry.focus_force()
         dlg.update()
+        dlg.pages_entry.event_generate("<Escape>")
+        dlg.update()
+        assert len(prompts) == 1
+        assert prompts[0][2].get("parent") is dlg
         assert dlg.winfo_exists()
 
-        # Once no longer busy, Escape closes and releases grab
+        # Once no longer busy, Escape closes cleanly
         dlg.set_busy(False)
         dlg.update()
         _open_and_verify_modal_ergonomics(dlg, monkeypatch)
