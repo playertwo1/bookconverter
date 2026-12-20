@@ -414,7 +414,9 @@ def test_start_plan_preview_cancel_suppresses_error_and_restores_controls(
     terminated_ev = threading.Event()
     errors = []
     monkeypatch.setattr(
-        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, **_kw: errors.append((title, msg)),
     )
 
     class BlockingProc:
@@ -474,7 +476,9 @@ def test_start_plan_preview_timeout_terminates_process_and_reports_error(
 
     errors = []
     monkeypatch.setattr(
-        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, **_kw: errors.append((title, msg)),
     )
 
     terminated = []
@@ -594,7 +598,9 @@ def test_start_plan_preview_cancel_end_to_end_via_stop_button(
     book.write_bytes(b"epub")
     errors = []
     monkeypatch.setattr(
-        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, **_kw: errors.append((title, msg)),
     )
     monkeypatch.setattr(
         gui,
