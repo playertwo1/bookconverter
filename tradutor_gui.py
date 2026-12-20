@@ -2632,7 +2632,9 @@ class TranslatorApp(tk.Tk):
                 default=messagebox.NO,
             ):
                 return
+            self.stop_requested = True
             TranslatorApp.cancel_sample(self)
+            self.stop_requested = True
         elif getattr(self, "plan_preview_running", False):
             if not messagebox.askyesno(
                 "Fechar aplicativo",
@@ -2834,6 +2836,8 @@ class TranslatorApp(tk.Tk):
                 elif kind == "translation_sample_done":
                     TranslatorApp._finish_sample_ui(self)
                     self._show_translation_sample_result(item[1], item[2], item[3])
+                elif kind == "sample_canceled":
+                    TranslatorApp._finish_sample_ui(self)
                 elif kind == "plan_preview_done":
                     TranslatorApp._finish_plan_preview_ui(self)
                     self._show_plan_preview_result(item[1], item[2])
@@ -3442,17 +3446,31 @@ class TranslatorApp(tk.Tk):
 
     def _finish_sample_ui(self):
         self.sample_running = False
+        self.stop_requested = False
         self._sample_cancel_event = None
         self._sample_preflight_proc = None
         dlg = TranslatorApp._active_pdf_epub_dialog(self)
         if dlg is not None:
             dlg.set_busy(False)
-        if not getattr(self, "queue_running", False) and not getattr(
-            self, "queue_checking", False
+        if (
+            not getattr(self, "queue_running", False)
+            and not getattr(self, "queue_checking", False)
+            and not getattr(self, "plan_preview_running", False)
         ):
-            btn_run = getattr(self, "btn_run", None)
-            if btn_run is not None:
-                btn_run.configure(state=tk.NORMAL, bg="#2e7d32")
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_run", None),
+                True,
+                active_bg=ACTION_BTN_RUN_BG,
+                active_fg=ACTION_BTN_RUN_FG,
+            )
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_stop", None),
+                False,
+                active_bg=ACTION_BTN_STOP_BG,
+                active_fg=ACTION_BTN_STOP_FG,
+            )
             TranslatorApp._set_controls_locked(self, False)
             TranslatorApp._set_progress_bar(
                 self, mode="determinate", value=0, running=False
@@ -3798,8 +3816,20 @@ class TranslatorApp(tk.Tk):
         self.pause_requested = False
         self.last_stop_status = None
         btn_run = getattr(self, "btn_run", None)
-        if btn_run is not None:
-            btn_run.configure(state=tk.DISABLED, bg="#555555")
+        TranslatorApp._set_action_button_state(
+            self,
+            btn_run,
+            False,
+            active_bg=ACTION_BTN_RUN_BG,
+            active_fg=ACTION_BTN_RUN_FG,
+        )
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_stop", None),
+            True,
+            active_bg=ACTION_BTN_STOP_BG,
+            active_fg=ACTION_BTN_STOP_FG,
+        )
         TranslatorApp._set_controls_locked(self, True)
         TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
         progress_lbl = getattr(self, "progress_lbl", None)
@@ -3833,8 +3863,15 @@ class TranslatorApp(tk.Tk):
                 self.log(
                     f"\n[AMOSTRA {test_num} PAR\u00c1GRAFOS] {' '.join(pej.redact_command(cmd))}\n\n"
                 )
+                if getattr(self, "stop_requested", False):
+                    self.log_queue.put(("sample_canceled",))
+                    finished_queued = True
+                    return
                 ok, saved_book = self._run_process(cmd, None)
-                if ok:
+                if getattr(self, "stop_requested", False):
+                    self.log_queue.put(("sample_canceled",))
+                    finished_queued = True
+                elif ok:
                     output_path = find_translated_book(book_path, saved_book) or (
                         saved_book or ""
                     )
@@ -4312,6 +4349,11 @@ class TranslatorApp(tk.Tk):
                 errors="replace",
             )
             self.running_proc = proc
+            if getattr(self, "stop_requested", False) and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
             for line in proc.stdout:
                 self.log(line)
                 percent = parse_progress_percent(line)
@@ -4429,6 +4471,34 @@ class TranslatorApp(tk.Tk):
             self.log(
                 "\n[CANCELADO] Pr\u00e9via do plano interrompida pelo usu\u00e1rio.\n"
             )
+            return
+        if getattr(self, "sample_running", False) and not getattr(
+            self, "queue_running", False
+        ):
+            self.stop_requested = True
+            self.pause_requested = False
+            btn_stop = getattr(self, "btn_stop", None)
+            if btn_stop is not None:
+                if isinstance(btn_stop, tk.Widget):
+                    TranslatorApp._set_action_button_state(
+                        self,
+                        btn_stop,
+                        False,
+                        active_bg=ACTION_BTN_STOP_BG,
+                        active_fg=ACTION_BTN_STOP_FG,
+                    )
+                else:
+                    btn_stop.configure(state=tk.DISABLED)
+            if getattr(self, "progress_lbl", None) is not None:
+                self.progress_lbl.configure(text="Cancelando amostra...")
+            TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
+            proc = getattr(self, "running_proc", None)
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            self.log("\n[CANCELADO] Amostra interrompida pelo usu\u00e1rio.\n")
             return
         if not getattr(self, "queue_running", False):
             return
