@@ -61,6 +61,7 @@ from book_maker.gui_state import (  # noqa: E402
     ENGINE_STOP_WORDS as ENGINE_STOP_WORDS,
     FORMAT_ENV_KEYS as FORMAT_ENV_KEYS,
     MODEL_EXAMPLES as MODEL_EXAMPLES,
+    MUTED_TEXT_COLOR as MUTED_TEXT_COLOR,
     PERCENT_RE as PERCENT_RE,
     PROMPT_DEFAULT_LABEL as PROMPT_DEFAULT_LABEL,
     PROMPT_PRESETS as PROMPT_PRESETS,
@@ -731,7 +732,7 @@ class TranslatorApp(tk.Tk):
         ]
 
         self.queue_summary_lbl = ttk.Label(
-            self.tab_queue, text="Fila vazia.", foreground="gray"
+            self.tab_queue, text="Fila vazia.", foreground=MUTED_TEXT_COLOR
         )
         self.queue_summary_lbl.pack(anchor=tk.W, pady=(6, 0))
 
@@ -819,7 +820,7 @@ class TranslatorApp(tk.Tk):
         self.completed_summary_lbl = ttk.Label(
             self.tab_completed,
             text="Nenhum livro conclu\u00eddo ainda.",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
         )
         self.completed_summary_lbl.pack(anchor=tk.W, pady=(6, 0))
 
@@ -885,7 +886,7 @@ class TranslatorApp(tk.Tk):
         self.key_status_lbl = ttk.Label(
             self.key_frame,
             text="",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -921,7 +922,7 @@ class TranslatorApp(tk.Tk):
         self.lang_hint_lbl = ttk.Label(
             row3,
             text="(ex: pt-br, Portuguese, en, es, fr)",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -945,7 +946,7 @@ class TranslatorApp(tk.Tk):
         self.effort_hint_lbl = ttk.Label(
             self.effort_frame,
             text="(medium = equilibrado, low/none = rápido, high/max = profundo)",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -970,7 +971,7 @@ class TranslatorApp(tk.Tk):
         self.deliver_hint_lbl = ttk.Label(
             row9,
             text="(opcional; copia segura, sem upload)",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -1021,7 +1022,7 @@ class TranslatorApp(tk.Tk):
         self.glossary_status_lbl = ttk.Label(
             glossary_col,
             text="",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -1103,7 +1104,7 @@ class TranslatorApp(tk.Tk):
         self.prompt_status_lbl = ttk.Label(
             prompt_col,
             text="",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=260,
             justify=tk.LEFT,
         )
@@ -1126,7 +1127,7 @@ class TranslatorApp(tk.Tk):
         self.quality_compat_lbl = ttk.Label(
             quality_frame,
             text="",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
             wraplength=520,
             justify=tk.LEFT,
         )
@@ -1256,6 +1257,9 @@ class TranslatorApp(tk.Tk):
             padx=8,
             pady=6,
             relief=tk.FLAT,
+            highlightthickness=2,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
         )
         self.btn_run.pack(side=tk.LEFT)
 
@@ -1270,7 +1274,9 @@ class TranslatorApp(tk.Tk):
             pady=5,
             relief=tk.SOLID,
             bd=1,
-            highlightthickness=0,
+            highlightthickness=2,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
             cursor="hand2",
         )
         self.btn_sample.pack(side=tk.LEFT, padx=(4, 0))
@@ -1286,7 +1292,9 @@ class TranslatorApp(tk.Tk):
             pady=5,
             relief=tk.SOLID,
             bd=1,
-            highlightthickness=0,
+            highlightthickness=2,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
             cursor="hand2",
         )
         self.btn_plan_preview.pack(side=tk.LEFT, padx=(4, 0))
@@ -1300,6 +1308,9 @@ class TranslatorApp(tk.Tk):
             padx=6,
             pady=6,
             relief=tk.FLAT,
+            highlightthickness=2,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
         )
         self.btn_pause.pack(side=tk.LEFT, padx=(4, 0))
 
@@ -1311,6 +1322,9 @@ class TranslatorApp(tk.Tk):
             padx=6,
             pady=6,
             relief=tk.FLAT,
+            highlightthickness=2,
+            highlightbackground=canvas_bg,
+            highlightcolor="#0d631b",
         )
         self.btn_stop.pack(side=tk.LEFT, padx=(4, 0))
 
@@ -1462,7 +1476,7 @@ class TranslatorApp(tk.Tk):
         if api_format is None:
             lbl.configure(
                 text="N\u00e3o requer API Key para esta ferramenta",
-                foreground="gray",
+                foreground=MUTED_TEXT_COLOR,
             )
             return
         explicit = (
@@ -1484,7 +1498,7 @@ class TranslatorApp(tk.Tk):
         primary_env = PROVIDER_PRIMARY_ENV.get(api_format, "BBM_API_KEY")
         lbl.configure(
             text=f"Nenhuma chave configurada (digite ou defina {primary_env})",
-            foreground="gray",
+            foreground=MUTED_TEXT_COLOR,
         )
 
     def on_engine_change(self, event=None):
@@ -1658,13 +1672,14 @@ class TranslatorApp(tk.Tk):
         )
         if not caps["glossary"]:
             lbl.configure(
-                text="Dispon\u00edvel em OpenAI e Codex CLI", foreground="gray"
+                text="Dispon\u00edvel em OpenAI e Codex CLI",
+                foreground=MUTED_TEXT_COLOR,
             )
             return
         if not path:
             lbl.configure(
                 text="Opcional: arquivo 'termo -> tradu\u00e7\u00e3o'",
-                foreground="gray",
+                foreground=MUTED_TEXT_COLOR,
             )
             return
         glossary, err = validate_glossary_file(path)
@@ -1683,11 +1698,14 @@ class TranslatorApp(tk.Tk):
         caps = engine_capabilities(engine)
         val = self.prompt_var.get().strip() if hasattr(self, "prompt_var") else ""
         if not caps["prompt"]:
-            lbl.configure(text="Indispon\u00edvel neste motor", foreground="gray")
+            lbl.configure(
+                text="Indispon\u00edvel neste motor", foreground=MUTED_TEXT_COLOR
+            )
             return
         if not val or val == PROMPT_DEFAULT_LABEL:
             lbl.configure(
-                text="Usando prompt padr\u00e3o do tradutor", foreground="gray"
+                text="Usando prompt padr\u00e3o do tradutor",
+                foreground=MUTED_TEXT_COLOR,
             )
             return
         parsed, err = validate_prompt_input(val)

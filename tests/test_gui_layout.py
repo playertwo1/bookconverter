@@ -1089,3 +1089,85 @@ def test_log_console_sticky_autoscroll_and_jump_to_bottom(gui_app):
     gui_app._drain_log_queue()
     gui_app.update()
     assert gui_app.log_text.yview()[1] < 0.99
+
+
+def _iter_descendants(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _iter_descendants(child)
+
+
+def test_no_gray_labels_and_muted_text_color_contrast(gui_app, monkeypatch):
+    from book_maker import gui_dialogs, gui_state
+
+    assert gui_state.MUTED_TEXT_COLOR == "#555555"
+    assert gui_dialogs.MUTED_TEXT_COLOR == gui_state.MUTED_TEXT_COLOR
+    assert gui.MUTED_TEXT_COLOR == gui_state.MUTED_TEXT_COLOR
+    assert _contrast_ratio(gui.MUTED_TEXT_COLOR, "#f0f0f0") >= 4.5
+    assert _contrast_ratio(gui.MUTED_TEXT_COLOR, "#d9d9d9") >= 4.5
+
+    def _assert_no_gray_labels():
+        for widget in _iter_descendants(gui_app):
+            if isinstance(widget, (tk.Label, ttk.Label)):
+                fg = str(widget.cget("foreground")).strip().lower()
+                assert fg not in {
+                    "gray",
+                    "grey",
+                    "#808080",
+                }, f"Low-contrast gray foreground on {widget!r}: {fg!r}"
+
+    _assert_no_gray_labels()
+
+    # Verify dynamic status transitions also use MUTED_TEXT_COLOR
+    for names in gui.FORMAT_ENV_KEYS.values():
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
+
+    gui_app.engine_var.set("Google Tradutor (Grátis / Sem API Key)")
+    gui_app.on_engine_change()
+    gui_app.update()
+    assert (
+        str(gui_app.key_status_lbl.cget("foreground")).lower() == gui.MUTED_TEXT_COLOR
+    )
+    assert (
+        str(gui_app.glossary_status_lbl.cget("foreground")).lower()
+        == gui.MUTED_TEXT_COLOR
+    )
+    assert (
+        str(gui_app.prompt_status_lbl.cget("foreground")).lower()
+        == gui.MUTED_TEXT_COLOR
+    )
+    _assert_no_gray_labels()
+
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.key_var.set("")
+    gui_app.glossary_path_var.set("")
+    gui_app.prompt_var.set(gui.PROMPT_DEFAULT_LABEL)
+    gui_app.update()
+    assert (
+        str(gui_app.key_status_lbl.cget("foreground")).lower() == gui.MUTED_TEXT_COLOR
+    )
+    assert (
+        str(gui_app.glossary_status_lbl.cget("foreground")).lower()
+        == gui.MUTED_TEXT_COLOR
+    )
+    assert (
+        str(gui_app.prompt_status_lbl.cget("foreground")).lower()
+        == gui.MUTED_TEXT_COLOR
+    )
+    _assert_no_gray_labels()
+
+
+def test_action_bar_buttons_have_visible_focus_rings(gui_app):
+    action_buttons = (
+        gui_app.btn_run,
+        gui_app.btn_sample,
+        gui_app.btn_plan_preview,
+        gui_app.btn_pause,
+        gui_app.btn_stop,
+    )
+    for btn in action_buttons:
+        assert int(btn.cget("highlightthickness")) > 0
+        assert str(btn.cget("highlightcolor")).lower() == "#0d631b"
+        assert str(btn.cget("highlightbackground")) != ""
