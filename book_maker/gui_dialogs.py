@@ -1134,10 +1134,13 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
         self.result = None
         self.chapter_vars = {}
         self.chapter_checks = []
+        self._chapter_rows = []
+        self._visible_file_names = []
+        self.filter_var = tk.StringVar(value="")
 
         self.title("Cap\u00edtulos do EPUB")
-        self.geometry("580x460")
-        self.minsize(440, 340)
+        self.geometry("600x480")
+        self.minsize(460, 360)
 
         body = ttk.Frame(self, padding=12)
         body.pack(fill=tk.BOTH, expand=True)
@@ -1154,11 +1157,26 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
                 "Desmarque capa, sum\u00e1rio ou ap\u00eandices para pular."
             ),
             foreground=MUTED_TEXT_COLOR,
-            wraplength=540,
+            wraplength=560,
             justify=tk.LEFT,
         )
         self.hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 8))
         bind_dynamic_wrap(body, self.hint_lbl, padding=24, min_wrap=220)
+
+        filter_row = ttk.Frame(body)
+        filter_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(filter_row, text="Filtrar cap\u00edtulos:").pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self.filter_entry = ttk.Entry(filter_row, textvariable=self.filter_var)
+        self.filter_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.btn_clear_filter = ttk.Button(
+            filter_row,
+            text="Limpar",
+            command=self.clear_filter,
+            state=tk.DISABLED,
+        )
+        self.btn_clear_filter.pack(side=tk.LEFT, padx=(6, 0))
 
         toolbar = ttk.Frame(body)
         toolbar.pack(fill=tk.X, pady=(0, 6))
@@ -1181,13 +1199,13 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
 
         btn_row = ttk.Frame(body)
         btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
-        self.btn_cancel = ttk.Button(btn_row, text="Cancelar", command=self.destroy)
+        self.btn_cancel = ttk.Button(btn_row, text="Cancelar", command=self._on_cancel)
         self.btn_cancel.pack(side=tk.RIGHT)
         self.btn_apply = ttk.Button(btn_row, text="Aplicar", command=self._apply)
         self.btn_apply.pack(side=tk.RIGHT, padx=(0, 6))
 
         self.error_lbl = ttk.Label(
-            body, text="", foreground=ERROR_TEXT_COLOR, wraplength=540
+            body, text="", foreground=ERROR_TEXT_COLOR, wraplength=560
         )
         self.error_lbl.pack(side=tk.BOTTOM, anchor=tk.W, fill=tk.X, pady=(4, 0))
         bind_dynamic_wrap(body, self.error_lbl, padding=24, min_wrap=220)
@@ -1214,13 +1232,16 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
             (0, 0), window=self._list_frame, anchor="nw"
         )
 
-        def _on_frame_configure(_event=None):
-            try:
-                self._canvas.configure(scrollregion=self._canvas.bbox("all"))
-            except tk.TclError:
-                pass
+        self._list_frame.bind("<Configure>", self._refresh_scrollregion)
+        self.bind("<MouseWheel>", self._on_mousewheel, add="+")
+        self.bind("<Button-4>", self._on_mousewheel, add="+")
+        self.bind("<Button-5>", self._on_mousewheel, add="+")
 
-        self._list_frame.bind("<Configure>", _on_frame_configure)
+        self._no_match_lbl = ttk.Label(
+            self._list_frame,
+            text="Nenhum cap\u00edtulo corresponde ao filtro.",
+            foreground=MUTED_TEXT_COLOR,
+        )
 
         all_files = [ch.file_name for ch in self.chapters]
         selected_files = set(
@@ -1250,11 +1271,94 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
                 )
                 chk.pack(anchor=tk.W, fill=tk.X, pady=1)
                 self.chapter_checks.append(chk)
+                haystack = f"{chapter.title or ''} {chapter.file_name} {label}".lower()
+                self._chapter_rows.append((chapter, var, chk, haystack))
+                self._visible_file_names.append(chapter.file_name)
+
+        self._initial_selected = frozenset(self.selected_file_names())
+        self.filter_var.trace_add("write", self._on_filter_change)
 
         self._update_summary()
         self.configure_modal(
-            app, close_handler=self.destroy, initial_focus=self.btn_apply
+            app, close_handler=self._on_cancel, initial_focus=self.btn_apply
         )
+
+    def _refresh_scrollregion(self, _event=None):
+        try:
+            bbox = self._canvas.bbox("all")
+            self._canvas.configure(scrollregion=bbox or (0, 0, 0, 0))
+        except tk.TclError:
+            pass
+
+    def _on_mousewheel(self, event):
+        try:
+            bbox = self._canvas.bbox("all")
+            if not bbox:
+                return
+            content_height = bbox[3] - bbox[1]
+            if content_height <= self._canvas.winfo_height():
+                return
+            num = getattr(event, "num", None)
+            if num == 4:
+                delta = -1
+            elif num == 5:
+                delta = 1
+            else:
+                event_delta = getattr(event, "delta", 0) or 0
+                if event_delta == 0:
+                    return
+                delta = -1 if event_delta > 0 else 1
+            self._canvas.yview_scroll(delta, "units")
+        except tk.TclError:
+            return
+
+    def _is_filter_active(self):
+        return bool(self.filter_var.get().strip())
+
+    def _on_filter_change(self, *_args):
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._apply_filter()
+
+    def _apply_filter(self):
+        raw_query = self.filter_var.get()
+        query = raw_query.strip().lower()
+        self.btn_clear_filter.configure(state=tk.NORMAL if raw_query else tk.DISABLED)
+
+        if not self.chapters:
+            self._visible_file_names = []
+            self._update_summary()
+            return
+
+        self._no_match_lbl.pack_forget()
+        visible_names = []
+        for chapter, _var, chk, haystack in self._chapter_rows:
+            chk.pack_forget()
+            if not query or query in haystack:
+                chk.pack(anchor=tk.W, fill=tk.X, pady=1)
+                visible_names.append(chapter.file_name)
+
+        self._visible_file_names = visible_names
+        if query and not visible_names:
+            self._no_match_lbl.pack(anchor=tk.W, pady=6)
+
+        try:
+            self._list_frame.update_idletasks()
+            self._refresh_scrollregion()
+            self._canvas.yview_moveto(0)
+        except tk.TclError:
+            pass
+        self._update_summary()
+
+    def clear_filter(self):
+        self.filter_var.set("")
+        try:
+            self.filter_entry.focus_set()
+        except tk.TclError:
+            pass
 
     @staticmethod
     def _format_chapter_label(idx, chapter):
@@ -1280,10 +1384,37 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
             and self.chapter_vars[ch.file_name].get()
         ]
 
+    def _target_file_names(self):
+        if self._is_filter_active():
+            return list(self._visible_file_names)
+        return [ch.file_name for ch in self.chapters]
+
+    def _has_unsaved_changes(self):
+        return frozenset(self.selected_file_names()) != self._initial_selected
+
+    def _on_cancel(self):
+        if self._has_unsaved_changes():
+            discard = messagebox.askyesno(
+                "Descartar altera\u00e7\u00f5es?",
+                "Existem altera\u00e7\u00f5es n\u00e3o salvas na sele\u00e7\u00e3o de cap\u00edtulos. Deseja descart\u00e1-las e fechar?",
+                default=messagebox.NO,
+                parent=self,
+            )
+            if not discard:
+                return
+        self.destroy()
+
     def _update_summary(self):
         total = len(self.chapters)
         selected = len(self.selected_file_names())
-        self.summary_lbl.configure(text=f"{selected}/{total} cap\u00edtulos")
+        if self._is_filter_active():
+            visible = len(self._visible_file_names)
+            vis_word = "vis\u00edvel" if visible == 1 else "vis\u00edveis"
+            self.summary_lbl.configure(
+                text=f"{selected}/{total} cap\u00edtulos ({visible} {vis_word})"
+            )
+        else:
+            self.summary_lbl.configure(text=f"{selected}/{total} cap\u00edtulos")
         if total == 0:
             self.error_lbl.configure(
                 text="Nenhum cap\u00edtulo dispon\u00edvel neste EPUB."
@@ -1299,18 +1430,24 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
             self.btn_apply.configure(state=tk.NORMAL)
 
     def select_all(self):
-        for var in self.chapter_vars.values():
-            var.set(True)
+        for file_name in self._target_file_names():
+            var = self.chapter_vars.get(file_name)
+            if var is not None:
+                var.set(True)
         self._update_summary()
 
     def clear_all(self):
-        for var in self.chapter_vars.values():
-            var.set(False)
+        for file_name in self._target_file_names():
+            var = self.chapter_vars.get(file_name)
+            if var is not None:
+                var.set(False)
         self._update_summary()
 
     def invert_selection(self):
-        for var in self.chapter_vars.values():
-            var.set(not var.get())
+        for file_name in self._target_file_names():
+            var = self.chapter_vars.get(file_name)
+            if var is not None:
+                var.set(not var.get())
         self._update_summary()
 
     def _apply(self):
