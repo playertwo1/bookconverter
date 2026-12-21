@@ -6,13 +6,19 @@ disk, atomically replaced, and cleaned up on failure with structured error
 logging instead of silent swallowing.
 """
 
+from collections import OrderedDict
 from dataclasses import dataclass
 import datetime
+from html.parser import HTMLParser
 import json
 import os
+import posixpath
 import re
 import string
-from urllib.parse import urlparse
+import threading
+from urllib.parse import unquote, urlparse
+import xml.etree.ElementTree as ET
+import zipfile
 
 from book_maker import pdf_epub_job as pej
 from book_maker.atomic import atomic_write_bytes
@@ -1253,6 +1259,148 @@ def _collect_toc_titles(toc_entries, mapping):
                 mapping.setdefault(os.path.basename(base_href), title)
 
 
+_EPUB_CHAPTERS_CACHE_MAX_ENTRIES = 32
+_EPUB_CHAPTERS_CACHE: (
+    "OrderedDict[tuple[str, int, int], tuple[EpubChapterInfo, ...]]"
+) = OrderedDict()
+_EPUB_CHAPTERS_CACHE_LOCK = threading.Lock()
+
+
+def _epub_cache_key(path):
+    """Retorna chave (abspath, mtime_ns, size) para cache de inspecao de EPUB."""
+    st = os.stat(path)
+    return (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+
+
+def get_cached_epub_chapters(epub_path):
+    """Retorna lista em cache de ``EpubChapterInfo`` se o EPUB nao mudou, ou None."""
+    path = str(epub_path or "").strip()
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        key = _epub_cache_key(path)
+    except OSError:
+        return None
+    with _EPUB_CHAPTERS_CACHE_LOCK:
+        cached = _EPUB_CHAPTERS_CACHE.get(key)
+        if cached is None:
+            return None
+        _EPUB_CHAPTERS_CACHE.move_to_end(key)
+        return list(cached)
+
+
+def clear_epub_chapters_cache():
+    """Limpa o cache em memoria de capitulos inspecionados."""
+    with _EPUB_CHAPTERS_CACHE_LOCK:
+        _EPUB_CHAPTERS_CACHE.clear()
+
+
+def _store_epub_chapters_cache(key, chapters):
+    entry = tuple(chapters)
+    with _EPUB_CHAPTERS_CACHE_LOCK:
+        _EPUB_CHAPTERS_CACHE[key] = entry
+        _EPUB_CHAPTERS_CACHE.move_to_end(key)
+        while len(_EPUB_CHAPTERS_CACHE) > _EPUB_CHAPTERS_CACHE_MAX_ENTRIES:
+            _EPUB_CHAPTERS_CACHE.popitem(last=False)
+
+
+class _FastHtmlTitleAndCharsParser(HTMLParser):
+    """Scanner leve de XHTML para titulo (h1/h2/h3/title) e contagem de caracteres."""
+
+    _TITLE_TAGS = ("h1", "h2", "h3", "title")
+    _SKIP_TEXT_TAGS = ("rt", "rp")
+
+    def __init__(self, *, need_title=True):
+        super().__init__(convert_charrefs=True)
+        self._need_title = need_title
+        self._in_head = False
+        self._in_body = False
+        self._has_body = False
+        self._skip_depth = 0
+        self._body_parts = []
+        self._all_parts = []
+        self._seen_title_tags = set()
+        self._active_title_tags = []
+        self._title_parts = {tag: [] for tag in self._TITLE_TAGS}
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t == "head":
+            self._in_head = True
+            return
+        if t == "body":
+            self._in_body = True
+            self._has_body = True
+            return
+        if t in self._SKIP_TEXT_TAGS:
+            self._skip_depth += 1
+            return
+        if self._need_title and not self._in_head and t in self._TITLE_TAGS:
+            if t not in self._seen_title_tags:
+                self._seen_title_tags.add(t)
+                self._active_title_tags.append(t)
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t == "head":
+            self._in_head = False
+            return
+        if t == "body":
+            self._in_body = False
+            return
+        if t in self._SKIP_TEXT_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if self._need_title and self._active_title_tags and t in self._TITLE_TAGS:
+            for idx in range(len(self._active_title_tags) - 1, -1, -1):
+                if self._active_title_tags[idx] == t:
+                    self._active_title_tags.pop(idx)
+                    break
+
+    def handle_data(self, data):
+        if self._in_head or self._skip_depth > 0:
+            return
+        stripped = data.strip()
+        if not stripped:
+            return
+        if self._in_body:
+            self._body_parts.append(stripped)
+        if not self._has_body:
+            self._all_parts.append(stripped)
+        if self._need_title and self._active_title_tags:
+            for tag in self._active_title_tags:
+                self._title_parts[tag].append(stripped)
+
+    def result(self):
+        title = ""
+        if self._need_title:
+            for tag in self._TITLE_TAGS:
+                parts = self._title_parts[tag]
+                if parts:
+                    text = " ".join(" ".join(parts).split())
+                    if text:
+                        title = text[:80]
+                        break
+        text_parts = self._body_parts if self._has_body else self._all_parts
+        char_count = len(" ".join(" ".join(text_parts).split())) if text_parts else 0
+        return title, char_count
+
+
+def _extract_html_title_and_chars_fast(raw_bytes, *, need_title=True):
+    """Extrai titulo e contagem de texto de XHTML UTF-8 sem construir DOM BeautifulSoup."""
+    if not raw_bytes:
+        return "", 0
+    if isinstance(raw_bytes, bytes):
+        text = raw_bytes.decode("utf-8")
+    else:
+        text = str(raw_bytes)
+    parser = _FastHtmlTitleAndCharsParser(need_title=need_title)
+    parser.feed(text)
+    parser.close()
+    return parser.result()
+
+
 def _extract_html_title_and_chars(raw_bytes):
     """Extrai titulo visivel (heading ou <title>) e contagem aproximada de texto."""
     if not raw_bytes:
@@ -1276,16 +1424,216 @@ def _extract_html_title_and_chars(raw_bytes):
         return "", 0
 
 
-def inspect_epub_chapters(epub_path):
-    """Le a lista de documentos traduziveis de um EPUB em ordem do spine.
+def _local_xml_tag(tag):
+    if "}" in tag:
+        return tag.rsplit("}", 1)[1]
+    return tag
 
-    Retorna lista de ``EpubChapterInfo`` com ``file_name`` exatamente como
-    esperado por ``--only_filelist`` e ``--exclude_filelist``.
-    """
-    path = str(epub_path or "").strip()
-    if not path or not os.path.isfile(path):
-        raise FileNotFoundError(f"Arquivo EPUB n\u00e3o encontrado: {path}")
 
+def _zip_join_norm(base_dir, href):
+    joined = posixpath.join(base_dir, href) if base_dir else href
+    return posixpath.normpath(joined).lstrip("./")
+
+
+def _read_zip_member(zf, member_set, base_dir, raw_href):
+    unquoted = unquote(raw_href)
+    for candidate_href in (unquoted, raw_href):
+        member = _zip_join_norm(base_dir, candidate_href)
+        if member in member_set:
+            return zf.read(member)
+    raise KeyError(f"ZIP entry not found for href={raw_href!r}")
+
+
+def _register_toc_href(mapping, href, title):
+    clean_title = str(title or "").strip()
+    if not href or not clean_title:
+        return
+    base_href = href.split("#", 1)[0].lstrip("./")
+    if not base_href:
+        return
+    for candidate in (base_href, unquote(base_href)):
+        mapping.setdefault(candidate, clean_title)
+        mapping.setdefault(os.path.basename(candidate), clean_title)
+
+
+def _parse_ncx_toc_titles(raw_bytes, mapping):
+    root = ET.fromstring(raw_bytes)
+    nav_map = None
+    for elem in root.iter():
+        if _local_xml_tag(elem.tag) == "navMap":
+            nav_map = elem
+            break
+    if nav_map is None:
+        return
+
+    def _walk(node):
+        for child in list(node):
+            if _local_xml_tag(child.tag) != "navPoint":
+                continue
+            label = ""
+            src = ""
+            for sub in list(child):
+                local = _local_xml_tag(sub.tag)
+                if local == "navLabel":
+                    for text_node in list(sub):
+                        if _local_xml_tag(text_node.tag) == "text":
+                            label = (text_node.text or "").strip()
+                            break
+                elif local == "content":
+                    src = sub.get("src", "") or ""
+            _register_toc_href(mapping, src, label)
+            _walk(child)
+
+    _walk(nav_map)
+
+
+def _parse_nav_toc_titles(raw_bytes, nav_file_name, mapping):
+    root = ET.fromstring(raw_bytes)
+    nav_dir = posixpath.dirname(nav_file_name)
+    toc_nav = None
+    for elem in root.iter():
+        if _local_xml_tag(elem.tag) == "nav":
+            if any(v == "toc" for v in elem.attrib.values()):
+                toc_nav = elem
+                break
+    if toc_nav is None:
+        return
+    for elem in toc_nav.iter():
+        if _local_xml_tag(elem.tag) != "a":
+            continue
+        href = elem.get("href", "") or ""
+        if not href:
+            continue
+        title = "".join(elem.itertext()).strip()
+        if not title:
+            continue
+        base_href, _, _frag = href.partition("#")
+        norm_href = _zip_join_norm(nav_dir, base_href) if base_href else ""
+        _register_toc_href(mapping, norm_href, title)
+
+
+def _inspect_epub_chapters_fast(path):
+    """Le spine, TOC e XHTML diretamente do ZIP sem carregar imagens/ativos binarios."""
+    with zipfile.ZipFile(path, "r") as zf:
+        member_set = set(zf.namelist())
+        if "META-INF/container.xml" not in member_set:
+            raise KeyError("META-INF/container.xml missing")
+
+        container_root = ET.fromstring(zf.read("META-INF/container.xml"))
+        opf_path = ""
+        for elem in container_root.iter():
+            if _local_xml_tag(elem.tag) == "rootfile":
+                opf_path = (elem.get("full-path") or "").strip()
+                if opf_path:
+                    break
+        if not opf_path or opf_path not in member_set:
+            raise KeyError(f"OPF rootfile missing: {opf_path!r}")
+
+        opf_dir = posixpath.dirname(opf_path)
+        opf_root = ET.fromstring(zf.read(opf_path))
+
+        manifest_elem = None
+        spine_elem = None
+        for child in list(opf_root):
+            local = _local_xml_tag(child.tag)
+            if local == "manifest":
+                manifest_elem = child
+            elif local == "spine":
+                spine_elem = child
+        if manifest_elem is None or spine_elem is None:
+            raise ValueError("OPF missing manifest or spine")
+
+        doc_items = []
+        by_id = {}
+        ncx_href_by_id = {}
+        nav_item_info = None
+
+        for item in list(manifest_elem):
+            if _local_xml_tag(item.tag) != "item":
+                continue
+            item_id = item.get("id") or ""
+            raw_href = item.get("href") or ""
+            media_type = (item.get("media-type") or "").strip()
+            props = set((item.get("properties") or "").split())
+
+            if media_type == "application/x-dtbncx+xml":
+                if item_id and raw_href:
+                    ncx_href_by_id[item_id] = raw_href
+                continue
+
+            if media_type != "application/xhtml+xml":
+                continue
+
+            if "nav" in props:
+                file_name = unquote(raw_href)
+                info = (item_id, file_name, raw_href)
+                if nav_item_info is None:
+                    nav_item_info = info
+            elif "cover" in props:
+                # Mantem paridade com ebooklib.EpubCoverHtml (uid="cover", file_name="cover.xhtml")
+                info = ("cover", "cover.xhtml", raw_href)
+            else:
+                file_name = unquote(raw_href)
+                info = (item_id, file_name, raw_href)
+
+            doc_items.append(info)
+            if info[0]:
+                by_id[info[0]] = info
+
+        toc_titles = {}
+        toc_id = (spine_elem.get("toc") or "").strip()
+        if toc_id and toc_id in ncx_href_by_id:
+            ncx_bytes = _read_zip_member(
+                zf, member_set, opf_dir, ncx_href_by_id[toc_id]
+            )
+            _parse_ncx_toc_titles(ncx_bytes, toc_titles)
+        elif nav_item_info is not None:
+            try:
+                nav_bytes = _read_zip_member(zf, member_set, opf_dir, nav_item_info[2])
+                _parse_nav_toc_titles(nav_bytes, nav_item_info[1], toc_titles)
+            except Exception:
+                pass
+
+        ordered = []
+        seen_files = set()
+        for itemref in list(spine_elem):
+            if _local_xml_tag(itemref.tag) != "itemref":
+                continue
+            spine_id = itemref.get("idref") or ""
+            info = by_id.get(spine_id)
+            if info is not None and info[1] not in seen_files:
+                seen_files.add(info[1])
+                ordered.append((info, True))
+
+        for info in doc_items:
+            if info[1] not in seen_files:
+                seen_files.add(info[1])
+                ordered.append((info, False))
+
+        chapters = []
+        for (_item_id, fname, raw_href), in_spine in ordered:
+            norm_fname = fname.lstrip("./")
+            toc_title = toc_titles.get(norm_fname) or toc_titles.get(
+                os.path.basename(norm_fname)
+            )
+            raw = _read_zip_member(zf, member_set, opf_dir, raw_href)
+            html_title, char_count = _extract_html_title_and_chars_fast(
+                raw, need_title=not bool(toc_title)
+            )
+            title = toc_title or html_title or os.path.basename(fname)
+            chapters.append(
+                EpubChapterInfo(
+                    file_name=fname,
+                    title=title,
+                    char_count=char_count,
+                    in_spine=in_spine,
+                )
+            )
+        return chapters
+
+
+def _inspect_epub_chapters_ebooklib(path):
+    """Fallback completo via ebooklib + BeautifulSoup para EPUBs fora do padrao."""
     import ebooklib
     from ebooklib import epub
 
@@ -1336,6 +1684,40 @@ def inspect_epub_chapters(epub_path):
                 in_spine=in_spine,
             )
         )
+    return chapters
+
+
+def inspect_epub_chapters(epub_path):
+    """Le a lista de documentos traduziveis de um EPUB em ordem do spine.
+
+    Retorna lista de ``EpubChapterInfo`` com ``file_name`` exatamente como
+    esperado por ``--only_filelist`` e ``--exclude_filelist``.
+    """
+    path = str(epub_path or "").strip()
+    if not path or not os.path.isfile(path):
+        raise FileNotFoundError(f"Arquivo EPUB n\u00e3o encontrado: {path}")
+
+    cache_key = None
+    try:
+        cache_key = _epub_cache_key(path)
+    except OSError:
+        cache_key = None
+
+    if cache_key is not None:
+        with _EPUB_CHAPTERS_CACHE_LOCK:
+            cached = _EPUB_CHAPTERS_CACHE.get(cache_key)
+            if cached is not None:
+                _EPUB_CHAPTERS_CACHE.move_to_end(cache_key)
+                return list(cached)
+
+    try:
+        chapters = _inspect_epub_chapters_fast(path)
+    except Exception:
+        chapters = _inspect_epub_chapters_ebooklib(path)
+
+    if cache_key is not None:
+        _store_epub_chapters_cache(cache_key, chapters)
+
     return chapters
 
 
