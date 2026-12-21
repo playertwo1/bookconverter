@@ -200,6 +200,110 @@ def test_plan_preview_copy_report_handles_tclerror_and_timer_lifecycle_unit():
     assert fake_dlg._copy_status_after_id is None
 
 
+def test_chapter_picker_mousewheel_unit():
+    class _FakeCanvas:
+        def __init__(self, bbox, height):
+            self._bbox = bbox
+            self._height = height
+            self.scroll_calls = []
+
+        def bbox(self, tag):
+            assert tag == "all"
+            return self._bbox
+
+        def winfo_height(self):
+            return self._height
+
+        def yview_scroll(self, delta, units):
+            self.scroll_calls.append((delta, units))
+
+    # 1. Empty canvas -> no-op
+    empty_canvas = _FakeCanvas(None, 240)
+    fake_empty = SimpleNamespace(_canvas=empty_canvas)
+    gui_dialogs.EpubChapterPickerDialog._on_mousewheel(
+        fake_empty, SimpleNamespace(delta=-120, num=None)
+    )
+    gui_dialogs.EpubChapterPickerDialog._on_mousewheel(
+        fake_empty, SimpleNamespace(delta=0, num=5)
+    )
+    assert empty_canvas.scroll_calls == []
+
+    # 2. Content fits within viewport -> no-op
+    fit_canvas = _FakeCanvas((0, 0, 400, 200), 240)
+    fake_fit = SimpleNamespace(_canvas=fit_canvas)
+    gui_dialogs.EpubChapterPickerDialog._on_mousewheel(
+        fake_fit, SimpleNamespace(delta=-120, num=None)
+    )
+    assert fit_canvas.scroll_calls == []
+
+    # 3. Overflowing content -> scrolls on MouseWheel, Button-4, Button-5
+    overflow_canvas = _FakeCanvas((0, 0, 400, 900), 240)
+    fake_overflow = SimpleNamespace(_canvas=overflow_canvas)
+    gui_dialogs.EpubChapterPickerDialog._on_mousewheel(
+        fake_overflow, SimpleNamespace(delta=-120, num=None)
+    )
+    gui_dialogs.EpubChapterPickerDialog._on_mousewheel(
+        fake_overflow, SimpleNamespace(delta=120, num=None)
+    )
+    gui_dialogs.EpubChapterPickerDialog._on_mousewheel(
+        fake_overflow, SimpleNamespace(delta=0, num=None)
+    )
+    gui_dialogs.EpubChapterPickerDialog._on_mousewheel(
+        fake_overflow, SimpleNamespace(delta=0, num=4)
+    )
+    gui_dialogs.EpubChapterPickerDialog._on_mousewheel(
+        fake_overflow, SimpleNamespace(delta=0, num=5)
+    )
+    assert overflow_canvas.scroll_calls == [
+        (1, "units"),
+        (-1, "units"),
+        (-1, "units"),
+        (1, "units"),
+    ]
+
+
+def test_chapter_picker_on_cancel_guard_unit(monkeypatch):
+    prompts = []
+    answer = [False]
+    destroyed = []
+
+    def _fake_askyesno(title, message, **kwargs):
+        prompts.append((title, message, kwargs))
+        return answer[0]
+
+    monkeypatch.setattr(gui_dialogs.messagebox, "askyesno", _fake_askyesno)
+
+    current = ["ch1.xhtml", "ch2.xhtml"]
+    fake_dlg = SimpleNamespace(
+        _initial_selected=frozenset(["ch1.xhtml", "ch2.xhtml"]),
+        selected_file_names=lambda: list(current),
+        destroy=lambda: destroyed.append(True),
+    )
+    fake_dlg._has_unsaved_changes = lambda: (
+        gui_dialogs.EpubChapterPickerDialog._has_unsaved_changes(fake_dlg)
+    )
+
+    # Unchanged -> destroys immediately without prompting
+    gui_dialogs.EpubChapterPickerDialog._on_cancel(fake_dlg)
+    assert prompts == []
+    assert len(destroyed) == 1
+
+    # Modified + declined -> prompts and stays open
+    current.remove("ch2.xhtml")
+    gui_dialogs.EpubChapterPickerDialog._on_cancel(fake_dlg)
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Descartar alterações?"
+    assert prompts[0][2].get("parent") is fake_dlg
+    assert prompts[0][2].get("default") == gui_dialogs.messagebox.NO
+    assert len(destroyed) == 1
+
+    # Modified + confirmed -> destroys
+    answer[0] = True
+    gui_dialogs.EpubChapterPickerDialog._on_cancel(fake_dlg)
+    assert len(prompts) == 2
+    assert len(destroyed) == 2
+
+
 # ---------------------------------------------------------------------------
 # Tk GUI tests (skipped automatically when no display is available)
 # ---------------------------------------------------------------------------
@@ -579,3 +683,281 @@ def test_prompt_editor_dialog_confirms_unsaved_changes_on_all_dismiss_paths(
     finally:
         if dlg.winfo_exists():
             dlg.destroy()
+
+
+def _sample_chapters(count=5):
+    if count == 5:
+        return [
+            gui.EpubChapterInfo("wrap0000.xhtml", "Cover", 0),
+            gui.EpubChapterInfo("toc.xhtml", "Sumário", 420),
+            gui.EpubChapterInfo("ch01.xhtml", "Chapter 1: Awakening", 12500),
+            gui.EpubChapterInfo("ch02.xhtml", "Chapter 2: The Journey", 18300),
+            gui.EpubChapterInfo("appendix.xhtml", "Appendix Notes", 3100),
+        ]
+    return [
+        gui.EpubChapterInfo(
+            f"ch{idx:02d}.xhtml", f"Chapter {idx}: Section {idx}", 1000 * idx
+        )
+        for idx in range(1, count + 1)
+    ]
+
+
+def test_chapter_picker_dialog_ergonomics(gui_app, monkeypatch):
+    dlg = gui.EpubChapterPickerDialog(
+        gui_app, "/tmp/sample.epub", chapters=_sample_chapters()
+    )
+    try:
+        dlg.update()
+        assert dlg.focus_lastfor() == dlg.btn_apply
+        _open_and_verify_modal_ergonomics(dlg, monkeypatch)
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+
+def test_chapter_picker_dialog_mousewheel_scroll_and_empty_noop(gui_app, monkeypatch):
+    # 1. Overflowing list scrolls on MouseWheel, Button-4, and Button-5
+    dlg = gui.EpubChapterPickerDialog(
+        gui_app, "/tmp/long.epub", chapters=_sample_chapters(30)
+    )
+    try:
+        dlg.geometry("580x360")
+        dlg.update()
+        dlg.update_idletasks()
+        dlg._refresh_scrollregion()
+        dlg.update()
+
+        scroll_calls = []
+        orig_yview_scroll = dlg._canvas.yview_scroll
+
+        def _track_scroll(delta, units):
+            scroll_calls.append((delta, units))
+            return orig_yview_scroll(delta, units)
+
+        monkeypatch.setattr(dlg._canvas, "yview_scroll", _track_scroll)
+
+        initial_top = dlg._canvas.yview()[0]
+        dlg._on_mousewheel(SimpleNamespace(delta=-120, num=None))
+        dlg._on_mousewheel(SimpleNamespace(delta=0, num=5))
+        dlg.update_idletasks()
+        after_down_top = dlg._canvas.yview()[0]
+        assert after_down_top > initial_top
+
+        dlg._on_mousewheel(SimpleNamespace(delta=120, num=None))
+        dlg._on_mousewheel(SimpleNamespace(delta=0, num=4))
+        dlg.update_idletasks()
+        assert scroll_calls == [
+            (1, "units"),
+            (1, "units"),
+            (-1, "units"),
+            (-1, "units"),
+        ]
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+    # 2. Empty chapter list is a no-op on wheel events
+    dlg_empty = gui.EpubChapterPickerDialog(gui_app, "/tmp/empty.epub", chapters=[])
+    try:
+        dlg_empty.update()
+        empty_calls = []
+        monkeypatch.setattr(
+            dlg_empty._canvas,
+            "yview_scroll",
+            lambda delta, units: empty_calls.append((delta, units)),
+        )
+        dlg_empty._on_mousewheel(SimpleNamespace(delta=-120, num=None))
+        dlg_empty._on_mousewheel(SimpleNamespace(delta=0, num=5))
+        assert empty_calls == []
+    finally:
+        if dlg_empty.winfo_exists():
+            dlg_empty.destroy()
+
+
+def test_chapter_picker_dialog_live_filter_preserves_state_and_scopes_bulk_actions(
+    gui_app,
+):
+    chapters = _sample_chapters(5)
+    dlg = gui.EpubChapterPickerDialog(gui_app, "/tmp/book.epub", chapters=chapters)
+    try:
+        dlg.update()
+        assert dlg.summary_lbl.cget("text") == "5/5 capítulos"
+        assert str(dlg.btn_clear_filter.cget("state")) == tk.DISABLED
+
+        # Uncheck Cover before filtering
+        dlg.chapter_vars["wrap0000.xhtml"].set(False)
+        dlg._update_summary()
+        assert dlg.summary_lbl.cget("text") == "4/5 capítulos"
+
+        # Type a query into the filter entry
+        dlg.filter_entry.insert(0, "chapter")
+        dlg.update()
+        assert str(dlg.btn_clear_filter.cget("state")) == tk.NORMAL
+        assert dlg.summary_lbl.cget("text") == "4/5 capítulos (2 visíveis)"
+
+        visible_checks = [
+            chk for chk in dlg.chapter_checks if chk.winfo_manager() == "pack"
+        ]
+        hidden_checks = [chk for chk in dlg.chapter_checks if chk.winfo_manager() == ""]
+        assert len(visible_checks) == 2
+        assert len(hidden_checks) == 3
+        # Hidden states remain preserved
+        assert dlg.chapter_vars["wrap0000.xhtml"].get() is False
+        assert dlg.chapter_vars["toc.xhtml"].get() is True
+        assert dlg.chapter_vars["appendix.xhtml"].get() is True
+
+        # clear_all only clears currently visible chapters
+        dlg.clear_all()
+        assert dlg.chapter_vars["ch01.xhtml"].get() is False
+        assert dlg.chapter_vars["ch02.xhtml"].get() is False
+        assert dlg.chapter_vars["toc.xhtml"].get() is True
+        assert dlg.chapter_vars["appendix.xhtml"].get() is True
+        assert dlg.chapter_vars["wrap0000.xhtml"].get() is False
+        assert dlg.summary_lbl.cget("text") == "2/5 capítulos (2 visíveis)"
+
+        # invert_selection only inverts visible chapters
+        dlg.invert_selection()
+        assert dlg.chapter_vars["ch01.xhtml"].get() is True
+        assert dlg.chapter_vars["ch02.xhtml"].get() is True
+        assert dlg.chapter_vars["wrap0000.xhtml"].get() is False
+        assert dlg.chapter_vars["toc.xhtml"].get() is True
+
+        # select_all only selects visible chapters
+        dlg.chapter_vars["ch01.xhtml"].set(False)
+        dlg.select_all()
+        assert dlg.chapter_vars["ch01.xhtml"].get() is True
+        assert dlg.chapter_vars["ch02.xhtml"].get() is True
+        assert dlg.chapter_vars["wrap0000.xhtml"].get() is False
+
+        # Non-matching query shows empty-match message and bulk actions no-op
+        dlg.filter_var.set("nao-existe-xyz")
+        dlg.update()
+        assert dlg.summary_lbl.cget("text") == "4/5 capítulos (0 visíveis)"
+        assert dlg._no_match_lbl.winfo_manager() == "pack"
+        dlg.clear_all()
+        assert dlg.selected_file_names() == [
+            "toc.xhtml",
+            "ch01.xhtml",
+            "ch02.xhtml",
+            "appendix.xhtml",
+        ]
+
+        # Clearing filter restores all rows and summary format
+        dlg.btn_clear_filter.invoke()
+        dlg.update()
+        assert dlg.filter_var.get() == ""
+        assert str(dlg.btn_clear_filter.cget("state")) == tk.DISABLED
+        assert dlg._no_match_lbl.winfo_manager() == ""
+        assert all(chk.winfo_manager() == "pack" for chk in dlg.chapter_checks)
+        assert dlg.summary_lbl.cget("text") == "4/5 capítulos"
+        assert dlg.chapter_vars["wrap0000.xhtml"].get() is False
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+
+def test_chapter_picker_dialog_discard_guard_on_all_dismiss_paths(gui_app, monkeypatch):
+    ask_calls = []
+    answer = [False]
+
+    def _fake_askyesno(title, message, **kwargs):
+        ask_calls.append((title, message, kwargs))
+        return answer[0]
+
+    monkeypatch.setattr(gui_dialogs.messagebox, "askyesno", _fake_askyesno)
+
+    # 1. Unmodified dialog (even after filtering) closes without prompt
+    dlg_clean = gui.EpubChapterPickerDialog(
+        gui_app, "/tmp/book.epub", chapters=_sample_chapters(5)
+    )
+    try:
+        dlg_clean.update()
+        dlg_clean.filter_var.set("chapter")
+        dlg_clean.update()
+        dlg_clean.btn_cancel.invoke()
+        dlg_clean.update()
+        assert not dlg_clean.winfo_exists()
+        assert ask_calls == []
+    finally:
+        if dlg_clean.winfo_exists():
+            dlg_clean.destroy()
+
+    # 2. Toggling and reverting back to initial selection closes without prompt
+    dlg_revert = gui.EpubChapterPickerDialog(
+        gui_app, "/tmp/book.epub", chapters=_sample_chapters(5)
+    )
+    try:
+        dlg_revert.update()
+        dlg_revert.chapter_vars["wrap0000.xhtml"].set(False)
+        assert dlg_revert._has_unsaved_changes() is True
+        dlg_revert.chapter_vars["wrap0000.xhtml"].set(True)
+        assert dlg_revert._has_unsaved_changes() is False
+        dlg_revert.btn_cancel.invoke()
+        dlg_revert.update()
+        assert not dlg_revert.winfo_exists()
+        assert ask_calls == []
+    finally:
+        if dlg_revert.winfo_exists():
+            dlg_revert.destroy()
+
+    # 3. Modified dialog prompts on Cancel, Escape, and WM_DELETE_WINDOW
+    dlg_dirty = gui.EpubChapterPickerDialog(
+        gui_app, "/tmp/book.epub", chapters=_sample_chapters(5)
+    )
+    try:
+        dlg_dirty.update()
+        dlg_dirty.chapter_vars["wrap0000.xhtml"].set(False)
+        dlg_dirty._update_summary()
+
+        # Cancel declined -> stays open
+        dlg_dirty.btn_cancel.invoke()
+        dlg_dirty.update()
+        assert dlg_dirty.winfo_exists()
+        assert len(ask_calls) == 1
+        assert ask_calls[-1][0] == "Descartar alterações?"
+        assert ask_calls[-1][2].get("parent") is dlg_dirty
+        assert ask_calls[-1][2].get("default") == gui_dialogs.messagebox.NO
+
+        # Escape declined -> stays open
+        dlg_dirty.filter_entry.focus_force()
+        dlg_dirty.update()
+        dlg_dirty.filter_entry.event_generate("<Escape>")
+        dlg_dirty.update()
+        assert dlg_dirty.winfo_exists()
+        assert len(ask_calls) == 2
+
+        # WM_DELETE_WINDOW declined -> stays open
+        wm_handler = dlg_dirty.protocol("WM_DELETE_WINDOW")
+        dlg_dirty.tk.call(wm_handler)
+        dlg_dirty.update()
+        assert dlg_dirty.winfo_exists()
+        assert len(ask_calls) == 3
+
+        # Confirmed discard -> closes cleanly with result=None
+        answer[0] = True
+        dlg_dirty.btn_cancel.invoke()
+        dlg_dirty.update()
+        assert not dlg_dirty.winfo_exists()
+        assert dlg_dirty.result is None
+        assert len(ask_calls) == 4
+    finally:
+        if dlg_dirty.winfo_exists():
+            dlg_dirty.destroy()
+
+    # 4. Apply on modified dialog closes without prompting
+    ask_calls.clear()
+    dlg_apply = gui.EpubChapterPickerDialog(
+        gui_app, "/tmp/book.epub", chapters=_sample_chapters(5)
+    )
+    try:
+        dlg_apply.update()
+        dlg_apply.chapter_vars["wrap0000.xhtml"].set(False)
+        dlg_apply._update_summary()
+        dlg_apply.btn_apply.invoke()
+        dlg_apply.update()
+        assert not dlg_apply.winfo_exists()
+        assert dlg_apply.result == ("", "wrap0000.xhtml", 4, 5)
+        assert ask_calls == []
+    finally:
+        if dlg_apply.winfo_exists():
+            dlg_apply.destroy()
