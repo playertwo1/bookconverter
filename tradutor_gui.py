@@ -36,6 +36,7 @@ from book_maker.gui_commands import (  # noqa: E402
 )
 from book_maker.gui_dialogs import (  # noqa: E402
     EpubChapterPickerDialog as EpubChapterPickerDialog,
+    GlossaryEditorDialog as GlossaryEditorDialog,
     PdfEpubDialog as PdfEpubDialog,
     PlanPreviewDialog as PlanPreviewDialog,
     PromptEditorDialog as PromptEditorDialog,
@@ -1061,6 +1062,12 @@ class TranslatorApp(tk.Tk):
             command=self._choose_glossary_file,
         )
         self.btn_glossary_browse.pack(side=tk.LEFT)
+        self.btn_glossary_edit = ttk.Button(
+            glossary_btn_row,
+            text="Editar...",
+            command=self._edit_glossary_dialog,
+        )
+        self.btn_glossary_edit.pack(side=tk.LEFT, padx=(4, 0))
         self.btn_glossary_clear = ttk.Button(
             glossary_btn_row,
             text="Limpar",
@@ -1902,6 +1909,25 @@ class TranslatorApp(tk.Tk):
             return
         self.glossary_path_var.set("")
 
+    def _edit_glossary_dialog(self):
+        if (
+            self.queue_running
+            or getattr(self, "queue_checking", False)
+            or getattr(self, "sample_running", False)
+            or getattr(self, "plan_preview_running", False)
+        ):
+            return
+        current = (
+            self.glossary_path_var.get().strip()
+            if hasattr(self, "glossary_path_var")
+            else ""
+        )
+        dlg = GlossaryEditorDialog(self, initial_path=current)
+        self.wait_window(dlg)
+        if dlg.result_path:
+            self.glossary_path_var.set(dlg.result_path)
+            self._update_glossary_status()
+
     def _choose_prompt_file(self):
         if (
             self.queue_running
@@ -2462,6 +2488,7 @@ class TranslatorApp(tk.Tk):
         for attr in (
             "glossary_entry",
             "btn_glossary_browse",
+            "btn_glossary_edit",
             "btn_glossary_clear",
             "glossary_auto_chk",
         ):
@@ -2785,6 +2812,7 @@ class TranslatorApp(tk.Tk):
                 "effort_combo",
                 "glossary_entry",
                 "btn_glossary_browse",
+                "btn_glossary_edit",
                 "btn_glossary_clear",
                 "glossary_auto_chk",
                 "prompt_combo",
