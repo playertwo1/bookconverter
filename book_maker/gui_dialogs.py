@@ -8,6 +8,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from book_maker import gui_commands, gui_state, pdf_epub_job as pej
+from book_maker.atomic import atomic_write_bytes
+from book_maker.glossary import Glossary, GlossaryEntry
 from book_maker.gui_state import MUTED_TEXT_COLOR
 
 
@@ -663,6 +665,583 @@ class PromptEditorDialog(ModalDialogMixin, tk.Toplevel):
             return
         self.result_prompt = target
         self.destroy()
+
+
+def validate_glossary_row(term, translation, note=""):
+    """Valida um par (termo, traducao, nota) para o formato de glossario.
+
+    Retorna (GlossaryEntry|None, mensagem_erro_pt_br|None).
+    """
+    clean_term = str(term or "").strip()
+    clean_translation = str(translation or "").strip()
+    clean_note = str(note or "").strip()
+
+    if not clean_term and not clean_translation:
+        return None, "Informe o Termo e a Tradução."
+    if not clean_term:
+        return None, "O campo Termo é obrigatório."
+    if not clean_translation:
+        return None, "O campo Tradução é obrigatório."
+    if any(ch in clean_term for ch in ("\r", "\n")):
+        return None, "O Termo não pode conter quebras de linha."
+    if any(ch in clean_translation for ch in ("\r", "\n")):
+        return None, "A Tradução não pode conter quebras de linha."
+    if any(ch in clean_note for ch in ("\r", "\n")):
+        return None, "A Nota não pode conter quebras de linha."
+    if "#" in clean_term or "->" in clean_term or "\u2192" in clean_term:
+        return (
+            None,
+            "O Termo não pode conter '#', '->' ou '\u2192'.",
+        )
+    if "#" in clean_translation:
+        return None, "A Tradução não pode conter '#' (use o campo Nota)."
+    return GlossaryEntry(clean_term, clean_translation, clean_note), None
+
+
+def find_duplicate_glossary_terms(entries):
+    """Retorna lista de termos duplicados (comparacao sem diferenciar maiusculas)."""
+    seen = set()
+    duplicates = []
+    reported = set()
+    for entry in entries:
+        term = (
+            entry.term
+            if isinstance(entry, GlossaryEntry)
+            else str(entry[0] if isinstance(entry, (tuple, list)) else "")
+        ).strip()
+        if not term:
+            continue
+        folded = term.lower()
+        if folded in seen:
+            if folded not in reported:
+                duplicates.append(term)
+                reported.add(folded)
+        else:
+            seen.add(folded)
+    return duplicates
+
+
+def validate_glossary_entries(entries):
+    """Valida todas as linhas e detecta termos duplicados antes de salvar.
+
+    Retorna (list[GlossaryEntry]|None, mensagem_erro_pt_br|None).
+    """
+    validated = []
+    for idx, entry in enumerate(entries, start=1):
+        if isinstance(entry, GlossaryEntry):
+            term, translation, note = entry.term, entry.translation, entry.note
+        elif isinstance(entry, (tuple, list)):
+            term = entry[0] if len(entry) > 0 else ""
+            translation = entry[1] if len(entry) > 1 else ""
+            note = entry[2] if len(entry) > 2 else ""
+        else:
+            return None, f"Linha {idx}: formato de entrada inválido."
+        row, err = validate_glossary_row(term, translation, note)
+        if err:
+            return None, f"Linha {idx}: {err}"
+        validated.append(row)
+
+    duplicates = find_duplicate_glossary_terms(validated)
+    if duplicates:
+        joined = ", ".join(duplicates)
+        label = "Termo duplicado" if len(duplicates) == 1 else "Termos duplicados"
+        return (
+            None,
+            f"{label}: {joined}. Remova ou edite as duplicatas antes de salvar.",
+        )
+    return validated, None
+
+
+def serialize_glossary_entries(entries):
+    """Serializa entradas via GlossaryEntry.to_line() para texto UTF-8."""
+    return "".join(f"{entry.to_line()}\n" for entry in entries)
+
+
+class GlossaryEditorDialog(ModalDialogMixin, tk.Toplevel):
+    """Editor modal em tabela (Termo, Traducao, Nota) para glossarios .txt."""
+
+    def __init__(self, app, initial_path=""):
+        super().__init__(app)
+        self.app = app
+        self.current_path = ""
+        self.result_path = None
+        self.entries = []
+        self._editing_index = None
+
+        self.title("Editar Glossário")
+        self.geometry("680x500")
+        self.minsize(540, 400)
+        self.resizable(True, True)
+
+        initial_error = ""
+        raw_path = str(initial_path or "").strip()
+        if raw_path:
+            if os.path.isfile(raw_path):
+                try:
+                    loaded = Glossary.from_file(raw_path)
+                    self.entries = list(loaded.entries)
+                    self.current_path = raw_path
+                except (ValueError, OSError, UnicodeDecodeError) as err:
+                    initial_error = (
+                        f"Não foi possível carregar o glossário atual: {err}"
+                    )
+            else:
+                initial_error = (
+                    f"Arquivo não encontrado ({os.path.basename(raw_path)}). "
+                    "Você pode criar um novo glossário e salvar."
+                )
+
+        self._initial_entries = list(self.entries)
+        self._initial_path = self.current_path
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        header = ttk.Frame(body)
+        header.pack(fill=tk.X, pady=(0, 6))
+        self.file_lbl = ttk.Label(
+            header,
+            text=self._file_header_text(),
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.file_lbl.pack(anchor=tk.W)
+        self.hint_lbl = ttk.Label(
+            header,
+            text=(
+                "Adicione, edite ou remova termos do glossário. "
+                "Cada entrada será salva no formato 'termo → tradução # nota' (UTF-8)."
+            ),
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=640,
+            justify=tk.LEFT,
+        )
+        self.hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        bind_dynamic_wrap(body, self.hint_lbl, padding=24, min_wrap=220)
+
+        # Barra de busca + contador
+        search_row = ttk.Frame(body)
+        search_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(search_row, text="Buscar:").pack(side=tk.LEFT)
+        self.search_var = tk.StringVar(value="")
+        self.search_entry = ttk.Entry(search_row, textvariable=self.search_var)
+        self.search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 6))
+        self.btn_clear_search = ttk.Button(
+            search_row,
+            text="Limpar",
+            command=lambda: self.search_var.set(""),
+        )
+        self.btn_clear_search.pack(side=tk.LEFT)
+        self.count_lbl = ttk.Label(
+            search_row,
+            text="",
+            foreground=MUTED_TEXT_COLOR,
+        )
+        self.count_lbl.pack(side=tk.RIGHT, padx=(8, 0))
+
+        # Rodape de acoes (empacotado antes da tabela para nunca sumir em telas menores)
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        self.btn_save_as = ttk.Button(
+            btn_row, text="Salvar como...", command=self._save_as
+        )
+        self.btn_save_as.pack(side=tk.LEFT)
+        self.btn_cancel = ttk.Button(
+            btn_row, text="Cancelar", command=self._request_close
+        )
+        self.btn_cancel.pack(side=tk.RIGHT)
+        self.btn_save = ttk.Button(btn_row, text="Salvar", command=self._save)
+        self.btn_save.pack(side=tk.RIGHT, padx=(0, 6))
+
+        self.error_lbl = ttk.Label(
+            body,
+            text=initial_error,
+            foreground=ERROR_TEXT_COLOR,
+            wraplength=640,
+            justify=tk.LEFT,
+        )
+        self.error_lbl.pack(side=tk.BOTTOM, anchor=tk.W, fill=tk.X, pady=(4, 0))
+        bind_dynamic_wrap(body, self.error_lbl, padding=24, min_wrap=220)
+
+        # Formulario de edicao de linha
+        form_frame = ttk.LabelFrame(body, text="Entrada do Glossário", padding=8)
+        form_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        form_frame.columnconfigure(0, weight=2)
+        form_frame.columnconfigure(1, weight=2)
+        form_frame.columnconfigure(2, weight=2)
+
+        ttk.Label(form_frame, text="Termo (original):").grid(
+            row=0, column=0, sticky="w"
+        )
+        ttk.Label(form_frame, text="Tradução:").grid(
+            row=0, column=1, sticky="w", padx=(6, 0)
+        )
+        ttk.Label(form_frame, text="Nota (opcional):").grid(
+            row=0, column=2, sticky="w", padx=(6, 0)
+        )
+
+        self.term_var = tk.StringVar(value="")
+        self.translation_var = tk.StringVar(value="")
+        self.note_var = tk.StringVar(value="")
+
+        self.term_entry = ttk.Entry(form_frame, textvariable=self.term_var)
+        self.term_entry.grid(row=1, column=0, sticky="ew", pady=(2, 6))
+        self.translation_entry = ttk.Entry(
+            form_frame, textvariable=self.translation_var
+        )
+        self.translation_entry.grid(
+            row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 6)
+        )
+        self.note_entry = ttk.Entry(form_frame, textvariable=self.note_var)
+        self.note_entry.grid(row=1, column=2, sticky="ew", padx=(6, 0), pady=(2, 6))
+
+        for entry_widget in (self.term_entry, self.translation_entry, self.note_entry):
+            entry_widget.bind("<Return>", self._on_form_return)
+
+        row_actions = ttk.Frame(form_frame)
+        row_actions.grid(row=2, column=0, columnspan=3, sticky="ew")
+        self.btn_add = ttk.Button(
+            row_actions, text="Adicionar", command=self._add_entry
+        )
+        self.btn_add.pack(side=tk.LEFT)
+        self.btn_edit = ttk.Button(
+            row_actions, text="Editar", command=self._edit_or_update_entry
+        )
+        self.btn_edit.pack(side=tk.LEFT, padx=(6, 0))
+        self.btn_remove = ttk.Button(
+            row_actions, text="Remover", command=self._remove_selected_entry
+        )
+        self.btn_remove.pack(side=tk.LEFT, padx=(6, 0))
+        self.btn_cancel_edit = ttk.Button(
+            row_actions, text="Cancelar edição", command=self._cancel_edit
+        )
+        self.btn_cancel_edit.pack(side=tk.LEFT, padx=(6, 0))
+
+        # Tabela de 3 colunas
+        table_container = ttk.Frame(body)
+        table_container.pack(fill=tk.BOTH, expand=True)
+        table_container.rowconfigure(0, weight=1)
+        table_container.columnconfigure(0, weight=1)
+
+        self.tree = ttk.Treeview(
+            table_container,
+            columns=("term", "translation", "note"),
+            show="headings",
+            selectmode="browse",
+        )
+        self.tree.heading("term", text="Termo")
+        self.tree.heading("translation", text="Tradução")
+        self.tree.heading("note", text="Nota")
+        self.tree.column("term", width=180, minwidth=100, stretch=True)
+        self.tree.column("translation", width=200, minwidth=100, stretch=True)
+        self.tree.column("note", width=220, minwidth=100, stretch=True)
+
+        v_scroll = ttk.Scrollbar(
+            table_container, orient=tk.VERTICAL, command=self.tree.yview
+        )
+        h_scroll = ttk.Scrollbar(
+            table_container, orient=tk.HORIZONTAL, command=self.tree.xview
+        )
+        self.tree.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        v_scroll.grid(row=0, column=1, sticky="ns")
+        h_scroll.grid(row=1, column=0, sticky="ew")
+
+        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+        self.tree.bind("<Double-1>", self._on_tree_double_click)
+        self.tree.bind("<Delete>", self._on_tree_delete)
+
+        self.search_var.trace_add("write", lambda *_a: self._refresh_table())
+
+        self._refresh_table()
+        self._sync_action_buttons()
+        self.configure_modal(
+            app, close_handler=self._request_close, initial_focus=self.term_entry
+        )
+
+    def _file_header_text(self):
+        if self.current_path:
+            return f"Arquivo: {os.path.basename(self.current_path)}"
+        return "Novo glossário (ainda não salvo)"
+
+    def _has_unsaved_changes(self):
+        return (
+            self.entries != self._initial_entries
+            or self.current_path != self._initial_path
+        )
+
+    def _request_close(self):
+        if self._has_unsaved_changes():
+            discard = messagebox.askyesno(
+                "Descartar alterações?",
+                "Existem alterações não salvas no glossário. Deseja descartá-las e fechar?",
+                default=messagebox.NO,
+                parent=self,
+            )
+            if not discard:
+                return
+        self.destroy()
+
+    def _selected_entry_index(self):
+        selection = self.tree.selection()
+        if not selection:
+            return None
+        try:
+            idx = int(selection[0])
+        except (ValueError, TypeError):
+            return None
+        if 0 <= idx < len(self.entries):
+            return idx
+        return None
+
+    def _refresh_table(self, select_index=None):
+        query = self.search_var.get().strip().lower()
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+
+        shown = 0
+        for idx, entry in enumerate(self.entries):
+            if query:
+                haystack = f"{entry.term}\n{entry.translation}\n{entry.note}".lower()
+                if query not in haystack:
+                    continue
+            self.tree.insert(
+                "",
+                tk.END,
+                iid=str(idx),
+                values=(entry.term, entry.translation, entry.note),
+            )
+            shown += 1
+
+        total = len(self.entries)
+        if query:
+            self.count_lbl.configure(text=f"{shown}/{total} termos")
+        else:
+            suffix = "termo" if total == 1 else "termos"
+            self.count_lbl.configure(text=f"{total} {suffix}")
+
+        if select_index is not None and self.tree.exists(str(select_index)):
+            self.tree.selection_set(str(select_index))
+            self.tree.see(str(select_index))
+
+        self._sync_action_buttons()
+
+    def _sync_action_buttons(self):
+        has_sel = self._selected_entry_index() is not None
+        editing = self._editing_index is not None
+        if editing:
+            self.btn_edit.configure(text="Atualizar", state=tk.NORMAL)
+            self.btn_cancel_edit.configure(state=tk.NORMAL)
+        else:
+            self.btn_edit.configure(
+                text="Editar", state=tk.NORMAL if has_sel else tk.DISABLED
+            )
+            self.btn_cancel_edit.configure(state=tk.DISABLED)
+        self.btn_remove.configure(state=tk.NORMAL if has_sel else tk.DISABLED)
+
+    def _clear_form(self):
+        self.term_var.set("")
+        self.translation_var.set("")
+        self.note_var.set("")
+        self._editing_index = None
+        self._sync_action_buttons()
+
+    def _cancel_edit(self):
+        self._clear_form()
+        self.error_lbl.configure(text="")
+
+    def _find_existing_term_index(self, term, *, exclude_index=None):
+        folded = term.strip().lower()
+        for idx, entry in enumerate(self.entries):
+            if exclude_index is not None and idx == exclude_index:
+                continue
+            if entry.term.strip().lower() == folded:
+                return idx
+        return None
+
+    def _on_tree_select(self, _event=None):
+        self._sync_action_buttons()
+
+    def _on_tree_double_click(self, _event=None):
+        self._start_edit_selected()
+
+    def _on_tree_delete(self, _event=None):
+        self._remove_selected_entry()
+        return "break"
+
+    def _on_form_return(self, _event=None):
+        if self._editing_index is not None:
+            self._apply_edit()
+        else:
+            self._add_entry()
+        return "break"
+
+    def _add_entry(self):
+        entry, err = validate_glossary_row(
+            self.term_var.get(),
+            self.translation_var.get(),
+            self.note_var.get(),
+        )
+        if err:
+            self.error_lbl.configure(text=err)
+            return False
+
+        dup_idx = self._find_existing_term_index(entry.term)
+        if dup_idx is not None:
+            self.error_lbl.configure(
+                text=(
+                    f"Termo duplicado: '{entry.term}' já existe no glossário. "
+                    "Selecione o termo existente e clique em Editar para alterá-lo."
+                )
+            )
+            if self.tree.exists(str(dup_idx)):
+                self.tree.selection_set(str(dup_idx))
+                self.tree.see(str(dup_idx))
+            return False
+
+        self.entries.append(entry)
+        new_idx = len(self.entries) - 1
+        self._clear_form()
+        self.error_lbl.configure(text="")
+        self._refresh_table(select_index=new_idx)
+        self.term_entry.focus_set()
+        return True
+
+    def _start_edit_selected(self):
+        idx = self._selected_entry_index()
+        if idx is None:
+            self.error_lbl.configure(text="Selecione um termo na tabela para editar.")
+            return False
+        entry = self.entries[idx]
+        self._editing_index = idx
+        self.term_var.set(entry.term)
+        self.translation_var.set(entry.translation)
+        self.note_var.set(entry.note)
+        self.error_lbl.configure(text="")
+        self._sync_action_buttons()
+        self.term_entry.focus_set()
+        self.term_entry.selection_range(0, tk.END)
+        return True
+
+    def _apply_edit(self):
+        idx = self._editing_index
+        if idx is None or not (0 <= idx < len(self.entries)):
+            self._clear_form()
+            return False
+        entry, err = validate_glossary_row(
+            self.term_var.get(),
+            self.translation_var.get(),
+            self.note_var.get(),
+        )
+        if err:
+            self.error_lbl.configure(text=err)
+            return False
+
+        dup_idx = self._find_existing_term_index(entry.term, exclude_index=idx)
+        if dup_idx is not None:
+            self.error_lbl.configure(
+                text=f"Termo duplicado: '{entry.term}' já existe em outra linha."
+            )
+            return False
+
+        self.entries[idx] = entry
+        self._clear_form()
+        self.error_lbl.configure(text="")
+        self._refresh_table(select_index=idx)
+        return True
+
+    def _edit_or_update_entry(self):
+        if self._editing_index is not None:
+            return self._apply_edit()
+        return self._start_edit_selected()
+
+    def _remove_selected_entry(self):
+        idx = self._selected_entry_index()
+        if idx is None:
+            return False
+        self.entries.pop(idx)
+        if self._editing_index is not None:
+            if self._editing_index == idx:
+                self._clear_form()
+            elif self._editing_index > idx:
+                self._editing_index -= 1
+        self.error_lbl.configure(text="")
+        next_sel = min(idx, len(self.entries) - 1) if self.entries else None
+        self._refresh_table(select_index=next_sel)
+        return True
+
+    def _commit_pending_form_if_any(self):
+        has_input = any(
+            v.get().strip()
+            for v in (self.term_var, self.translation_var, self.note_var)
+        )
+        if not has_input:
+            return True
+        if self._editing_index is not None:
+            return self._apply_edit()
+        return self._add_entry()
+
+    def _prepare_serialized_content(self):
+        if not self._commit_pending_form_if_any():
+            return None
+        validated, err = validate_glossary_entries(self.entries)
+        if err:
+            self.error_lbl.configure(text=err)
+            return None
+        self.entries = validated
+        self.error_lbl.configure(text="")
+        return serialize_glossary_entries(validated)
+
+    def _write_to_path(self, target, content):
+        try:
+            atomic_write_bytes(target, content.encode("utf-8"))
+        except OSError as err:
+            self.error_lbl.configure(text=f"Erro ao salvar arquivo: {err}")
+            return False
+        self.current_path = target
+        self._initial_entries = list(self.entries)
+        self._initial_path = self.current_path
+        self.result_path = target
+        self.file_lbl.configure(text=self._file_header_text())
+        self.destroy()
+        return True
+
+    def _save(self):
+        if not self.current_path:
+            return self._save_as()
+        content = self._prepare_serialized_content()
+        if content is None:
+            return False
+        return self._write_to_path(self.current_path, content)
+
+    def _save_as(self):
+        content = self._prepare_serialized_content()
+        if content is None:
+            return False
+        base_dir = _resolve_gui_hook("BASE_DIR", gui_state.BASE_DIR)
+        initial_dir = (
+            os.path.dirname(self.current_path)
+            if self.current_path and os.path.isdir(os.path.dirname(self.current_path))
+            else getattr(self.app, "last_dir", base_dir)
+        )
+        initial_file = (
+            os.path.basename(self.current_path)
+            if self.current_path
+            else "glossario.txt"
+        )
+        target = filedialog.asksaveasfilename(
+            parent=self,
+            title="Salvar arquivo de glossário",
+            defaultextension=".txt",
+            initialfile=initial_file,
+            filetypes=[
+                ("Glossário (*.txt)", "*.txt"),
+                ("Todos os Arquivos (*.*)", "*.*"),
+            ],
+            initialdir=initial_dir,
+        )
+        if not target:
+            return False
+        return self._write_to_path(target, content)
 
 
 class SamplePreviewDialog(ModalDialogMixin, tk.Toplevel):
