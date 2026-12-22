@@ -108,6 +108,7 @@ from book_maker.gui_state import (  # noqa: E402
     available_provider_presets as available_provider_presets,
     checkpoint_path_for as checkpoint_path_for,
     clamp_test_num as clamp_test_num,
+    clear_epub_chapters_cache as clear_epub_chapters_cache,
     compute_chapter_filter_args as compute_chapter_filter_args,
     context_mode_label as context_mode_label,
     engine_capabilities as engine_capabilities,
@@ -115,6 +116,7 @@ from book_maker.gui_state import (  # noqa: E402
     format_chapter_filter_badge as format_chapter_filter_badge,
     format_queue_item as format_queue_item,
     format_queue_summary as format_queue_summary,
+    get_cached_epub_chapters as get_cached_epub_chapters,
     inspect_epub_chapters as inspect_epub_chapters,
     is_epub_path as is_epub_path,
     is_local_api_base as is_local_api_base,
@@ -138,6 +140,7 @@ from book_maker.gui_state import (  # noqa: E402
 )
 
 ERROR_LOG = os.path.join(BASE_DIR, "gui_error.log")
+_DEFAULT_INSPECT_EPUB_CHAPTERS = inspect_epub_chapters
 
 CONFIG_FILE = os.path.join(BASE_DIR, ".gui_config.txt")
 KEYS_FILE = os.path.join(BASE_DIR, ".gui_keys.json")
@@ -530,6 +533,8 @@ class TranslatorApp(tk.Tk):
         self._sample_preflight_proc = None
         self._sample_token = 0
         self.plan_preview_running = False
+        self.chapter_picker_loading = False
+        self._closing = False
         self.retranslate_running = False
         self.gdrive_uploading = False
         self._controls_locked = False
@@ -2388,7 +2393,9 @@ class TranslatorApp(tk.Tk):
             return
 
         busy = bool(
-            getattr(self, "_controls_locked", False) or TranslatorApp._is_busy(self)
+            getattr(self, "_controls_locked", False)
+            or TranslatorApp._is_busy(self)
+            or getattr(self, "chapter_picker_loading", False)
         )
         queue_items = getattr(self, "book_queue", ())
         listbox = getattr(self, "queue_listbox", None)
@@ -2457,30 +2464,7 @@ class TranslatorApp(tk.Tk):
                     or "Adicione um arquivo EPUB \u00e0 fila para selecionar cap\u00edtulos."
                 )
 
-    def open_chapter_picker(self):
-        if getattr(self, "_controls_locked", False) or TranslatorApp._is_busy(self):
-            return
-        listbox = getattr(self, "queue_listbox", None)
-        raw_sel = (
-            listbox.curselection()
-            if listbox is not None and hasattr(listbox, "curselection")
-            else ()
-        )
-        target, reason = resolve_plan_preview_target(
-            getattr(self, "book_queue", ()), raw_sel
-        )
-        if target is None:
-            messagebox.showinfo("Cap\u00edtulos (EPUB)", reason)
-            return
-        book_path = target["path"]
-        try:
-            chapters = inspect_epub_chapters(book_path)
-        except Exception as err:
-            messagebox.showerror(
-                "Cap\u00edtulos (EPUB)",
-                f"N\u00e3o foi poss\u00edvel ler os cap\u00edtulos do EPUB:\n{err}",
-            )
-            return
+    def _open_chapter_picker_dialog(self, book_path, chapters):
         only_val = (
             self.only_filelist_var.get().strip()
             if hasattr(self, "only_filelist_var")
@@ -2510,6 +2494,120 @@ class TranslatorApp(tk.Tk):
                 selected_count=selected_count,
                 total_count=total_count,
             )
+
+    def _finish_chapter_picker_load(self, book_path, chapters, err, status_msg=""):
+        self.chapter_picker_loading = False
+        if getattr(self, "_closing", False):
+            return
+        winfo_exists = getattr(self, "winfo_exists", None)
+        if callable(winfo_exists):
+            try:
+                if not winfo_exists():
+                    return
+            except Exception:
+                return
+
+        progress_lbl = getattr(self, "progress_lbl", None)
+        if progress_lbl is not None and status_msg:
+            try:
+                current_text = (
+                    progress_lbl.cget("text")
+                    if hasattr(progress_lbl, "cget")
+                    else status_msg
+                )
+                if current_text == status_msg:
+                    progress_lbl.configure(text="")
+            except Exception:
+                pass
+
+        TranslatorApp._sync_chapter_picker_state(self)
+
+        if err is not None:
+            messagebox.showerror(
+                "Cap\u00edtulos (EPUB)",
+                f"N\u00e3o foi poss\u00edvel ler os cap\u00edtulos do EPUB:\n{err}",
+            )
+            return
+
+        TranslatorApp._open_chapter_picker_dialog(self, book_path, chapters)
+
+    def open_chapter_picker(self):
+        if (
+            getattr(self, "_controls_locked", False)
+            or TranslatorApp._is_busy(self)
+            or getattr(self, "chapter_picker_loading", False)
+            or getattr(self, "_closing", False)
+        ):
+            return
+        listbox = getattr(self, "queue_listbox", None)
+        raw_sel = (
+            listbox.curselection()
+            if listbox is not None and hasattr(listbox, "curselection")
+            else ()
+        )
+        target, reason = resolve_plan_preview_target(
+            getattr(self, "book_queue", ()), raw_sel
+        )
+        if target is None:
+            messagebox.showinfo("Cap\u00edtulos (EPUB)", reason)
+            return
+        book_path = target["path"]
+
+        if inspect_epub_chapters is _DEFAULT_INSPECT_EPUB_CHAPTERS:
+            cached_chapters = get_cached_epub_chapters(book_path)
+            if cached_chapters is not None:
+                TranslatorApp._open_chapter_picker_dialog(
+                    self, book_path, cached_chapters
+                )
+                return
+
+        self.chapter_picker_loading = True
+        TranslatorApp._sync_chapter_picker_state(self)
+        status_msg = f"Lendo cap\u00edtulos do EPUB: {os.path.basename(book_path)}..."
+        progress_lbl = getattr(self, "progress_lbl", None)
+        if progress_lbl is not None:
+            try:
+                progress_lbl.configure(text=status_msg)
+            except Exception:
+                pass
+
+        inspect_fn = inspect_epub_chapters
+
+        def work():
+            chapters = None
+            err = None
+            try:
+                chapters = inspect_fn(book_path)
+            except Exception as exc:
+                err = exc
+
+            if getattr(self, "_closing", False):
+                return
+            try:
+                self.after(
+                    0,
+                    lambda c=chapters, e=err: TranslatorApp._finish_chapter_picker_load(
+                        self, book_path, c, e, status_msg=status_msg
+                    ),
+                )
+            except RuntimeError:
+                log_q = getattr(self, "log_queue", None)
+                if log_q is not None:
+                    log_q.put(
+                        (
+                            "chapter_picker_loaded",
+                            book_path,
+                            chapters,
+                            err,
+                            status_msg,
+                        )
+                    )
+                else:
+                    self.chapter_picker_loading = False
+            except Exception:
+                self.chapter_picker_loading = False
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _update_quality_controls_for_engine(self, engine=None):
         if engine is None:
@@ -3573,6 +3671,7 @@ class TranslatorApp(tk.Tk):
                 default=messagebox.NO,
             ):
                 return
+        self._closing = True
         save_queue_state(self.book_queue)
         save_completed_state(self.completed_books)
         TranslatorApp._save_prefs(self)
@@ -3581,6 +3680,7 @@ class TranslatorApp(tk.Tk):
         self.destroy()
 
     def destroy(self):
+        self._closing = True
         after_id = getattr(self, "_drain_after_id", None)
         if after_id is not None:
             self._drain_after_id = None
@@ -3752,6 +3852,10 @@ class TranslatorApp(tk.Tk):
                     TranslatorApp._finish_plan_preview_ui(self)
                     TranslatorApp._show_sample_error(
                         self, item[1], item[2], level="error"
+                    )
+                elif kind == "chapter_picker_loaded":
+                    TranslatorApp._finish_chapter_picker_load(
+                        self, item[1], item[2], item[3], status_msg=item[4]
                     )
                 elif kind == "retranslate_chapters_loaded":
                     _, dlg, token, epub_path, chapters, err_msg = item

@@ -979,3 +979,421 @@ def test_widget_tooltip_keyboard_focus_escape_and_edge_cases(gui_app):
     finally:
         if win.winfo_exists():
             win.destroy()
+
+
+# ---------------------------------------------------------------------------
+# EPUB chapter inspection cache, fast ZIP scanner parity, and async dispatch
+# ---------------------------------------------------------------------------
+
+
+def _write_minimal_epub(
+    epub_path,
+    *,
+    chapters_spec,
+    use_nav=False,
+    include_container=True,
+    encoding="utf-8",
+):
+    """Cria um EPUB sintetico valido (ou propositalmente malformado) para testes."""
+    import zipfile
+
+    manifest_lines = []
+    spine_lines = []
+    ncx_points = []
+    nav_links = []
+
+    if use_nav:
+        manifest_lines.append(
+            '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+        )
+    else:
+        manifest_lines.append(
+            '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+        )
+
+    for idx, spec in enumerate(chapters_spec, start=1):
+        fname = spec["file_name"]
+        item_id = f"ch{idx}"
+        manifest_lines.append(
+            f'<item id="{item_id}" href="{fname}" media-type="application/xhtml+xml"/>'
+        )
+        if spec.get("in_spine", True):
+            spine_lines.append(f'<itemref idref="{item_id}"/>')
+        toc_title = spec.get("toc_title")
+        if toc_title:
+            ncx_points.append(
+                f'<navPoint id="np{idx}" playOrder="{idx}">'
+                f"<navLabel><text>{toc_title}</text></navLabel>"
+                f'<content src="{fname}"/>'
+                "</navPoint>"
+            )
+            nav_links.append(f'<li><a href="{fname}">{toc_title}</a></li>')
+
+    spine_attr = "" if use_nav else ' toc="ncx"'
+    opf_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+        '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        "<dc:title>Test Book</dc:title>"
+        "</metadata>"
+        "<manifest>" + "".join(manifest_lines) + "</manifest>"
+        f"<spine{spine_attr}>" + "".join(spine_lines) + "</spine>"
+        "</package>"
+    )
+    container_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        "<rootfiles>"
+        '<rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>'
+        "</rootfiles>"
+        "</container>"
+    )
+    ncx_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
+        "<navMap>" + "".join(ncx_points) + "</navMap>"
+        "</ncx>"
+    )
+    nav_xhtml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+        "<body>"
+        '<nav epub:type="toc"><ol>' + "".join(nav_links) + "</ol></nav>"
+        "</body></html>"
+    )
+
+    with zipfile.ZipFile(epub_path, "w") as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+        if include_container:
+            zf.writestr("META-INF/container.xml", container_xml)
+        zf.writestr("OEBPS/content.opf", opf_xml)
+        if use_nav:
+            zf.writestr("OEBPS/nav.xhtml", nav_xhtml)
+        else:
+            zf.writestr("OEBPS/toc.ncx", ncx_xml)
+        # Inclui um ativo binario para validar que o caminho rapido o ignora
+        zf.writestr("OEBPS/cover.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 1024)
+        for spec in chapters_spec:
+            body_html = spec.get("body", "<p>Texto</p>")
+            html = (
+                '<?xml version="1.0" encoding="' + encoding + '"?>'
+                '<html xmlns="http://www.w3.org/1999/xhtml">'
+                "<head><title>Book Title</title></head>"
+                f"<body>{body_html}</body></html>"
+            )
+            zf.writestr(f"OEBPS/{spec['file_name']}", html.encode(encoding))
+
+
+def test_inspect_epub_chapters_cache_hit_and_invalidation_on_modify(
+    tmp_path, monkeypatch
+):
+    from book_maker import gui_state
+
+    gui_state.clear_epub_chapters_cache()
+    epub_file = tmp_path / "cached.epub"
+    _write_minimal_epub(
+        epub_file,
+        chapters_spec=[
+            {
+                "file_name": "ch1.xhtml",
+                "toc_title": "Cap 1",
+                "body": "<h1>Cap 1</h1><p>Primeiro capitulo.</p>",
+            }
+        ],
+    )
+
+    fast_calls = []
+    real_fast = gui_state._inspect_epub_chapters_fast
+
+    def counting_fast(path):
+        fast_calls.append(path)
+        return real_fast(path)
+
+    monkeypatch.setattr(gui_state, "_inspect_epub_chapters_fast", counting_fast)
+
+    first = gui_state.inspect_epub_chapters(str(epub_file))
+    assert len(fast_calls) == 1
+    assert len(first) == 1
+    assert first[0].file_name == "ch1.xhtml"
+    assert first[0].title == "Cap 1"
+
+    # Mutar a lista retornada nao pode corromper o cache
+    first.clear()
+
+    # Segunda chamada no mesmo arquivo inalterado deve reutilizar o cache
+    second = gui_state.inspect_epub_chapters(str(epub_file))
+    assert len(fast_calls) == 1
+    assert len(second) == 1
+    assert second[0].file_name == "ch1.xhtml"
+    assert gui_state.get_cached_epub_chapters(str(epub_file)) == second
+
+    # Modificar o arquivo (novo conteudo / tamanho / mtime) invalida o cache
+    _write_minimal_epub(
+        epub_file,
+        chapters_spec=[
+            {
+                "file_name": "ch1.xhtml",
+                "toc_title": "Cap 1",
+                "body": "<h1>Cap 1</h1><p>Primeiro capitulo.</p>",
+            },
+            {
+                "file_name": "ch2.xhtml",
+                "toc_title": "Cap 2",
+                "body": "<h1>Cap 2</h1><p>Segundo capitulo atualizado.</p>",
+            },
+        ],
+    )
+    assert gui_state.get_cached_epub_chapters(str(epub_file)) is None
+
+    third = gui_state.inspect_epub_chapters(str(epub_file))
+    assert len(fast_calls) == 2
+    assert [c.file_name for c in third] == ["ch1.xhtml", "ch2.xhtml"]
+
+
+def test_inspect_epub_chapters_fast_matches_ebooklib_parity_and_nav(tmp_path):
+    from book_maker import gui_state
+
+    # Paridade exata contra ebooklib em todos os EPUBs reais de test_books/
+    epub_paths = sorted((ROOT / "test_books").glob("*.epub"))
+    assert epub_paths
+    for epub_path in epub_paths:
+        fast = gui_state._inspect_epub_chapters_fast(str(epub_path))
+        slow = gui_state._inspect_epub_chapters_ebooklib(str(epub_path))
+        assert fast == slow, f"Divergencia de paridade em {epub_path.name}"
+
+    # Tambem valida EPUB 3 com NAV (sem NCX) e item fora do spine
+    nav_epub = tmp_path / "epub3_nav.epub"
+    _write_minimal_epub(
+        nav_epub,
+        use_nav=True,
+        chapters_spec=[
+            {
+                "file_name": "intro.xhtml",
+                "toc_title": "Introducao",
+                "body": "<p>Ola mundo</p>",
+            },
+            {
+                "file_name": "bonus.xhtml",
+                "body": "<h2>Apendice</h2><p>Extra</p>",
+                "in_spine": False,
+            },
+        ],
+    )
+    fast_nav = gui_state._inspect_epub_chapters_fast(str(nav_epub))
+    assert [c.file_name for c in fast_nav] == [
+        "intro.xhtml",
+        "nav.xhtml",
+        "bonus.xhtml",
+    ]
+    assert fast_nav[0].title == "Introducao"
+    assert fast_nav[0].in_spine is True
+    assert fast_nav[2].title == "Apendice"
+    assert fast_nav[2].in_spine is False
+
+
+def test_inspect_epub_chapters_falls_back_to_ebooklib_on_malformed_or_non_utf8(
+    tmp_path, monkeypatch
+):
+    from book_maker import gui_state
+
+    gui_state.clear_epub_chapters_cache()
+
+    # 1) XHTML em latin-1 (nao UTF-8) aciona fallback ebooklib
+    latin1_epub = tmp_path / "latin1.epub"
+    _write_minimal_epub(
+        latin1_epub,
+        encoding="latin-1",
+        chapters_spec=[
+            {
+                "file_name": "cap1.xhtml",
+                "toc_title": "Capitulo",
+                "body": "<h1>Aten\u00e7\u00e3o</h1><p>Caf\u00e9 com p\u00e3o.</p>",
+            }
+        ],
+    )
+    fallback_calls = []
+    real_fallback = gui_state._inspect_epub_chapters_ebooklib
+
+    def spy_fallback(path):
+        fallback_calls.append(path)
+        return real_fallback(path)
+
+    monkeypatch.setattr(gui_state, "_inspect_epub_chapters_ebooklib", spy_fallback)
+
+    chapters = gui_state.inspect_epub_chapters(str(latin1_epub))
+    assert len(fallback_calls) == 1
+    assert [c.file_name for c in chapters] == ["cap1.xhtml"]
+    assert chapters[0].char_count > 0
+
+    # 2) EPUB sem META-INF/container.xml tambem cai no fallback
+    no_container = tmp_path / "broken.epub"
+    _write_minimal_epub(
+        no_container,
+        include_container=False,
+        chapters_spec=[{"file_name": "ch1.xhtml", "body": "<p>Oi</p>"}],
+    )
+    sentinel = [gui_state.EpubChapterInfo(file_name="fallback.xhtml", title="Fallback")]
+    monkeypatch.setattr(
+        gui_state, "_inspect_epub_chapters_ebooklib", lambda _p: list(sentinel)
+    )
+    assert gui_state.inspect_epub_chapters(str(no_container)) == sentinel
+
+
+def test_open_chapter_picker_offloads_to_worker_and_guards_reentry_and_close(
+    tmp_path, monkeypatch
+):
+    book = tmp_path / "slow.epub"
+    book.write_bytes(b"epub")
+
+    inspect_started = threading.Event()
+    release_inspect = threading.Event()
+    inspect_threads = []
+    scheduled_callbacks = []
+    opened_dialogs = []
+    errors = []
+    progress_state = {"text": ""}
+    btn_state = {}
+
+    def slow_inspect(path):
+        inspect_threads.append(threading.current_thread())
+        inspect_started.set()
+        assert release_inspect.wait(timeout=5.0)
+        return [
+            gui.EpubChapterInfo(
+                file_name="ch1.xhtml", title="Capitulo 1", char_count=120
+            )
+        ]
+
+    monkeypatch.setattr(gui, "inspect_epub_chapters", slow_inspect)
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, **_kw: errors.append((title, msg)),
+    )
+
+    class FakeDialog:
+        def __init__(self, app, book_path, chapters=None, **_kw):
+            self.app = app
+            self.book_path = book_path
+            self.chapters = list(chapters or ())
+            self.result = None
+            opened_dialogs.append(self)
+
+    monkeypatch.setattr(gui, "EpubChapterPickerDialog", FakeDialog)
+
+    app = SimpleNamespace(
+        _controls_locked=False,
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        plan_preview_running=False,
+        chapter_picker_loading=False,
+        _closing=False,
+        book_queue=[{"path": str(book), "status": gui.STATUS_PENDENTE}],
+        queue_listbox=SimpleNamespace(curselection=lambda: (0,)),
+        btn_epub_chapters=SimpleNamespace(configure=lambda **kw: btn_state.update(kw)),
+        progress_lbl=SimpleNamespace(
+            configure=lambda **kw: progress_state.update(kw),
+            cget=lambda key: progress_state.get(key, ""),
+        ),
+        after=lambda _ms, fn: scheduled_callbacks.append(fn),
+        wait_window=lambda _dlg: None,
+        winfo_exists=lambda: True,
+    )
+
+    # 1) open_chapter_picker retorna imediatamente sem bloquear a thread principal
+    gui.TranslatorApp.open_chapter_picker(app)
+    assert app.chapter_picker_loading is True
+    assert btn_state.get("state") == gui.tk.DISABLED
+    assert "slow.epub" in progress_state["text"]
+    assert inspect_started.wait(timeout=5.0)
+    assert inspect_threads[0] is not threading.current_thread()
+
+    # 2) Clique duplicado enquanto carrega e ignorado
+    gui.TranslatorApp.open_chapter_picker(app)
+    assert len(inspect_threads) == 1
+
+    # 3) Ao concluir, callback agendado via after(0, ...) abre o dialogo e restaura estado
+    release_inspect.set()
+    deadline = time.monotonic() + 5.0
+    while not scheduled_callbacks and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(scheduled_callbacks) == 1
+    scheduled_callbacks.pop(0)()
+
+    assert app.chapter_picker_loading is False
+    assert btn_state.get("state") == gui.tk.NORMAL
+    assert progress_state["text"] == ""
+    assert errors == []
+    assert len(opened_dialogs) == 1
+    assert opened_dialogs[0].chapters[0].file_name == "ch1.xhtml"
+
+    # 4) Conclusao tardia apos fechamento da janela e ignorada com seguranca
+    opened_dialogs.clear()
+    app._closing = True
+    gui.TranslatorApp._finish_chapter_picker_load(
+        app,
+        str(book),
+        [gui.EpubChapterInfo(file_name="late.xhtml", title="Late")],
+        None,
+        status_msg="Lendo...",
+    )
+    assert opened_dialogs == []
+    assert errors == []
+
+
+def test_open_chapter_picker_cache_hit_opens_without_spawning_thread(
+    tmp_path, monkeypatch
+):
+    from book_maker import gui_state
+
+    gui_state.clear_epub_chapters_cache()
+    book = tmp_path / "warm.epub"
+    _write_minimal_epub(
+        book,
+        chapters_spec=[
+            {
+                "file_name": "ch1.xhtml",
+                "toc_title": "Cap 1",
+                "body": "<p>Conteudo</p>",
+            }
+        ],
+    )
+    # Aquece o cache
+    warm = gui.inspect_epub_chapters(str(book))
+    assert len(warm) == 1
+
+    opened_dialogs = []
+
+    class FakeDialog:
+        def __init__(self, app, book_path, chapters=None, **_kw):
+            self.chapters = list(chapters or ())
+            self.result = None
+            opened_dialogs.append(self)
+
+    monkeypatch.setattr(gui, "EpubChapterPickerDialog", FakeDialog)
+    monkeypatch.setattr(
+        gui.threading,
+        "Thread",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("Nao deveria criar thread em cache hit")
+        ),
+    )
+
+    app = SimpleNamespace(
+        _controls_locked=False,
+        queue_running=False,
+        queue_checking=False,
+        sample_running=False,
+        plan_preview_running=False,
+        chapter_picker_loading=False,
+        _closing=False,
+        book_queue=[{"path": str(book), "status": gui.STATUS_PENDENTE}],
+        queue_listbox=SimpleNamespace(curselection=lambda: (0,)),
+        wait_window=lambda _dlg: None,
+    )
+
+    gui.TranslatorApp.open_chapter_picker(app)
+    assert len(opened_dialogs) == 1
+    assert opened_dialogs[0].chapters == warm
+    assert app.chapter_picker_loading is False
