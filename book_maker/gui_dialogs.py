@@ -2117,3 +2117,473 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
         if getattr(self.app, "_chapter_picker_dialog", None) is self:
             self.app._chapter_picker_dialog = None
         super().destroy()
+
+
+class RetranslateDialog(ModalDialogMixin, tk.Toplevel):
+    """Dialogo modal guiado para retraducao seletiva (--retranslate) de EPUB bilingue."""
+
+    AUTO_CHAPTER_LABEL = "Autom\u00e1tico (detectar pelo texto inicial)"
+
+    def __init__(self, app, *, initial_source="", initial_translated=""):
+        super().__init__(app)
+        self.app = app
+        self.result = None
+        self.chapters = []
+        self._chapter_load_token = 0
+        self._loaded_chapters_path = ""
+        self._chapter_label_to_file = {self.AUTO_CHAPTER_LABEL: ""}
+
+        self.title("Retraduzir Trecho de EPUB")
+        self.geometry("660x620")
+        self.minsize(540, 520)
+        self.resizable(True, True)
+
+        self.source_epub_var = tk.StringVar(value=str(initial_source or "").strip())
+        self.translated_epub_var = tk.StringVar(
+            value=str(initial_translated or "").strip()
+        )
+        self.chapter_var = tk.StringVar(value=self.AUTO_CHAPTER_LABEL)
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            body,
+            text="Retraduzir trecho espec\u00edfico em EPUB bil\u00edngue",
+            font=("Segoe UI", 10, "bold"),
+        ).pack(anchor=tk.W)
+        self.subtitle_lbl = ttk.Label(
+            body,
+            text=(
+                "Selecione o EPUB original e o EPUB bil\u00edngue j\u00e1 traduzido, "
+                "cole um trecho do par\u00e1grafo inicial (no idioma original) e "
+                "opcionalmente o texto final para retraduzir um intervalo."
+            ),
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=600,
+            justify=tk.LEFT,
+        )
+        self.subtitle_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 10))
+        bind_dynamic_wrap(body, self.subtitle_lbl, padding=24, min_wrap=240)
+
+        # Arquivos EPUB
+        files_frame = ttk.LabelFrame(body, text="Arquivos EPUB", padding=8)
+        files_frame.pack(fill=tk.X, pady=(0, 8))
+        files_frame.columnconfigure(1, weight=1)
+
+        ttk.Label(files_frame, text="EPUB original (fonte):").grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 6)
+        )
+        self.source_entry = ttk.Entry(files_frame, textvariable=self.source_epub_var)
+        self.source_entry.grid(row=0, column=1, sticky="ew", pady=(0, 6))
+        self.btn_browse_source = ttk.Button(
+            files_frame, text="Escolher...", command=self._browse_source
+        )
+        self.btn_browse_source.grid(row=0, column=2, padx=(6, 0), pady=(0, 6))
+
+        ttk.Label(files_frame, text="EPUB traduzido (bil\u00edngue):").grid(
+            row=1, column=0, sticky="w", padx=(0, 8)
+        )
+        self.translated_entry = ttk.Entry(
+            files_frame, textvariable=self.translated_epub_var
+        )
+        self.translated_entry.grid(row=1, column=1, sticky="ew")
+        self.btn_browse_translated = ttk.Button(
+            files_frame, text="Escolher...", command=self._browse_translated
+        )
+        self.btn_browse_translated.grid(row=1, column=2, padx=(6, 0))
+
+        # Capitulo opcional
+        chapter_frame = ttk.Frame(body)
+        chapter_frame.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(
+            chapter_frame, text="Cap\u00edtulo / arquivo interno (opcional):"
+        ).pack(anchor=tk.W)
+        self.chapter_combo = ttk.Combobox(
+            chapter_frame,
+            textvariable=self.chapter_var,
+            values=[self.AUTO_CHAPTER_LABEL],
+            state="readonly",
+        )
+        self.chapter_combo.pack(fill=tk.X, pady=(2, 2))
+        self.chapter_combo.bind(
+            "<<ComboboxSelected>>", lambda _e: self._update_preview()
+        )
+        self.chapter_status_lbl = ttk.Label(
+            chapter_frame,
+            text="Autom\u00e1tico \u2014 o cap\u00edtulo ser\u00e1 localizado pelo texto inicial.",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=600,
+            justify=tk.LEFT,
+        )
+        self.chapter_status_lbl.pack(anchor=tk.W, fill=tk.X)
+        bind_dynamic_wrap(
+            chapter_frame, self.chapter_status_lbl, padding=8, min_wrap=240
+        )
+
+        # Botoes (empacotados primeiro no rodape para nunca serem cortados)
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        self.btn_cancel = ttk.Button(btn_row, text="Cancelar", command=self._on_cancel)
+        self.btn_cancel.pack(side=tk.RIGHT)
+        self.btn_run = ttk.Button(
+            btn_row, text="Executar Retradu\u00e7\u00e3o", command=self._submit
+        )
+        self.btn_run.pack(side=tk.RIGHT, padx=(0, 6))
+
+        # Erro inline
+        self.error_lbl = ttk.Label(
+            body,
+            text="",
+            foreground=ERROR_TEXT_COLOR,
+            wraplength=600,
+            justify=tk.LEFT,
+        )
+        self.error_lbl.pack(side=tk.BOTTOM, anchor=tk.W, fill=tk.X, pady=(4, 0))
+        bind_dynamic_wrap(body, self.error_lbl, padding=24, min_wrap=240)
+
+        # Previa do alvo
+        preview_frame = ttk.LabelFrame(
+            body, text="Resumo da Sele\u00e7\u00e3o", padding=6
+        )
+        preview_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0))
+        self.preview_lbl = ttk.Label(
+            preview_frame,
+            text="",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=580,
+            justify=tk.LEFT,
+        )
+        self.preview_lbl.pack(anchor=tk.W, fill=tk.X)
+        bind_dynamic_wrap(preview_frame, self.preview_lbl, padding=16, min_wrap=220)
+
+        # Textos do trecho
+        ttk.Label(
+            body, text="Texto inicial no idioma original (obrigat\u00f3rio):"
+        ).pack(anchor=tk.W)
+        self.start_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
+        self.start_text.pack(fill=tk.BOTH, expand=True, pady=(2, 8))
+        self.start_text.bind("<KeyRelease>", lambda _e: self._on_text_change())
+
+        self.end_text_lbl = ttk.Label(
+            body,
+            text=(
+                "Texto final no idioma original "
+                "(opcional \u2014 deixe vazio para 1 par\u00e1grafo):"
+            ),
+            wraplength=600,
+            justify=tk.LEFT,
+        )
+        self.end_text_lbl.pack(anchor=tk.W, fill=tk.X)
+        bind_dynamic_wrap(body, self.end_text_lbl, padding=24, min_wrap=240)
+        self.end_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
+        self.end_text.pack(fill=tk.BOTH, expand=True, pady=(2, 6))
+        self.end_text.bind("<KeyRelease>", lambda _e: self._on_text_change())
+
+        self.source_epub_var.trace_add("write", self._on_paths_changed)
+        self.translated_epub_var.trace_add("write", self._on_paths_changed)
+
+        self._update_preview()
+        self._schedule_chapter_load()
+
+        initial_focus = (
+            self.start_text
+            if (self.source_epub_var.get() and self.translated_epub_var.get())
+            else self.source_entry
+        )
+        self.configure_modal(
+            app, close_handler=self._on_cancel, initial_focus=initial_focus
+        )
+
+    def _dialog_initial_dir(self, current_path=""):
+        cur = str(current_path or "").strip()
+        if cur:
+            parent = os.path.dirname(cur)
+            if parent and os.path.isdir(parent):
+                return parent
+        base_dir = _resolve_gui_hook("BASE_DIR", gui_state.BASE_DIR)
+        return getattr(self.app, "last_dir", base_dir) or base_dir
+
+    def _browse_source(self):
+        chosen = filedialog.askopenfilename(
+            parent=self,
+            title="Escolher EPUB original (fonte)",
+            filetypes=[("Livros EPUB (*.epub)", "*.epub"), ("Todos (*.*)", "*.*")],
+            initialdir=self._dialog_initial_dir(self.source_epub_var.get()),
+        )
+        if not chosen:
+            return
+        self.source_epub_var.set(chosen)
+        if not self.translated_epub_var.get().strip():
+            find_trans = _resolve_gui_hook(
+                "find_translated_book", gui_commands.find_translated_book
+            )
+            suggested = find_trans(chosen)
+            if (
+                suggested
+                and suggested.lower().endswith(".epub")
+                and os.path.normcase(os.path.abspath(suggested))
+                != os.path.normcase(os.path.abspath(chosen))
+            ):
+                self.translated_epub_var.set(suggested)
+
+    def _browse_translated(self):
+        chosen = filedialog.askopenfilename(
+            parent=self,
+            title="Escolher EPUB traduzido (bil\u00edngue)",
+            filetypes=[("Livros EPUB (*.epub)", "*.epub"), ("Todos (*.*)", "*.*")],
+            initialdir=self._dialog_initial_dir(
+                self.translated_epub_var.get() or self.source_epub_var.get()
+            ),
+        )
+        if not chosen:
+            return
+        self.translated_epub_var.set(chosen)
+
+    def _on_paths_changed(self, *_args):
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.error_lbl.configure(text="")
+        self._update_preview()
+        self._schedule_chapter_load()
+
+    def _on_text_change(self):
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.error_lbl.configure(text="")
+        self._update_preview()
+
+    def _chapter_inspection_target(self):
+        for candidate in (
+            self.translated_epub_var.get().strip(),
+            self.source_epub_var.get().strip(),
+        ):
+            if (
+                candidate
+                and candidate.lower().endswith(".epub")
+                and os.path.isfile(candidate)
+            ):
+                return candidate
+        return ""
+
+    def _schedule_chapter_load(self):
+        target = self._chapter_inspection_target()
+        if not target:
+            self._loaded_chapters_path = ""
+            self._chapter_load_token += 1
+            self.chapters = []
+            self._chapter_label_to_file = {self.AUTO_CHAPTER_LABEL: ""}
+            self.chapter_combo.configure(values=[self.AUTO_CHAPTER_LABEL])
+            self.chapter_var.set(self.AUTO_CHAPTER_LABEL)
+            self.chapter_status_lbl.configure(
+                text="Autom\u00e1tico \u2014 o cap\u00edtulo ser\u00e1 localizado pelo texto inicial.",
+                foreground=MUTED_TEXT_COLOR,
+            )
+            return
+
+        norm_target = os.path.abspath(target)
+        if norm_target == self._loaded_chapters_path:
+            return
+
+        self._loaded_chapters_path = norm_target
+        self._chapter_load_token += 1
+        token = self._chapter_load_token
+        self.chapter_status_lbl.configure(
+            text=f"Carregando cap\u00edtulos de {os.path.basename(target)}...",
+            foreground=MUTED_TEXT_COLOR,
+        )
+        inspect_fn = _resolve_gui_hook(
+            "inspect_epub_chapters", gui_state.inspect_epub_chapters
+        )
+
+        def work():
+            chapters = []
+            err_msg = None
+            try:
+                chapters = list(inspect_fn(target) or ())
+            except Exception as exc:
+                err_msg = str(exc)
+            log_queue = getattr(self.app, "log_queue", None)
+            if log_queue is not None:
+                log_queue.put(
+                    (
+                        "retranslate_chapters_loaded",
+                        self,
+                        token,
+                        norm_target,
+                        chapters,
+                        err_msg,
+                    )
+                )
+            else:
+                try:
+                    self.after(
+                        0,
+                        self._on_chapters_loaded,
+                        token,
+                        norm_target,
+                        chapters,
+                        err_msg,
+                    )
+                except Exception:
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _format_chapter_option(idx, chapter):
+        title = (chapter.title or "").strip()
+        base = os.path.basename(chapter.file_name)
+        if len(title) > 42:
+            title = title[:39].rstrip() + "..."
+        if title and title != base and title != chapter.file_name:
+            return f"{idx}. {title} [{chapter.file_name}]"
+        return f"{idx}. {chapter.file_name}"
+
+    def _on_chapters_loaded(self, token, epub_path, chapters, error_msg=None):
+        if token != getattr(self, "_chapter_load_token", token):
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+
+        current_file = self.selected_chapter_file()
+        self.chapters = list(chapters or ())
+        mapping = {self.AUTO_CHAPTER_LABEL: ""}
+        options = [self.AUTO_CHAPTER_LABEL]
+        selected_label = self.AUTO_CHAPTER_LABEL
+        for idx, chapter in enumerate(self.chapters, start=1):
+            label = self._format_chapter_option(idx, chapter)
+            if label in mapping:
+                label = f"{label} (#{idx})"
+            mapping[label] = chapter.file_name
+            options.append(label)
+            if current_file and chapter.file_name == current_file:
+                selected_label = label
+
+        self._chapter_label_to_file = mapping
+        self.chapter_combo.configure(values=options)
+        self.chapter_var.set(selected_label)
+
+        if error_msg:
+            self.chapter_status_lbl.configure(
+                text=(
+                    "N\u00e3o foi poss\u00edvel listar os cap\u00edtulos "
+                    "(o modo Autom\u00e1tico continua dispon\u00edvel)."
+                ),
+                foreground=MUTED_TEXT_COLOR,
+            )
+        elif self.chapters:
+            count = len(self.chapters)
+            word = (
+                "cap\u00edtulo carregado" if count == 1 else "cap\u00edtulos carregados"
+            )
+            self.chapter_status_lbl.configure(
+                text=(
+                    f"{count} {word} de {os.path.basename(epub_path)} "
+                    "(deixe em Autom\u00e1tico para detectar pelo texto)."
+                ),
+                foreground=SUCCESS_TEXT_COLOR,
+            )
+        else:
+            self.chapter_status_lbl.configure(
+                text="Nenhum cap\u00edtulo HTML encontrado; use o modo Autom\u00e1tico.",
+                foreground=MUTED_TEXT_COLOR,
+            )
+        self._update_preview()
+
+    def selected_chapter_file(self):
+        label = self.chapter_var.get()
+        return self._chapter_label_to_file.get(label, "")
+
+    def _get_start_text(self):
+        return self.start_text.get("1.0", "end-1c").strip()
+
+    def _get_end_text(self):
+        return self.end_text.get("1.0", "end-1c").strip()
+
+    def _update_preview(self):
+        trans = self.translated_epub_var.get().strip()
+        chapter = self.selected_chapter_file()
+        start = self._get_start_text()
+        end = self._get_end_text()
+
+        target_name = (
+            os.path.basename(trans)
+            if trans
+            else "(EPUB traduzido n\u00e3o selecionado)"
+        )
+        chapter_desc = chapter if chapter else "Autom\u00e1tico (pelo texto inicial)"
+        if not start:
+            scope_desc = "Aguardando texto inicial..."
+        elif not end:
+            snippet = start if len(start) <= 50 else start[:47].rstrip() + "..."
+            scope_desc = f'1 par\u00e1grafo contendo: "{snippet}"'
+        else:
+            s_snip = start if len(start) <= 32 else start[:29].rstrip() + "..."
+            e_snip = end if len(end) <= 32 else end[:29].rstrip() + "..."
+            scope_desc = f'Intervalo: "{s_snip}" \u2192 "{e_snip}"'
+
+        self.preview_lbl.configure(
+            text=(
+                f"Alvo: {target_name}\n"
+                f"Cap\u00edtulo: {chapter_desc}\n"
+                f"Trecho: {scope_desc}"
+            )
+        )
+
+    def _submit(self):
+        source = self.source_epub_var.get().strip()
+        translated = self.translated_epub_var.get().strip()
+        chapter_file = self.selected_chapter_file()
+        start_str = self._get_start_text()
+        end_str = self._get_end_text()
+
+        errors = gui_commands.validate_retranslate_inputs(
+            source, translated, start_str, end_str
+        )
+        if errors:
+            self.error_lbl.configure(text="\n".join(errors))
+            if (
+                not source
+                or not source.lower().endswith(".epub")
+                or not os.path.isfile(source)
+            ):
+                self.source_entry.focus_set()
+            elif (
+                not translated
+                or not translated.lower().endswith(".epub")
+                or not os.path.isfile(translated)
+            ):
+                self.translated_entry.focus_set()
+            else:
+                self.start_text.focus_set()
+            return
+
+        self.error_lbl.configure(text="")
+        self.result = {
+            "source_epub": source,
+            "translated_epub": translated,
+            "chapter_file": chapter_file,
+            "start_str": start_str,
+            "end_str": end_str,
+        }
+        self.destroy()
+
+    def _on_cancel(self):
+        self.result = None
+        self.destroy()
+
+    def destroy(self):
+        self._chapter_load_token = getattr(self, "_chapter_load_token", 0) + 1
+        if getattr(self.app, "_retranslate_dialog", None) is self:
+            self.app._retranslate_dialog = None
+        super().destroy()
