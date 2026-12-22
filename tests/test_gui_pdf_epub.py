@@ -2314,8 +2314,27 @@ def test_pdf_epub_dialog_modeless_layout_shortcuts_and_ocr_coupling(pdfs, monkey
         assert str(dlg.ocr_check.cget("state")) == "normal"
         assert str(dlg.ocr_lang_entry.cget("state")) == "disabled"
 
-        # Escape / Cancel closes idle dialog without mutating item["pdf_epub"]
+        # Escape / Cancel on modified idle dialog prompts before closing
+        ask_calls = []
+        discard_answer = [False]
+        monkeypatch.setattr(
+            gui.messagebox,
+            "askyesno",
+            lambda title, msg, **kw: (
+                ask_calls.append((title, msg, kw)),
+                discard_answer[0],
+            )[1],
+        )
         dlg.pages_var.set("1-2")
+        dlg._on_close()
+        assert dlg.winfo_exists()
+        assert len(ask_calls) == 1
+        assert ask_calls[0][2].get("default") == gui.messagebox.NO
+        assert ask_calls[0][2].get("parent") is dlg
+        assert "pdf_epub" not in item
+        assert saved == []
+
+        discard_answer[0] = True
         dlg._on_close()
         assert not dlg.winfo_exists()
         assert "pdf_epub" not in item
@@ -2551,3 +2570,123 @@ def test_sample_error_and_result_messageboxes_parent_to_dialog_or_app(monkeypatc
     gui.TranslatorApp._show_sample_error(app, "Amostra", "erro", level="error")
     gui.TranslatorApp._show_sample_result(app, "/tmp/source.md", {"pages": "1-2"})
     assert [c[2] for c in calls] == [app, app, app]
+
+
+def test_pdf_epub_dialog_on_close_unsaved_changes_unit(monkeypatch):
+    prompts = []
+    answer = [False]
+    destroyed = []
+
+    def _fake_askyesno(title, msg, **kw):
+        prompts.append((title, msg, kw))
+        return answer[0]
+
+    monkeypatch.setattr(gui.messagebox, "askyesno", _fake_askyesno)
+
+    current = [job.PdfEpubSettings()]
+    dlg = SimpleNamespace(
+        app=SimpleNamespace(sample_running=False),
+        _busy=False,
+        _initial_settings=job.PdfEpubSettings(),
+        _settings=lambda: current[0],
+        destroy=lambda: destroyed.append(True),
+    )
+
+    # Unmodified idle dialog closes immediately without prompting
+    gui.PdfEpubDialog._on_close(dlg)
+    assert prompts == []
+    assert len(destroyed) == 1
+
+    # Modified idle dialog prompts with default=NO and stays open when declined
+    current[0] = job.PdfEpubSettings(pages="1-2", ocr=True, ocr_lang="por")
+    gui.PdfEpubDialog._on_close(dlg)
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Descartar alterações?"
+    assert prompts[0][2].get("default") == gui.messagebox.NO
+    assert prompts[0][2].get("parent") is dlg
+    assert len(destroyed) == 1
+
+    # Confirming discard destroys the dialog
+    answer[0] = True
+    gui.PdfEpubDialog._on_close(dlg)
+    assert len(prompts) == 2
+    assert len(destroyed) == 2
+
+    # Active task takes precedence over unsaved changes (only one prompt)
+    prompts.clear()
+    destroyed.clear()
+    dlg._busy = True
+    dlg._active_task = "preflight"
+    dlg._preflight_cancel_event = None
+    dlg._preflight_proc = None
+    dlg._preflight_token = 1
+    dlg.set_busy = lambda busy, text="": setattr(dlg, "_busy", bool(busy))
+    answer[0] = True
+    gui.PdfEpubDialog._on_close(dlg)
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Operacao em andamento"
+    assert len(destroyed) == 1
+
+
+def test_pdf_epub_dialog_clear_confirms_and_guards_empty_settings_unit(monkeypatch):
+    prompts = []
+    answer = [False]
+    saved = []
+    refreshed = []
+    destroyed = []
+
+    def _fake_askyesno(title, msg, **kw):
+        prompts.append((title, msg, kw))
+        return answer[0]
+
+    monkeypatch.setattr(gui.messagebox, "askyesno", _fake_askyesno)
+    monkeypatch.setattr(gui, "save_queue_state", lambda q: saved.append(list(q)))
+
+    # 1. No saved pdf_epub -> no-op, no prompt, no queue save, no destroy
+    item_empty = {"path": "/tmp/a.pdf", "status": gui.STATUS_PENDENTE}
+    app = SimpleNamespace(
+        book_queue=[item_empty],
+        _refresh_queue_view=lambda: refreshed.append(True),
+    )
+    dlg_empty = SimpleNamespace(
+        app=app,
+        item=item_empty,
+        destroy=lambda: destroyed.append(True),
+    )
+    gui.PdfEpubDialog._clear(dlg_empty)
+    assert prompts == []
+    assert saved == []
+    assert refreshed == []
+    assert destroyed == []
+
+    # 2. Saved pdf_epub + declined -> prompts with default=NO and keeps settings intact
+    saved_dict = job.PdfEpubSettings(pages="1-3").to_dict()
+    item_saved = {
+        "path": "/tmp/a.pdf",
+        "status": gui.STATUS_PENDENTE,
+        "pdf_epub": dict(saved_dict),
+    }
+    app.book_queue = [item_saved]
+    dlg_saved = SimpleNamespace(
+        app=app,
+        item=item_saved,
+        destroy=lambda: destroyed.append(True),
+    )
+    gui.PdfEpubDialog._clear(dlg_saved)
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Remover ficha?"
+    assert prompts[0][2].get("default") == gui.messagebox.NO
+    assert prompts[0][2].get("parent") is dlg_saved
+    assert item_saved["pdf_epub"] == saved_dict
+    assert saved == []
+    assert refreshed == []
+    assert destroyed == []
+
+    # 3. Saved pdf_epub + confirmed -> removes pdf_epub, saves, refreshes, destroys
+    answer[0] = True
+    gui.PdfEpubDialog._clear(dlg_saved)
+    assert len(prompts) == 2
+    assert "pdf_epub" not in item_saved
+    assert len(saved) == 1
+    assert refreshed == [True]
+    assert destroyed == [True]
