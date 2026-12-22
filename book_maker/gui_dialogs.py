@@ -2630,7 +2630,24 @@ class RetranslateDialog(ModalDialogMixin, tk.Toplevel):
         }
         self.destroy()
 
+    def _has_unsaved_changes(self):
+        return bool(
+            self.source_epub_var.get().strip()
+            or self.translated_epub_var.get().strip()
+            or self._get_start_text()
+            or self._get_end_text()
+        )
+
     def _on_cancel(self):
+        if self._has_unsaved_changes():
+            discard = messagebox.askyesno(
+                "Descartar altera\u00e7\u00f5es?",
+                "Existem campos preenchidos na retradu\u00e7\u00e3o de EPUB. Deseja descart\u00e1-los e fechar?",
+                default=messagebox.NO,
+                parent=self,
+            )
+            if not discard:
+                return
         self.result = None
         self.destroy()
 
