@@ -828,7 +828,7 @@ class GlossaryEditorDialog(ModalDialogMixin, tk.Toplevel):
         self.btn_clear_search = ttk.Button(
             search_row,
             text="Limpar",
-            command=lambda: self.search_var.set(""),
+            command=self._clear_search,
         )
         self.btn_clear_search.pack(side=tk.LEFT)
         self.count_lbl = ttk.Label(
@@ -946,6 +946,17 @@ class GlossaryEditorDialog(ModalDialogMixin, tk.Toplevel):
         v_scroll.grid(row=0, column=1, sticky="ns")
         h_scroll.grid(row=1, column=0, sticky="ew")
 
+        self._empty_state_lbl = ttk.Label(
+            table_container,
+            text="",
+            foreground=MUTED_TEXT_COLOR,
+            justify=tk.LEFT,
+            anchor=tk.W,
+        )
+        bind_dynamic_wrap(
+            table_container, self._empty_state_lbl, padding=16, min_wrap=220
+        )
+
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
         self.tree.bind("<Double-1>", self._on_tree_double_click)
         self.tree.bind("<Delete>", self._on_tree_delete)
@@ -957,17 +968,58 @@ class GlossaryEditorDialog(ModalDialogMixin, tk.Toplevel):
         self.configure_modal(
             app, close_handler=self._request_close, initial_focus=self.term_entry
         )
+        self.bind("<Escape>", self._on_escape)
 
     def _file_header_text(self):
         if self.current_path:
             return f"Arquivo: {os.path.basename(self.current_path)}"
         return "Novo glossário (ainda não salvo)"
 
+    def _has_pending_form_changes(self):
+        term = self.term_var.get().strip()
+        translation = self.translation_var.get().strip()
+        note = self.note_var.get().strip()
+        if self._editing_index is not None and 0 <= self._editing_index < len(
+            self.entries
+        ):
+            entry = self.entries[self._editing_index]
+            return (term, translation, note) != (
+                entry.term.strip(),
+                entry.translation.strip(),
+                entry.note.strip(),
+            )
+        return bool(term or translation or note)
+
     def _has_unsaved_changes(self):
         return (
             self.entries != self._initial_entries
             or self.current_path != self._initial_path
+            or self._has_pending_form_changes()
         )
+
+    def _on_escape(self, _event=None):
+        if self._editing_index is not None:
+            if self._has_pending_form_changes():
+                discard = messagebox.askyesno(
+                    "Descartar edição?",
+                    "Existem alterações não aplicadas na entrada atual. "
+                    "Deseja cancelar a edição desta linha?",
+                    default=messagebox.NO,
+                    parent=self,
+                )
+                if not discard:
+                    return "break"
+            self._cancel_edit()
+            return "break"
+        self._request_close()
+        return "break"
+
+    def _clear_search(self):
+        self.search_var.set("")
+        try:
+            self.search_entry.focus_set()
+        except tk.TclError:
+            pass
 
     def _request_close(self):
         if self._has_unsaved_changes():
@@ -995,6 +1047,7 @@ class GlossaryEditorDialog(ModalDialogMixin, tk.Toplevel):
 
     def _refresh_table(self, select_index=None):
         query = self.search_var.get().strip().lower()
+        self.btn_clear_search.configure(state=tk.NORMAL if query else tk.DISABLED)
         for iid in self.tree.get_children():
             self.tree.delete(iid)
 
@@ -1018,6 +1071,25 @@ class GlossaryEditorDialog(ModalDialogMixin, tk.Toplevel):
         else:
             suffix = "termo" if total == 1 else "termos"
             self.count_lbl.configure(text=f"{total} {suffix}")
+
+        if total == 0:
+            self._empty_state_lbl.configure(
+                text=(
+                    "Nenhum termo no glossário ainda. "
+                    "Preencha os campos abaixo e clique em Adicionar."
+                )
+            )
+            self._empty_state_lbl.grid(
+                row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0)
+            )
+        elif shown == 0:
+            self._empty_state_lbl.configure(text="Nenhum termo corresponde à busca.")
+            self._empty_state_lbl.grid(
+                row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0)
+            )
+        else:
+            self._empty_state_lbl.configure(text="")
+            self._empty_state_lbl.grid_remove()
 
         if select_index is not None and self.tree.exists(str(select_index)):
             self.tree.selection_set(str(select_index))

@@ -467,3 +467,201 @@ def test_glossary_editor_modal_ergonomics_and_unsaved_guard(gui_app, monkeypatch
     finally:
         if dlg.winfo_exists():
             dlg.destroy()
+
+
+def test_glossary_editor_guards_pending_new_entry_input_on_close(gui_app, monkeypatch):
+    dlg = gui.GlossaryEditorDialog(gui_app, initial_path="")
+    try:
+        dlg.update()
+        assert dlg._has_pending_form_changes() is False
+        assert dlg._has_unsaved_changes() is False
+
+        # Whitespace-only input does not count as pending changes
+        dlg.term_var.set("   ")
+        dlg.translation_var.set("  ")
+        dlg.note_var.set(" ")
+        assert dlg._has_pending_form_changes() is False
+        assert dlg._has_unsaved_changes() is False
+
+        # Any non-empty pending field (term, translation, or note) flags unsaved changes
+        for var in (dlg.term_var, dlg.translation_var, dlg.note_var):
+            dlg._clear_form()
+            var.set("rascunho")
+            assert dlg._has_pending_form_changes() is True
+            assert dlg._has_unsaved_changes() is True
+
+        prompts = []
+        monkeypatch.setattr(
+            gui_dialogs.messagebox,
+            "askyesno",
+            lambda *a, **kw: prompts.append(a[0]) or False,
+        )
+        dlg._request_close()
+        dlg.update()
+        assert len(prompts) == 1
+        assert dlg.winfo_exists()
+
+        monkeypatch.setattr(
+            gui_dialogs.messagebox,
+            "askyesno",
+            lambda *a, **kw: prompts.append(a[0]) or True,
+        )
+        dlg._request_close()
+        dlg.update()
+        assert len(prompts) == 2
+        assert not dlg.winfo_exists()
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+
+def test_glossary_editor_row_edit_unsaved_guard_and_escape_behavior(
+    gui_app, tmp_path, monkeypatch
+):
+    gloss_file = tmp_path / "glossario.txt"
+    gloss_file.write_text("Arrakis -> Duna # planeta\n", encoding="utf-8")
+
+    # 1. Opening a row for editing without changes does NOT prompt on Cancel
+    dlg = gui.GlossaryEditorDialog(gui_app, initial_path=str(gloss_file))
+    try:
+        dlg.update()
+        dlg.tree.selection_set("0")
+        dlg.update()
+        assert dlg._start_edit_selected() is True
+        assert dlg._editing_index == 0
+        assert dlg._has_pending_form_changes() is False
+        assert dlg._has_unsaved_changes() is False
+
+        prompts = []
+        monkeypatch.setattr(
+            gui_dialogs.messagebox,
+            "askyesno",
+            lambda *a, **kw: prompts.append(a[0]) or False,
+        )
+        dlg._request_close()
+        dlg.update()
+        assert prompts == []
+        assert not dlg.winfo_exists()
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+    # 2. Escape cancels unchanged row edit cleanly without closing dialog;
+    #    modified row edit prompts on Escape and Cancel.
+    dlg2 = gui.GlossaryEditorDialog(gui_app, initial_path=str(gloss_file))
+    try:
+        dlg2.update()
+        dlg2.tree.selection_set("0")
+        dlg2.update()
+        assert dlg2._start_edit_selected() is True
+
+        prompts = []
+        monkeypatch.setattr(
+            gui_dialogs.messagebox,
+            "askyesno",
+            lambda *a, **kw: prompts.append(a[0]) or False,
+        )
+
+        # Escape with unchanged fields cancels row edit, no prompt, dialog stays open
+        dlg2.term_entry.focus_force()
+        dlg2.update()
+        dlg2.term_entry.event_generate("<Escape>")
+        dlg2.update()
+        assert prompts == []
+        assert dlg2.winfo_exists()
+        assert dlg2._editing_index is None
+        assert dlg2.term_var.get() == ""
+
+        # Start editing again and modify translation
+        dlg2.tree.selection_set("0")
+        dlg2.update()
+        assert dlg2._start_edit_selected() is True
+        dlg2.translation_var.set("Duna (editado)")
+        assert dlg2._has_pending_form_changes() is True
+        assert dlg2._has_unsaved_changes() is True
+
+        # Cancel (_request_close) prompts and keeps dialog open when declined
+        dlg2._request_close()
+        dlg2.update()
+        assert len(prompts) == 1
+        assert dlg2.winfo_exists()
+        assert dlg2._editing_index == 0
+
+        # Escape prompts; declining keeps editing active
+        dlg2.term_entry.focus_force()
+        dlg2.update()
+        dlg2.term_entry.event_generate("<Escape>")
+        dlg2.update()
+        assert len(prompts) == 2
+        assert dlg2.winfo_exists()
+        assert dlg2._editing_index == 0
+
+        # Escape prompts; accepting cancels row edit but keeps dialog open
+        monkeypatch.setattr(
+            gui_dialogs.messagebox,
+            "askyesno",
+            lambda *a, **kw: prompts.append(a[0]) or True,
+        )
+        dlg2.term_entry.event_generate("<Escape>")
+        dlg2.update()
+        assert len(prompts) == 3
+        assert dlg2.winfo_exists()
+        assert dlg2._editing_index is None
+        assert dlg2.entries[0] == GlossaryEntry("Arrakis", "Duna", "planeta")
+
+        # Second Escape (no longer editing, no unsaved changes) closes dialog cleanly
+        dlg2.term_entry.event_generate("<Escape>")
+        dlg2.update()
+        assert len(prompts) == 3
+        assert not dlg2.winfo_exists()
+    finally:
+        if dlg2.winfo_exists():
+            dlg2.destroy()
+
+
+def test_glossary_editor_clear_search_state_focus_and_empty_states(gui_app):
+    dlg = gui.GlossaryEditorDialog(gui_app, initial_path="")
+    try:
+        dlg.update()
+
+        # Empty glossary: btn_clear_search disabled, empty-state label visible
+        assert str(dlg.btn_clear_search.cget("state")) == tk.DISABLED
+        assert dlg._empty_state_lbl.winfo_ismapped()
+        assert "Nenhum termo" in dlg._empty_state_lbl.cget("text")
+
+        # Whitespace-only search keeps btn_clear_search disabled
+        dlg.search_var.set("   ")
+        dlg.update()
+        assert str(dlg.btn_clear_search.cget("state")) == tk.DISABLED
+
+        # Adding an entry hides empty-state label
+        dlg.search_var.set("")
+        dlg.term_var.set("Arrakis")
+        dlg.translation_var.set("Duna")
+        dlg.note_var.set("planeta")
+        assert dlg._add_entry() is True
+        dlg.update()
+        assert not dlg._empty_state_lbl.winfo_ismapped()
+        assert str(dlg.btn_clear_search.cget("state")) == tk.DISABLED
+
+        # Zero-match search enables btn_clear_search and shows no-match message
+        dlg.search_var.set("inexistente")
+        dlg.update()
+        assert str(dlg.btn_clear_search.cget("state")) == tk.NORMAL
+        assert dlg.tree.get_children() == ()
+        assert dlg._empty_state_lbl.winfo_ismapped()
+        assert "corresponde" in dlg._empty_state_lbl.cget("text").lower()
+
+        # Clicking btn_clear_search clears query, restores rows, hides label, focuses search_entry
+        dlg.term_entry.focus_force()
+        dlg.update()
+        dlg.btn_clear_search.invoke()
+        dlg.update()
+        assert dlg.search_var.get() == ""
+        assert str(dlg.btn_clear_search.cget("state")) == tk.DISABLED
+        assert len(dlg.tree.get_children()) == 1
+        assert not dlg._empty_state_lbl.winfo_ismapped()
+        assert dlg.focus_lastfor() == dlg.search_entry
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
