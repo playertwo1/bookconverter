@@ -33,6 +33,7 @@ from book_maker.gui_commands import (  # noqa: E402
     find_gdrive_cmd as find_gdrive_cmd,
     find_translated_book as find_translated_book,
     parse_plan_dry_run_output as parse_plan_dry_run_output,
+    validate_retranslate_inputs as validate_retranslate_inputs,
 )
 from book_maker.gui_dialogs import (  # noqa: E402
     EpubChapterPickerDialog as EpubChapterPickerDialog,
@@ -40,6 +41,7 @@ from book_maker.gui_dialogs import (  # noqa: E402
     PdfEpubDialog as PdfEpubDialog,
     PlanPreviewDialog as PlanPreviewDialog,
     PromptEditorDialog as PromptEditorDialog,
+    RetranslateDialog as RetranslateDialog,
     SamplePreviewDialog as SamplePreviewDialog,
     WidgetTooltip as WidgetTooltip,
 )
@@ -370,6 +372,61 @@ def build_pdf_epub_translate_command(
     )
 
 
+def build_retranslate_command(
+    python_exe,
+    book_path,
+    translated_epub_path,
+    chapter_file="",
+    start_str="",
+    end_str="",
+    engine="",
+    lang="pt-br",
+    api_key=None,
+    model=None,
+    effort=None,
+    glossary_path=None,
+    glossary_auto=False,
+    prompt_arg=None,
+    api_base=None,
+    provider=None,
+    translation_color=None,
+    translation_style=None,
+    context_mode=None,
+    batch_api=False,
+    test_mode=False,
+    test_num=None,
+    has_checkpoint=False,
+    resume_wanted=False,
+):
+    return _gui_commands.build_retranslate_command(
+        python_exe,
+        book_path,
+        translated_epub_path,
+        chapter_file=chapter_file,
+        start_str=start_str,
+        end_str=end_str,
+        engine=engine,
+        lang=lang,
+        api_key=api_key,
+        model=model,
+        effort=effort,
+        glossary_path=glossary_path,
+        glossary_auto=glossary_auto,
+        prompt_arg=prompt_arg,
+        api_base=api_base,
+        provider=provider,
+        translation_color=translation_color,
+        translation_style=translation_style,
+        context_mode=context_mode,
+        batch_api=batch_api,
+        test_mode=test_mode,
+        test_num=test_num,
+        has_checkpoint=has_checkpoint,
+        resume_wanted=resume_wanted,
+        base_dir=BASE_DIR,
+    )
+
+
 def _terminate_process(proc):
     return _gui_commands._terminate_process(proc)
 
@@ -473,10 +530,12 @@ class TranslatorApp(tk.Tk):
         self._sample_preflight_proc = None
         self._sample_token = 0
         self.plan_preview_running = False
+        self.retranslate_running = False
         self.gdrive_uploading = False
         self._controls_locked = False
         self._pdf_epub_dialog = None
         self._plan_preview_dialog = None
+        self._retranslate_dialog = None
         self._active_run_config = None
         self.paused = False
         # Cada item: {"path": str, "status": str, "percent": int|None}
@@ -1238,6 +1297,16 @@ class TranslatorApp(tk.Tk):
             font=("Segoe UI", 8),
         )
         self.chapter_filter_badge_lbl.pack(side=tk.LEFT, padx=(8, 0))
+        self.btn_retranslate_epub = ttk.Button(
+            chapter_row,
+            text="Retraduzir EPUB...",
+            command=self.open_retranslate_dialog,
+        )
+        self.btn_retranslate_epub.pack(side=tk.RIGHT)
+        self._retranslate_tooltip = WidgetTooltip(
+            self.btn_retranslate_epub,
+            "Retraduzir um par\u00e1grafo ou trecho espec\u00edfico em um EPUB bil\u00edngue (--retranslate).",
+        )
         self._chapter_picker_tooltip = WidgetTooltip(
             self.btn_epub_chapters,
             "Adicione um arquivo EPUB \u00e0 fila para selecionar cap\u00edtulos.",
@@ -1876,13 +1945,17 @@ class TranslatorApp(tk.Tk):
         if not getattr(self, "_loading_prefs", False):
             TranslatorApp._save_prefs(self)
 
-    def _choose_glossary_file(self):
-        if (
-            self.queue_running
+    def _is_busy(self):
+        return bool(
+            getattr(self, "queue_running", False)
             or getattr(self, "queue_checking", False)
             or getattr(self, "sample_running", False)
             or getattr(self, "plan_preview_running", False)
-        ):
+            or getattr(self, "retranslate_running", False)
+        )
+
+    def _choose_glossary_file(self):
+        if TranslatorApp._is_busy(self):
             return
         chosen = filedialog.askopenfilename(
             title="Escolher arquivo de gloss\u00e1rio",
@@ -1900,22 +1973,12 @@ class TranslatorApp(tk.Tk):
             messagebox.showerror("Gloss\u00e1rio inv\u00e1lido", err)
 
     def _clear_glossary_file(self):
-        if (
-            self.queue_running
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             return
         self.glossary_path_var.set("")
 
     def _edit_glossary_dialog(self):
-        if (
-            self.queue_running
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             return
         current = (
             self.glossary_path_var.get().strip()
@@ -1929,12 +1992,7 @@ class TranslatorApp(tk.Tk):
             self._update_glossary_status()
 
     def _choose_prompt_file(self):
-        if (
-            self.queue_running
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             return
         chosen = filedialog.askopenfilename(
             title="Escolher arquivo de prompt personalizado",
@@ -1955,22 +2013,12 @@ class TranslatorApp(tk.Tk):
             messagebox.showerror("Prompt inv\u00e1lido", err)
 
     def _clear_prompt_file(self):
-        if (
-            self.queue_running
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             return
         self.prompt_var.set(PROMPT_DEFAULT_LABEL)
 
     def _edit_prompt_dialog(self):
-        if (
-            self.queue_running
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             return
         current = self.prompt_var.get() if hasattr(self, "prompt_var") else ""
         dlg = PromptEditorDialog(self, initial_prompt=current)
@@ -2340,11 +2388,7 @@ class TranslatorApp(tk.Tk):
             return
 
         busy = bool(
-            getattr(self, "_controls_locked", False)
-            or getattr(self, "queue_running", False)
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
+            getattr(self, "_controls_locked", False) or TranslatorApp._is_busy(self)
         )
         queue_items = getattr(self, "book_queue", ())
         listbox = getattr(self, "queue_listbox", None)
@@ -2414,13 +2458,7 @@ class TranslatorApp(tk.Tk):
                 )
 
     def open_chapter_picker(self):
-        if (
-            getattr(self, "_controls_locked", False)
-            or getattr(self, "queue_running", False)
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if getattr(self, "_controls_locked", False) or TranslatorApp._is_busy(self):
             return
         listbox = getattr(self, "queue_listbox", None)
         raw_sel = (
@@ -2477,12 +2515,7 @@ class TranslatorApp(tk.Tk):
         if engine is None:
             engine = self.engine_var.get() if hasattr(self, "engine_var") else ""
         caps = engine_capabilities(engine)
-        locked = bool(
-            getattr(self, "queue_running", False)
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        )
+        locked = TranslatorApp._is_busy(self)
 
         glossary_state = tk.NORMAL if (caps["glossary"] and not locked) else tk.DISABLED
         for attr in (
@@ -2625,11 +2658,7 @@ class TranslatorApp(tk.Tk):
         if btn is None and tooltip is None:
             return
         busy = bool(
-            getattr(self, "_controls_locked", False)
-            or getattr(self, "queue_running", False)
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
+            getattr(self, "_controls_locked", False) or TranslatorApp._is_busy(self)
         )
         if busy:
             if btn is not None:
@@ -2676,11 +2705,7 @@ class TranslatorApp(tk.Tk):
         if not getattr(self, "_queue_action_buttons", None):
             return
         locked = bool(
-            getattr(self, "_controls_locked", False)
-            or getattr(self, "queue_running", False)
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
+            getattr(self, "_controls_locked", False) or TranslatorApp._is_busy(self)
         )
         if locked:
             for btn in self._queue_action_buttons:
@@ -2760,12 +2785,7 @@ class TranslatorApp(tk.Tk):
         )
 
     def _on_queue_item_activate(self, _event=None):
-        if (
-            self.queue_running
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             return "break"
         sel = self.queue_listbox.curselection()
         if len(sel) != 1:
@@ -2824,6 +2844,7 @@ class TranslatorApp(tk.Tk):
                 "context_mode_combo",
                 "btn_epub_chapters",
                 "btn_epub_chapters_clear",
+                "btn_retranslate_epub",
             ):
                 widget = getattr(self, attr, None)
                 if widget is not None:
@@ -2841,6 +2862,9 @@ class TranslatorApp(tk.Tk):
             on_engine_change = getattr(self, "on_engine_change", None)
             if callable(on_engine_change):
                 on_engine_change()
+            btn_retranslate = getattr(self, "btn_retranslate_epub", None)
+            if btn_retranslate is not None:
+                btn_retranslate.configure(state=tk.NORMAL)
             TranslatorApp._sync_plan_preview_button_state(self)
             TranslatorApp._sync_chapter_picker_state(self)
 
@@ -2933,12 +2957,7 @@ class TranslatorApp(tk.Tk):
     # Gerenciamento da fila
     # ------------------------------------------------------------------
     def add_files(self):
-        if (
-            self.queue_running
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             return
         types = [
             (
@@ -3521,6 +3540,22 @@ class TranslatorApp(tk.Tk):
                     proc.terminate()
                 except Exception:
                     pass
+        elif getattr(self, "retranslate_running", False):
+            if not messagebox.askyesno(
+                "Fechar aplicativo",
+                "Uma retradu\u00e7\u00e3o de EPUB ainda est\u00e1 em andamento.\n\n"
+                "Deseja interromper a retradu\u00e7\u00e3o e fechar o aplicativo?"
+                f"{gdrive_note}",
+                default=messagebox.NO,
+            ):
+                return
+            self.stop_requested = True
+            proc = getattr(self, "running_proc", None)
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
         elif getattr(self, "queue_checking", False):
             if not messagebox.askyesno(
                 "Fechar aplicativo",
@@ -3718,6 +3753,24 @@ class TranslatorApp(tk.Tk):
                     TranslatorApp._show_sample_error(
                         self, item[1], item[2], level="error"
                     )
+                elif kind == "retranslate_chapters_loaded":
+                    _, dlg, token, epub_path, chapters, err_msg = item
+                    dlg._on_chapters_loaded(token, epub_path, chapters, err_msg)
+                elif kind == "retranslate_done":
+                    TranslatorApp._finish_retranslate_ui(self)
+                    target_epub = item[1]
+                    messagebox.showinfo(
+                        "Retradu\u00e7\u00e3o conclu\u00edda",
+                        "O trecho selecionado foi retraduzido com sucesso.\n\n"
+                        f"Arquivo atualizado:\n{target_epub}",
+                    )
+                elif kind == "retranslate_canceled":
+                    TranslatorApp._finish_retranslate_ui(self)
+                elif kind == "retranslate_error":
+                    TranslatorApp._finish_retranslate_ui(self)
+                    TranslatorApp._show_sample_error(
+                        self, item[1], item[2], level="error"
+                    )
                 elif kind == "sample_error":
                     token = item[4] if len(item) > 4 else None
                     if token is not None and token != getattr(
@@ -3804,12 +3857,7 @@ class TranslatorApp(tk.Tk):
         return [item for item in self.book_queue if item.get("status") in statuses]
 
     def start_queue(self):
-        if (
-            self.queue_running
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             return
         if not self.book_queue:
             messagebox.showerror(
@@ -4393,6 +4441,7 @@ class TranslatorApp(tk.Tk):
             not getattr(self, "queue_running", False)
             and not getattr(self, "queue_checking", False)
             and not getattr(self, "plan_preview_running", False)
+            and not getattr(self, "retranslate_running", False)
         ):
             TranslatorApp._set_action_button_state(
                 self,
@@ -4450,6 +4499,7 @@ class TranslatorApp(tk.Tk):
             not getattr(self, "queue_running", False)
             and not getattr(self, "queue_checking", False)
             and not getattr(self, "sample_running", False)
+            and not getattr(self, "retranslate_running", False)
         ):
             TranslatorApp._set_action_button_state(
                 self,
@@ -4479,12 +4529,7 @@ class TranslatorApp(tk.Tk):
 
     def start_plan_preview(self):
         """Executa --plan-dry-run sem custo para o EPUB selecionado ou primeiro da fila."""
-        if (
-            getattr(self, "queue_running", False)
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             messagebox.showinfo("Aviso", "Aguarde o processo atual terminar.")
             return
 
@@ -4675,14 +4720,285 @@ class TranslatorApp(tk.Tk):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _finish_retranslate_ui(self):
+        self.retranslate_running = False
+        self.stop_requested = False
+        if (
+            not getattr(self, "queue_running", False)
+            and not getattr(self, "queue_checking", False)
+            and not getattr(self, "sample_running", False)
+            and not getattr(self, "plan_preview_running", False)
+        ):
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_run", None),
+                True,
+                active_bg=ACTION_BTN_RUN_BG,
+                active_fg=ACTION_BTN_RUN_FG,
+            )
+            TranslatorApp._set_action_button_state(
+                self,
+                getattr(self, "btn_stop", None),
+                False,
+                active_bg=ACTION_BTN_STOP_BG,
+                active_fg=ACTION_BTN_STOP_FG,
+            )
+            TranslatorApp._set_controls_locked(self, False)
+            TranslatorApp._set_progress_bar(
+                self, mode="determinate", value=0, running=False
+            )
+            progress_lbl = getattr(self, "progress_lbl", None)
+            if progress_lbl is not None:
+                progress_lbl.configure(text="")
+        TranslatorApp._sync_plan_preview_button_state(self)
+
+    def _suggest_retranslate_paths(self):
+        initial_source = ""
+        initial_translated = ""
+        listbox = getattr(self, "queue_listbox", None)
+        raw_sel = (
+            listbox.curselection()
+            if listbox is not None and hasattr(listbox, "curselection")
+            else ()
+        )
+        target, _ = resolve_plan_preview_target(
+            getattr(self, "book_queue", ()), raw_sel
+        )
+        if target is not None and is_epub_path(target.get("path", "")):
+            initial_source = target["path"]
+            suggested = find_translated_book(initial_source)
+            if (
+                suggested
+                and is_epub_path(suggested)
+                and os.path.normcase(os.path.abspath(suggested))
+                != os.path.normcase(os.path.abspath(initial_source))
+            ):
+                initial_translated = suggested
+        if not initial_translated:
+            comp_lb = getattr(self, "completed_listbox", None)
+            comp_sel = (
+                comp_lb.curselection()
+                if comp_lb is not None and hasattr(comp_lb, "curselection")
+                else ()
+            )
+            completed = getattr(self, "completed_books", ())
+            if comp_sel:
+                idx = int(comp_sel[0])
+                if 0 <= idx < len(completed):
+                    cand = completed[idx].get("path", "")
+                    if is_epub_path(cand) and os.path.isfile(cand):
+                        initial_translated = cand
+        return initial_source, initial_translated
+
+    def open_retranslate_dialog(self):
+        """Abre o dialogo guiado para retraducao seletiva de EPUB (--retranslate)."""
+        if TranslatorApp._is_busy(self):
+            messagebox.showinfo("Aviso", "Aguarde o processo atual terminar.")
+            return
+        initial_source, initial_translated = TranslatorApp._suggest_retranslate_paths(
+            self
+        )
+        dlg = RetranslateDialog(
+            self,
+            initial_source=initial_source,
+            initial_translated=initial_translated,
+        )
+        self._retranslate_dialog = dlg
+        self.wait_window(dlg)
+        if dlg.result:
+            TranslatorApp.start_retranslate(
+                self,
+                source_epub=dlg.result["source_epub"],
+                translated_epub=dlg.result["translated_epub"],
+                chapter_file=dlg.result.get("chapter_file", ""),
+                start_str=dlg.result["start_str"],
+                end_str=dlg.result.get("end_str", ""),
+            )
+
+    def start_retranslate(
+        self,
+        source_epub,
+        translated_epub,
+        chapter_file="",
+        start_str="",
+        end_str="",
+    ):
+        """Executa make_book.py --retranslate em thread de fundo com streaming de log."""
+        if TranslatorApp._is_busy(self):
+            messagebox.showinfo("Aviso", "Aguarde o processo atual terminar.")
+            return
+
+        input_errors = validate_retranslate_inputs(
+            source_epub, translated_epub, start_str, end_str
+        )
+        if input_errors:
+            messagebox.showerror(
+                "Retradu\u00e7\u00e3o inv\u00e1lida", "\n".join(input_errors)
+            )
+            return
+
+        run_config = TranslatorApp._build_run_config(self)
+        if "Antigravity" in run_config.engine:
+            messagebox.showerror(
+                "Retradu\u00e7\u00e3o de EPUB",
+                "A retradu\u00e7\u00e3o seletiva (--retranslate) n\u00e3o est\u00e1 "
+                "dispon\u00edvel para o Antigravity CLI. Selecione outro motor.",
+            )
+            return
+
+        advanced_errors = validate_advanced_inputs(
+            api_base=run_config.api_base,
+            translation_color=run_config.translation_color,
+            translation_style=run_config.translation_style,
+        )
+        if advanced_errors:
+            if hasattr(self, "toggle_advanced_panel"):
+                self.toggle_advanced_panel(expand=True)
+            messagebox.showerror(
+                "Configura\u00e7\u00e3o inv\u00e1lida",
+                "\n\n".join(advanced_errors),
+            )
+            return
+
+        quality_errors = validate_quality_inputs(
+            run_config.engine,
+            glossary_path=run_config.glossary_path,
+            prompt_value=run_config.prompt_arg,
+        )
+        if quality_errors:
+            messagebox.showerror(
+                "Configura\u00e7\u00e3o inv\u00e1lida",
+                "\n\n".join(quality_errors),
+            )
+            return
+
+        api_format = engine_to_api_format(run_config.engine)
+        if api_format is not None:
+            explicit_key = run_config.api_key
+            env_key_name = active_env_key_name(api_format)
+            key_optional = is_local_api_base(run_config.api_base) or bool(
+                run_config.provider
+            )
+            if not explicit_key and not env_key_name and not key_optional:
+                primary_env = PROVIDER_PRIMARY_ENV.get(api_format, "BBM_API_KEY")
+                messagebox.showerror(
+                    "Chave de API necess\u00e1ria",
+                    f"Informe a chave de API para {run_config.engine} "
+                    f"ou defina a vari\u00e1vel de ambiente {primary_env}.",
+                )
+                return
+
+        self.retranslate_running = True
+        self.stop_requested = False
+        self.pause_requested = False
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_run", None),
+            False,
+            active_bg=ACTION_BTN_RUN_BG,
+            active_fg=ACTION_BTN_RUN_FG,
+        )
+        TranslatorApp._set_action_button_state(
+            self,
+            getattr(self, "btn_stop", None),
+            True,
+            active_bg=ACTION_BTN_STOP_BG,
+            active_fg=ACTION_BTN_STOP_FG,
+        )
+        TranslatorApp._set_controls_locked(self, True)
+        TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
+        progress_lbl = getattr(self, "progress_lbl", None)
+        if progress_lbl is not None:
+            progress_lbl.configure(
+                text=f"Retraduzindo trecho: {os.path.basename(translated_epub)}"
+            )
+
+        def work():
+            finished_queued = False
+            try:
+                cmd = build_retranslate_command(
+                    VENV_PYTHON,
+                    source_epub,
+                    translated_epub,
+                    chapter_file=chapter_file,
+                    start_str=start_str,
+                    end_str=end_str,
+                    engine=run_config.engine,
+                    lang=run_config.lang,
+                    api_key=run_config.api_key or None,
+                    model=run_config.model or None,
+                    effort=run_config.effort or None,
+                    glossary_path=run_config.glossary_path or None,
+                    glossary_auto=run_config.glossary_auto,
+                    prompt_arg=run_config.prompt_arg or None,
+                    api_base=run_config.api_base or None,
+                    provider=run_config.provider or None,
+                    translation_color=run_config.translation_color or None,
+                    translation_style=run_config.translation_style or None,
+                    context_mode=run_config.context_mode or None,
+                    batch_api=run_config.batch_api,
+                    test_mode=False,
+                    resume_wanted=run_config.resume_wanted,
+                )
+                self.log(
+                    f"\n[RETRADU\u00c7\u00c3O EPUB] {' '.join(pej.redact_command(cmd))}\n\n"
+                )
+                if getattr(self, "stop_requested", False):
+                    self.log_queue.put(("retranslate_canceled",))
+                    finished_queued = True
+                    return
+                self.last_stop_status = None
+                ok, saved_path = self._run_process(cmd, None)
+                if getattr(self, "stop_requested", False):
+                    self.log_queue.put(("retranslate_canceled",))
+                    finished_queued = True
+                elif ok:
+                    self.log_queue.put(
+                        ("retranslate_done", saved_path or translated_epub)
+                    )
+                    finished_queued = True
+                else:
+                    detail = getattr(self, "last_error_note", None) or (
+                        "N\u00e3o foi poss\u00edvel concluir a retradu\u00e7\u00e3o. "
+                        "Verifique o log para detalhes."
+                    )
+                    self.log_queue.put(
+                        (
+                            "retranslate_error",
+                            "Erro na Retradu\u00e7\u00e3o",
+                            detail,
+                        )
+                    )
+                    finished_queued = True
+            except Exception as err:
+                if getattr(self, "stop_requested", False):
+                    self.log_queue.put(("retranslate_canceled",))
+                    finished_queued = True
+                else:
+                    msg = f"Falha ao executar retradu\u00e7\u00e3o: {err}"
+                    self.log(f"\n[RETRADU\u00c7\u00c3O EPUB] {msg}\n")
+                    self.log_queue.put(
+                        ("retranslate_error", "Erro na Retradu\u00e7\u00e3o", msg)
+                    )
+                    finished_queued = True
+            finally:
+                if not finished_queued:
+                    if getattr(self, "stop_requested", False):
+                        self.log_queue.put(("retranslate_canceled",))
+                    else:
+                        self.log_queue.put(
+                            (
+                                "retranslate_error",
+                                "Erro na Retradu\u00e7\u00e3o",
+                                "Retradu\u00e7\u00e3o interrompida inesperadamente.",
+                            )
+                        )
+
+        threading.Thread(target=work, daemon=True).start()
+
     def start_sample_preview(self):
         """Executa uma amostra isolada (--test --test_num N) do livro selecionado na fila."""
-        if (
-            self.queue_running
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             messagebox.showinfo("Aviso", "Aguarde o processo atual terminar.")
             return
         if not self.book_queue:
@@ -4871,12 +5187,7 @@ class TranslatorApp(tk.Tk):
 
     def run_sample(self, book_path, settings):
         """Amostra local de ate 2 paginas, fora da fila e sem tocar no livro final."""
-        if (
-            getattr(self, "queue_running", False)
-            or getattr(self, "queue_checking", False)
-            or getattr(self, "sample_running", False)
-            or getattr(self, "plan_preview_running", False)
-        ):
+        if TranslatorApp._is_busy(self):
             parent = TranslatorApp._active_pdf_epub_dialog(self) or self
             messagebox.showinfo(
                 "Aviso", "Aguarde o processo atual terminar.", parent=parent
@@ -5476,6 +5787,36 @@ class TranslatorApp(tk.Tk):
                     pass
             self.log(
                 "\n[CANCELADO] Pr\u00e9via do plano interrompida pelo usu\u00e1rio.\n"
+            )
+            return
+        if getattr(self, "retranslate_running", False) and not getattr(
+            self, "queue_running", False
+        ):
+            self.stop_requested = True
+            self.pause_requested = False
+            btn_stop = getattr(self, "btn_stop", None)
+            if btn_stop is not None:
+                if isinstance(btn_stop, tk.Widget):
+                    TranslatorApp._set_action_button_state(
+                        self,
+                        btn_stop,
+                        False,
+                        active_bg=ACTION_BTN_STOP_BG,
+                        active_fg=ACTION_BTN_STOP_FG,
+                    )
+                else:
+                    btn_stop.configure(state=tk.DISABLED)
+            if getattr(self, "progress_lbl", None) is not None:
+                self.progress_lbl.configure(text="Cancelando retradu\u00e7\u00e3o...")
+            TranslatorApp._set_progress_bar(self, mode="indeterminate", running=True)
+            proc = getattr(self, "running_proc", None)
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            self.log(
+                "\n[CANCELADO] Retradu\u00e7\u00e3o de EPUB interrompida pelo usu\u00e1rio.\n"
             )
             return
         if getattr(self, "sample_running", False) and not getattr(

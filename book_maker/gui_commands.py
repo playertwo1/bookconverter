@@ -548,6 +548,129 @@ def build_pdf_epub_translate_command(
     return cmd + pej.pdf_route_args(settings)
 
 
+def validate_retranslate_inputs(source_epub, translated_epub, start_str, end_str=""):
+    """Valida entradas da retraducao seletiva de EPUB antes de abrir o subprocesso.
+
+    Retorna lista de mensagens de erro em portugues (vazia quando valido).
+    """
+    errors = []
+    src = str(source_epub or "").strip()
+    trans = str(translated_epub or "").strip()
+    start = str(start_str or "").strip()
+    _ = str(end_str or "").strip()
+
+    if not src:
+        errors.append("Selecione o arquivo EPUB original (fonte).")
+    elif not src.lower().endswith(".epub"):
+        errors.append("O arquivo original deve ter extensão .epub.")
+    elif not os.path.isfile(src):
+        errors.append(f"Arquivo EPUB original não encontrado: {src}")
+
+    if not trans:
+        errors.append("Selecione o arquivo EPUB traduzido (bilíngue).")
+    elif not trans.lower().endswith(".epub"):
+        errors.append("O arquivo traduzido deve ter extensão .epub.")
+    elif not os.path.isfile(trans):
+        errors.append(f"Arquivo EPUB traduzido não encontrado: {trans}")
+
+    if (
+        src
+        and trans
+        and src.lower().endswith(".epub")
+        and trans.lower().endswith(".epub")
+        and os.path.normcase(os.path.abspath(src))
+        == os.path.normcase(os.path.abspath(trans))
+    ):
+        errors.append(
+            "O EPUB traduzido deve ser um arquivo diferente do EPUB original."
+        )
+
+    if not start:
+        errors.append("Informe o texto inicial do trecho que deseja retraduzir.")
+
+    return errors
+
+
+def build_retranslate_command(
+    python_exe,
+    book_path,
+    translated_epub_path,
+    chapter_file="",
+    start_str="",
+    end_str="",
+    engine="",
+    lang="pt-br",
+    api_key=None,
+    model=None,
+    effort=None,
+    glossary_path=None,
+    glossary_auto=False,
+    prompt_arg=None,
+    api_base=None,
+    provider=None,
+    translation_color=None,
+    translation_style=None,
+    context_mode=None,
+    batch_api=False,
+    test_mode=False,
+    test_num=None,
+    has_checkpoint=False,
+    resume_wanted=False,
+    base_dir=None,
+):
+    """Monta a linha de comando make_book.py --retranslate para um EPUB bilingue.
+
+    Funcao pura (sem Tk e sem acesso ao disco) que preserva o contrato de 4
+    argumentos do CLI (--retranslate TRANSLATED_EPUB CHAPTER_FILE START_STR
+    END_STR) e omite automaticamente flags incompativeis (--batch-api, --test,
+    --test_num, --resume, --single_translate).
+    """
+    src = str(book_path or "").strip()
+    trans = str(translated_epub_path or "").strip()
+    chapter = str(chapter_file or "").strip()
+    start = str(start_str or "").strip()
+    end = str(end_str or "").strip()
+
+    if not src or not src.lower().endswith(".epub"):
+        raise ValueError("O arquivo EPUB original deve ter extensão .epub.")
+    if not trans or not trans.lower().endswith(".epub"):
+        raise ValueError("O arquivo EPUB traduzido deve ter extensão .epub.")
+    if not start:
+        raise ValueError("Informe o texto inicial do trecho para retraduzir.")
+
+    # Flags incompativeis com --retranslate sao ignoradas de proposito.
+    _ = (batch_api, test_mode, test_num, has_checkpoint, resume_wanted)
+
+    cmd = build_translate_command(
+        python_exe,
+        src,
+        engine,
+        lang,
+        api_key=api_key,
+        test_mode=False,
+        single_mode=False,
+        has_checkpoint=False,
+        resume_wanted=False,
+        model=model,
+        effort=effort,
+        optimize_batches=False,
+        glossary_path=glossary_path,
+        glossary_auto=glossary_auto,
+        prompt_arg=prompt_arg,
+        batch_api=False,
+        api_base=api_base,
+        provider=provider,
+        translation_color=translation_color,
+        translation_style=translation_style,
+        only_filelist=None,
+        exclude_filelist=None,
+        context_mode=context_mode,
+        base_dir=base_dir,
+    )
+    cmd.extend(["--retranslate", trans, chapter, start, end])
+    return cmd
+
+
 def _terminate_process(proc):
     """Termina um subprocesso ativo de forma segura em Windows e POSIX."""
     if proc is None:
