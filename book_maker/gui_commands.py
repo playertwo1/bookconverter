@@ -13,6 +13,7 @@ import time
 from book_maker import pdf_epub_job as pej
 from book_maker.gui_state import (
     BASE_DIR,
+    ENGINE_MODELS,
     PROVIDER_DEFAULT_LABEL,
     checkpoint_path_for,
     clamp_test_num,
@@ -74,6 +75,11 @@ def find_python(base_dir=None):
     return exe
 
 
+def _is_engine_preset_model(model_name):
+    """Retorna True se o modelo pertence a alguma lista padrao de ENGINE_MODELS."""
+    return any(model_name in models for models in ENGINE_MODELS.values())
+
+
 def build_translate_command(
     python_exe,
     book_path,
@@ -123,28 +129,39 @@ def build_translate_command(
     ext = os.path.splitext(book_path)[1].lower()
 
     key_value = str(api_key or "").strip()
+    cleaned_model = str(model or "").strip()
 
-    if "Codex" in engine:
-        cmd.extend(["--api_format", "codex"])
-    elif "Gemini" in engine:
-        cmd.extend(["--api_format", "gemini"])
-        if key_value:
-            cmd.extend(["--key", key_value])
-    elif "Grátis" in engine or "Gratis" in engine:
-        cmd.extend(["--api_format", "google"])
-    elif "OpenAI" in engine:
-        cmd.extend(["--api_format", "openai"])
-        if key_value:
-            cmd.extend(["--key", key_value])
-    elif "Claude" in engine:
-        cmd.extend(["--api_format", "anthropic"])
-        if key_value:
-            cmd.extend(["--key", key_value])
-        if not model:
-            model = "claude-sonnet-5"
+    cleaned_provider = str(provider or "").strip()
+    if cleaned_provider == PROVIDER_DEFAULT_LABEL:
+        cleaned_provider = ""
 
-    if model and not ("Grátis" in engine or "Gratis" in engine):
-        cmd.extend(["--model", model])
+    if cleaned_provider:
+        if key_value:
+            cmd.extend(["--key", key_value])
+        if cleaned_model and not _is_engine_preset_model(cleaned_model):
+            cmd.extend(["--model", cleaned_model])
+    else:
+        if "Codex" in engine:
+            cmd.extend(["--api_format", "codex"])
+        elif "Gemini" in engine:
+            cmd.extend(["--api_format", "gemini"])
+            if key_value:
+                cmd.extend(["--key", key_value])
+        elif "Grátis" in engine or "Gratis" in engine:
+            cmd.extend(["--api_format", "google"])
+        elif "OpenAI" in engine:
+            cmd.extend(["--api_format", "openai"])
+            if key_value:
+                cmd.extend(["--key", key_value])
+        elif "Claude" in engine:
+            cmd.extend(["--api_format", "anthropic"])
+            if key_value:
+                cmd.extend(["--key", key_value])
+            if not cleaned_model:
+                cleaned_model = "claude-sonnet-5"
+
+        if cleaned_model and not ("Grátis" in engine or "Gratis" in engine):
+            cmd.extend(["--model", cleaned_model])
 
     cleaned_api_base, api_base_err = validate_api_base_url(api_base)
     if api_base_err:
@@ -152,9 +169,6 @@ def build_translate_command(
     if cleaned_api_base:
         cmd.extend(["--api_base", cleaned_api_base])
 
-    cleaned_provider = str(provider or "").strip()
-    if cleaned_provider == PROVIDER_DEFAULT_LABEL:
-        cleaned_provider = ""
     if cleaned_provider:
         cmd.extend(["--provider", cleaned_provider])
 
