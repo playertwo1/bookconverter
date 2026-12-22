@@ -1,5 +1,6 @@
 """Tests for collapsible Advanced Endpoint & Bilingual Style GUI controls."""
 
+import json
 import sys
 import tkinter as tk
 from pathlib import Path
@@ -9,7 +10,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 from test_gui_queue import gui  # noqa: E402
+from book_maker import cli  # noqa: E402
 from book_maker import pdf_epub_job as pej  # noqa: E402
+from book_maker import provider_loader  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Pure validation tests (non-Tk)
@@ -247,6 +250,125 @@ def test_build_pdf_epub_translate_command_forwards_endpoint_and_style():
         cmd[cmd.index("--translation_style") + 1]
         == "color: #2d6a4f; font-style: italic;"
     )
+    assert "--api_format" not in cmd
+
+
+def test_provider_with_default_codex_resolves_to_ollama_endpoint(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        provider_loader, "GLOBAL_CONFIG_PATH", tmp_path / "no-global.json"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    cmd = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "Codex CLI (ChatGPT Plus)",
+        "pt-br",
+        model="gpt-6.2-sol",
+        provider="ollama",
+    )
+    assert "--api_format" not in cmd
+    assert "--model" not in cmd
+    assert cmd[cmd.index("--provider") + 1] == "ollama"
+
+    options = cli.parse_args(cmd[2:])
+    model_names, api_format, provider_env_keys = cli.resolve_endpoint(options)
+    assert api_format == "openai"
+    assert options.api_base == "http://localhost:11434/v1"
+    assert model_names == ["llama3.2"]
+    assert provider_env_keys == ()
+
+
+def test_provider_with_openai_engine_resolves_to_gemini_endpoint(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        provider_loader, "GLOBAL_CONFIG_PATH", tmp_path / "no-global.json"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    default_openai_model = gui.ENGINE_MODELS["OpenAI (API Key)"][0]
+    cmd = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "OpenAI (API Key)",
+        "pt-br",
+        model=default_openai_model,
+        provider="gemini",
+    )
+    assert "--api_format" not in cmd
+    assert "--model" not in cmd
+    assert cmd[cmd.index("--provider") + 1] == "gemini"
+
+    options = cli.parse_args(cmd[2:])
+    model_names, api_format, provider_env_keys = cli.resolve_endpoint(options)
+    assert api_format == "gemini"
+    assert model_names == ["gemini-flash-latest"]
+    assert provider_env_keys == ("BBM_GOOGLE_GEMINI_KEY",)
+
+
+def test_provider_preserves_custom_model_api_base_and_explicit_key(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        provider_loader, "GLOBAL_CONFIG_PATH", tmp_path / "no-global.json"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    cmd = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "Codex CLI (ChatGPT Plus)",
+        "pt-br",
+        api_key="sk-custom-key",
+        model="qwen2.5:14b",
+        api_base="http://127.0.0.1:11435/v1",
+        provider="ollama",
+    )
+    assert "--api_format" not in cmd
+    assert cmd[cmd.index("--key") + 1] == "sk-custom-key"
+    assert cmd[cmd.index("--model") + 1] == "qwen2.5:14b"
+    assert cmd[cmd.index("--api_base") + 1] == "http://127.0.0.1:11435/v1"
+    assert cmd[cmd.index("--provider") + 1] == "ollama"
+
+    options = cli.parse_args(cmd[2:])
+    model_names, api_format, provider_env_keys = cli.resolve_endpoint(options)
+    assert api_format == "openai"
+    assert options.api_base == "http://127.0.0.1:11435/v1"
+    assert model_names == ["qwen2.5:14b"]
+    assert provider_env_keys == ()
+
+
+def test_litellm_absent_from_curated_presets_unless_configured(monkeypatch, tmp_path):
+    assert "litellm" not in gui.CURATED_PROVIDER_PRESETS
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    # Copy shipped example (where litellm has FILL-ME-model-id) into tmp_path
+    example_src = Path(gui.BASE_DIR) / "bbm_providers.example.json"
+    (tmp_path / "bbm_providers.example.json").write_text(
+        example_src.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    presets_unconfigured = gui.available_provider_presets(base_dir=str(tmp_path))
+    assert "litellm" not in presets_unconfigured
+
+    # Once configured with a real model in bbm_providers.json, litellm appears
+    (tmp_path / "bbm_providers.json").write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "litellm": {
+                        "api_style": "litellm",
+                        "base_url": "http://localhost:4000",
+                        "default_models": ["gpt-4o-mini"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    presets_configured = gui.available_provider_presets(base_dir=str(tmp_path))
+    assert "litellm" in presets_configured
 
 
 # ---------------------------------------------------------------------------

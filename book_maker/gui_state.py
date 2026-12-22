@@ -88,7 +88,6 @@ CURATED_PROVIDER_PRESETS = (
     "qwen",
     "siliconflow",
     "orcarouter",
-    "litellm",
     "openai",
     "anthropic",
     "gemini",
