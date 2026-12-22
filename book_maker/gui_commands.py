@@ -13,6 +13,7 @@ import time
 from book_maker import pdf_epub_job as pej
 from book_maker.gui_state import (
     BASE_DIR,
+    ENGINE_MODELS,
     PROVIDER_DEFAULT_LABEL,
     checkpoint_path_for,
     clamp_test_num,
@@ -74,6 +75,11 @@ def find_python(base_dir=None):
     return exe
 
 
+def _is_engine_preset_model(model_name):
+    """Retorna True se o modelo pertence a alguma lista padrao de ENGINE_MODELS."""
+    return any(model_name in models for models in ENGINE_MODELS.values())
+
+
 def build_translate_command(
     python_exe,
     book_path,
@@ -123,28 +129,39 @@ def build_translate_command(
     ext = os.path.splitext(book_path)[1].lower()
 
     key_value = str(api_key or "").strip()
+    cleaned_model = str(model or "").strip()
 
-    if "Codex" in engine:
-        cmd.extend(["--api_format", "codex"])
-    elif "Gemini" in engine:
-        cmd.extend(["--api_format", "gemini"])
-        if key_value:
-            cmd.extend(["--key", key_value])
-    elif "Grátis" in engine or "Gratis" in engine:
-        cmd.extend(["--api_format", "google"])
-    elif "OpenAI" in engine:
-        cmd.extend(["--api_format", "openai"])
-        if key_value:
-            cmd.extend(["--key", key_value])
-    elif "Claude" in engine:
-        cmd.extend(["--api_format", "anthropic"])
-        if key_value:
-            cmd.extend(["--key", key_value])
-        if not model:
-            model = "claude-sonnet-5"
+    cleaned_provider = str(provider or "").strip()
+    if cleaned_provider == PROVIDER_DEFAULT_LABEL:
+        cleaned_provider = ""
 
-    if model and not ("Grátis" in engine or "Gratis" in engine):
-        cmd.extend(["--model", model])
+    if cleaned_provider:
+        if key_value:
+            cmd.extend(["--key", key_value])
+        if cleaned_model and not _is_engine_preset_model(cleaned_model):
+            cmd.extend(["--model", cleaned_model])
+    else:
+        if "Codex" in engine:
+            cmd.extend(["--api_format", "codex"])
+        elif "Gemini" in engine:
+            cmd.extend(["--api_format", "gemini"])
+            if key_value:
+                cmd.extend(["--key", key_value])
+        elif "Grátis" in engine or "Gratis" in engine:
+            cmd.extend(["--api_format", "google"])
+        elif "OpenAI" in engine:
+            cmd.extend(["--api_format", "openai"])
+            if key_value:
+                cmd.extend(["--key", key_value])
+        elif "Claude" in engine:
+            cmd.extend(["--api_format", "anthropic"])
+            if key_value:
+                cmd.extend(["--key", key_value])
+            if not cleaned_model:
+                cleaned_model = "claude-sonnet-5"
+
+        if cleaned_model and not ("Grátis" in engine or "Gratis" in engine):
+            cmd.extend(["--model", cleaned_model])
 
     cleaned_api_base, api_base_err = validate_api_base_url(api_base)
     if api_base_err:
@@ -152,9 +169,6 @@ def build_translate_command(
     if cleaned_api_base:
         cmd.extend(["--api_base", cleaned_api_base])
 
-    cleaned_provider = str(provider or "").strip()
-    if cleaned_provider == PROVIDER_DEFAULT_LABEL:
-        cleaned_provider = ""
     if cleaned_provider:
         cmd.extend(["--provider", cleaned_provider])
 
@@ -546,6 +560,129 @@ def build_pdf_epub_translate_command(
     if batch_api and engine_capabilities(engine)["batch_api"]:
         cmd.append("--batch-api")
     return cmd + pej.pdf_route_args(settings)
+
+
+def validate_retranslate_inputs(source_epub, translated_epub, start_str, end_str=""):
+    """Valida entradas da retraducao seletiva de EPUB antes de abrir o subprocesso.
+
+    Retorna lista de mensagens de erro em portugues (vazia quando valido).
+    """
+    errors = []
+    src = str(source_epub or "").strip()
+    trans = str(translated_epub or "").strip()
+    start = str(start_str or "").strip()
+    _ = str(end_str or "").strip()
+
+    if not src:
+        errors.append("Selecione o arquivo EPUB original (fonte).")
+    elif not src.lower().endswith(".epub"):
+        errors.append("O arquivo original deve ter extensão .epub.")
+    elif not os.path.isfile(src):
+        errors.append(f"Arquivo EPUB original não encontrado: {src}")
+
+    if not trans:
+        errors.append("Selecione o arquivo EPUB traduzido (bilíngue).")
+    elif not trans.lower().endswith(".epub"):
+        errors.append("O arquivo traduzido deve ter extensão .epub.")
+    elif not os.path.isfile(trans):
+        errors.append(f"Arquivo EPUB traduzido não encontrado: {trans}")
+
+    if (
+        src
+        and trans
+        and src.lower().endswith(".epub")
+        and trans.lower().endswith(".epub")
+        and os.path.normcase(os.path.abspath(src))
+        == os.path.normcase(os.path.abspath(trans))
+    ):
+        errors.append(
+            "O EPUB traduzido deve ser um arquivo diferente do EPUB original."
+        )
+
+    if not start:
+        errors.append("Informe o texto inicial do trecho que deseja retraduzir.")
+
+    return errors
+
+
+def build_retranslate_command(
+    python_exe,
+    book_path,
+    translated_epub_path,
+    chapter_file="",
+    start_str="",
+    end_str="",
+    engine="",
+    lang="pt-br",
+    api_key=None,
+    model=None,
+    effort=None,
+    glossary_path=None,
+    glossary_auto=False,
+    prompt_arg=None,
+    api_base=None,
+    provider=None,
+    translation_color=None,
+    translation_style=None,
+    context_mode=None,
+    batch_api=False,
+    test_mode=False,
+    test_num=None,
+    has_checkpoint=False,
+    resume_wanted=False,
+    base_dir=None,
+):
+    """Monta a linha de comando make_book.py --retranslate para um EPUB bilingue.
+
+    Funcao pura (sem Tk e sem acesso ao disco) que preserva o contrato de 4
+    argumentos do CLI (--retranslate TRANSLATED_EPUB CHAPTER_FILE START_STR
+    END_STR) e omite automaticamente flags incompativeis (--batch-api, --test,
+    --test_num, --resume, --single_translate).
+    """
+    src = str(book_path or "").strip()
+    trans = str(translated_epub_path or "").strip()
+    chapter = str(chapter_file or "").strip()
+    start = str(start_str or "").strip()
+    end = str(end_str or "").strip()
+
+    if not src or not src.lower().endswith(".epub"):
+        raise ValueError("O arquivo EPUB original deve ter extensão .epub.")
+    if not trans or not trans.lower().endswith(".epub"):
+        raise ValueError("O arquivo EPUB traduzido deve ter extensão .epub.")
+    if not start:
+        raise ValueError("Informe o texto inicial do trecho para retraduzir.")
+
+    # Flags incompativeis com --retranslate sao ignoradas de proposito.
+    _ = (batch_api, test_mode, test_num, has_checkpoint, resume_wanted)
+
+    cmd = build_translate_command(
+        python_exe,
+        src,
+        engine,
+        lang,
+        api_key=api_key,
+        test_mode=False,
+        single_mode=False,
+        has_checkpoint=False,
+        resume_wanted=False,
+        model=model,
+        effort=effort,
+        optimize_batches=False,
+        glossary_path=glossary_path,
+        glossary_auto=glossary_auto,
+        prompt_arg=prompt_arg,
+        batch_api=False,
+        api_base=api_base,
+        provider=provider,
+        translation_color=translation_color,
+        translation_style=translation_style,
+        only_filelist=None,
+        exclude_filelist=None,
+        context_mode=context_mode,
+        base_dir=base_dir,
+    )
+    cmd.extend(["--retranslate", trans, chapter, start, end])
+    return cmd
 
 
 def _terminate_process(proc):

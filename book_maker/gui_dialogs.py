@@ -8,6 +8,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from book_maker import gui_commands, gui_state, pdf_epub_job as pej
+from book_maker.atomic import atomic_write_bytes
+from book_maker.glossary import Glossary, GlossaryEntry
 from book_maker.gui_state import MUTED_TEXT_COLOR
 
 
@@ -665,6 +667,655 @@ class PromptEditorDialog(ModalDialogMixin, tk.Toplevel):
         self.destroy()
 
 
+def validate_glossary_row(term, translation, note=""):
+    """Valida um par (termo, traducao, nota) para o formato de glossario.
+
+    Retorna (GlossaryEntry|None, mensagem_erro_pt_br|None).
+    """
+    clean_term = str(term or "").strip()
+    clean_translation = str(translation or "").strip()
+    clean_note = str(note or "").strip()
+
+    if not clean_term and not clean_translation:
+        return None, "Informe o Termo e a Tradução."
+    if not clean_term:
+        return None, "O campo Termo é obrigatório."
+    if not clean_translation:
+        return None, "O campo Tradução é obrigatório."
+    if any(ch in clean_term for ch in ("\r", "\n")):
+        return None, "O Termo não pode conter quebras de linha."
+    if any(ch in clean_translation for ch in ("\r", "\n")):
+        return None, "A Tradução não pode conter quebras de linha."
+    if any(ch in clean_note for ch in ("\r", "\n")):
+        return None, "A Nota não pode conter quebras de linha."
+    if "#" in clean_term or "->" in clean_term or "\u2192" in clean_term:
+        return (
+            None,
+            "O Termo não pode conter '#', '->' ou '\u2192'.",
+        )
+    if "#" in clean_translation:
+        return None, "A Tradução não pode conter '#' (use o campo Nota)."
+    return GlossaryEntry(clean_term, clean_translation, clean_note), None
+
+
+def find_duplicate_glossary_terms(entries):
+    """Retorna lista de termos duplicados (comparacao sem diferenciar maiusculas)."""
+    seen = set()
+    duplicates = []
+    reported = set()
+    for entry in entries:
+        term = (
+            entry.term
+            if isinstance(entry, GlossaryEntry)
+            else str(entry[0] if isinstance(entry, (tuple, list)) else "")
+        ).strip()
+        if not term:
+            continue
+        folded = term.lower()
+        if folded in seen:
+            if folded not in reported:
+                duplicates.append(term)
+                reported.add(folded)
+        else:
+            seen.add(folded)
+    return duplicates
+
+
+def validate_glossary_entries(entries):
+    """Valida todas as linhas e detecta termos duplicados antes de salvar.
+
+    Retorna (list[GlossaryEntry]|None, mensagem_erro_pt_br|None).
+    """
+    validated = []
+    for idx, entry in enumerate(entries, start=1):
+        if isinstance(entry, GlossaryEntry):
+            term, translation, note = entry.term, entry.translation, entry.note
+        elif isinstance(entry, (tuple, list)):
+            term = entry[0] if len(entry) > 0 else ""
+            translation = entry[1] if len(entry) > 1 else ""
+            note = entry[2] if len(entry) > 2 else ""
+        else:
+            return None, f"Linha {idx}: formato de entrada inválido."
+        row, err = validate_glossary_row(term, translation, note)
+        if err:
+            return None, f"Linha {idx}: {err}"
+        validated.append(row)
+
+    duplicates = find_duplicate_glossary_terms(validated)
+    if duplicates:
+        joined = ", ".join(duplicates)
+        label = "Termo duplicado" if len(duplicates) == 1 else "Termos duplicados"
+        return (
+            None,
+            f"{label}: {joined}. Remova ou edite as duplicatas antes de salvar.",
+        )
+    return validated, None
+
+
+def serialize_glossary_entries(entries):
+    """Serializa entradas via GlossaryEntry.to_line() para texto UTF-8."""
+    return "".join(f"{entry.to_line()}\n" for entry in entries)
+
+
+class GlossaryEditorDialog(ModalDialogMixin, tk.Toplevel):
+    """Editor modal em tabela (Termo, Traducao, Nota) para glossarios .txt."""
+
+    def __init__(self, app, initial_path=""):
+        super().__init__(app)
+        self.app = app
+        self.current_path = ""
+        self.result_path = None
+        self.entries = []
+        self._editing_index = None
+
+        self.title("Editar Glossário")
+        self.geometry("680x500")
+        self.minsize(540, 400)
+        self.resizable(True, True)
+
+        initial_error = ""
+        raw_path = str(initial_path or "").strip()
+        if raw_path:
+            if os.path.isfile(raw_path):
+                try:
+                    loaded = Glossary.from_file(raw_path)
+                    self.entries = list(loaded.entries)
+                    self.current_path = raw_path
+                except (ValueError, OSError, UnicodeDecodeError) as err:
+                    initial_error = (
+                        f"Não foi possível carregar o glossário atual: {err}"
+                    )
+            else:
+                initial_error = (
+                    f"Arquivo não encontrado ({os.path.basename(raw_path)}). "
+                    "Você pode criar um novo glossário e salvar."
+                )
+
+        self._initial_entries = list(self.entries)
+        self._initial_path = self.current_path
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        header = ttk.Frame(body)
+        header.pack(fill=tk.X, pady=(0, 6))
+        self.file_lbl = ttk.Label(
+            header,
+            text=self._file_header_text(),
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.file_lbl.pack(anchor=tk.W)
+        self.hint_lbl = ttk.Label(
+            header,
+            text=(
+                "Adicione, edite ou remova termos do glossário. "
+                "Cada entrada será salva no formato 'termo → tradução # nota' (UTF-8)."
+            ),
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=640,
+            justify=tk.LEFT,
+        )
+        self.hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        bind_dynamic_wrap(body, self.hint_lbl, padding=24, min_wrap=220)
+
+        # Barra de busca + contador
+        search_row = ttk.Frame(body)
+        search_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(search_row, text="Buscar:").pack(side=tk.LEFT)
+        self.search_var = tk.StringVar(value="")
+        self.search_entry = ttk.Entry(search_row, textvariable=self.search_var)
+        self.search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 6))
+        self.btn_clear_search = ttk.Button(
+            search_row,
+            text="Limpar",
+            command=self._clear_search,
+        )
+        self.btn_clear_search.pack(side=tk.LEFT)
+        self.count_lbl = ttk.Label(
+            search_row,
+            text="",
+            foreground=MUTED_TEXT_COLOR,
+        )
+        self.count_lbl.pack(side=tk.RIGHT, padx=(8, 0))
+
+        # Rodape de acoes (empacotado antes da tabela para nunca sumir em telas menores)
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        self.btn_save_as = ttk.Button(
+            btn_row, text="Salvar como...", command=self._save_as
+        )
+        self.btn_save_as.pack(side=tk.LEFT)
+        self.btn_cancel = ttk.Button(
+            btn_row, text="Cancelar", command=self._request_close
+        )
+        self.btn_cancel.pack(side=tk.RIGHT)
+        self.btn_save = ttk.Button(btn_row, text="Salvar", command=self._save)
+        self.btn_save.pack(side=tk.RIGHT, padx=(0, 6))
+
+        self.error_lbl = ttk.Label(
+            body,
+            text=initial_error,
+            foreground=ERROR_TEXT_COLOR,
+            wraplength=640,
+            justify=tk.LEFT,
+        )
+        self.error_lbl.pack(side=tk.BOTTOM, anchor=tk.W, fill=tk.X, pady=(4, 0))
+        bind_dynamic_wrap(body, self.error_lbl, padding=24, min_wrap=220)
+
+        # Formulario de edicao de linha
+        form_frame = ttk.LabelFrame(body, text="Entrada do Glossário", padding=8)
+        form_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        form_frame.columnconfigure(0, weight=2)
+        form_frame.columnconfigure(1, weight=2)
+        form_frame.columnconfigure(2, weight=2)
+
+        ttk.Label(form_frame, text="Termo (original):").grid(
+            row=0, column=0, sticky="w"
+        )
+        ttk.Label(form_frame, text="Tradução:").grid(
+            row=0, column=1, sticky="w", padx=(6, 0)
+        )
+        ttk.Label(form_frame, text="Nota (opcional):").grid(
+            row=0, column=2, sticky="w", padx=(6, 0)
+        )
+
+        self.term_var = tk.StringVar(value="")
+        self.translation_var = tk.StringVar(value="")
+        self.note_var = tk.StringVar(value="")
+
+        self.term_entry = ttk.Entry(form_frame, textvariable=self.term_var)
+        self.term_entry.grid(row=1, column=0, sticky="ew", pady=(2, 6))
+        self.translation_entry = ttk.Entry(
+            form_frame, textvariable=self.translation_var
+        )
+        self.translation_entry.grid(
+            row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 6)
+        )
+        self.note_entry = ttk.Entry(form_frame, textvariable=self.note_var)
+        self.note_entry.grid(row=1, column=2, sticky="ew", padx=(6, 0), pady=(2, 6))
+
+        for entry_widget in (self.term_entry, self.translation_entry, self.note_entry):
+            entry_widget.bind("<Return>", self._on_form_return)
+
+        row_actions = ttk.Frame(form_frame)
+        row_actions.grid(row=2, column=0, columnspan=3, sticky="ew")
+        self.btn_add = ttk.Button(
+            row_actions, text="Adicionar", command=self._add_entry
+        )
+        self.btn_add.pack(side=tk.LEFT)
+        self.btn_edit = ttk.Button(
+            row_actions, text="Editar", command=self._edit_or_update_entry
+        )
+        self.btn_edit.pack(side=tk.LEFT, padx=(6, 0))
+        self.btn_remove = ttk.Button(
+            row_actions, text="Remover", command=self._remove_selected_entry
+        )
+        self.btn_remove.pack(side=tk.LEFT, padx=(6, 0))
+        self.btn_cancel_edit = ttk.Button(
+            row_actions, text="Cancelar edição", command=self._cancel_edit
+        )
+        self.btn_cancel_edit.pack(side=tk.LEFT, padx=(6, 0))
+
+        # Tabela de 3 colunas
+        table_container = ttk.Frame(body)
+        table_container.pack(fill=tk.BOTH, expand=True)
+        table_container.rowconfigure(0, weight=1)
+        table_container.columnconfigure(0, weight=1)
+
+        self.tree = ttk.Treeview(
+            table_container,
+            columns=("term", "translation", "note"),
+            show="headings",
+            selectmode="browse",
+        )
+        self.tree.heading("term", text="Termo")
+        self.tree.heading("translation", text="Tradução")
+        self.tree.heading("note", text="Nota")
+        self.tree.column("term", width=180, minwidth=100, stretch=True)
+        self.tree.column("translation", width=200, minwidth=100, stretch=True)
+        self.tree.column("note", width=220, minwidth=100, stretch=True)
+
+        v_scroll = ttk.Scrollbar(
+            table_container, orient=tk.VERTICAL, command=self.tree.yview
+        )
+        h_scroll = ttk.Scrollbar(
+            table_container, orient=tk.HORIZONTAL, command=self.tree.xview
+        )
+        self.tree.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        v_scroll.grid(row=0, column=1, sticky="ns")
+        h_scroll.grid(row=1, column=0, sticky="ew")
+
+        self._empty_state_lbl = ttk.Label(
+            table_container,
+            text="",
+            foreground=MUTED_TEXT_COLOR,
+            justify=tk.LEFT,
+            anchor=tk.W,
+        )
+        bind_dynamic_wrap(
+            table_container, self._empty_state_lbl, padding=16, min_wrap=220
+        )
+
+        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+        self.tree.bind("<Double-1>", self._on_tree_double_click)
+        self.tree.bind("<Delete>", self._on_tree_delete)
+
+        self.search_var.trace_add("write", lambda *_a: self._refresh_table())
+
+        self._refresh_table()
+        self._sync_action_buttons()
+        self.configure_modal(
+            app, close_handler=self._request_close, initial_focus=self.term_entry
+        )
+        self.bind("<Escape>", self._on_escape)
+
+    def _file_header_text(self):
+        if self.current_path:
+            return f"Arquivo: {os.path.basename(self.current_path)}"
+        return "Novo glossário (ainda não salvo)"
+
+    def _has_pending_form_changes(self):
+        term = self.term_var.get().strip()
+        translation = self.translation_var.get().strip()
+        note = self.note_var.get().strip()
+        if self._editing_index is not None and 0 <= self._editing_index < len(
+            self.entries
+        ):
+            entry = self.entries[self._editing_index]
+            return (term, translation, note) != (
+                entry.term.strip(),
+                entry.translation.strip(),
+                entry.note.strip(),
+            )
+        return bool(term or translation or note)
+
+    def _has_unsaved_changes(self):
+        return (
+            self.entries != self._initial_entries
+            or self.current_path != self._initial_path
+            or self._has_pending_form_changes()
+        )
+
+    def _on_escape(self, _event=None):
+        if self._editing_index is not None:
+            if self._has_pending_form_changes():
+                discard = messagebox.askyesno(
+                    "Descartar edição?",
+                    "Existem alterações não aplicadas na entrada atual. "
+                    "Deseja cancelar a edição desta linha?",
+                    default=messagebox.NO,
+                    parent=self,
+                )
+                if not discard:
+                    return "break"
+            self._cancel_edit()
+            return "break"
+        self._request_close()
+        return "break"
+
+    def _clear_search(self):
+        self.search_var.set("")
+        try:
+            self.search_entry.focus_set()
+        except tk.TclError:
+            pass
+
+    def _request_close(self):
+        if self._has_unsaved_changes():
+            discard = messagebox.askyesno(
+                "Descartar alterações?",
+                "Existem alterações não salvas no glossário. Deseja descartá-las e fechar?",
+                default=messagebox.NO,
+                parent=self,
+            )
+            if not discard:
+                return
+        self.destroy()
+
+    def _selected_entry_index(self):
+        selection = self.tree.selection()
+        if not selection:
+            return None
+        try:
+            idx = int(selection[0])
+        except (ValueError, TypeError):
+            return None
+        if 0 <= idx < len(self.entries):
+            return idx
+        return None
+
+    def _refresh_table(self, select_index=None):
+        query = self.search_var.get().strip().lower()
+        self.btn_clear_search.configure(state=tk.NORMAL if query else tk.DISABLED)
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+
+        shown = 0
+        for idx, entry in enumerate(self.entries):
+            if query:
+                haystack = f"{entry.term}\n{entry.translation}\n{entry.note}".lower()
+                if query not in haystack:
+                    continue
+            self.tree.insert(
+                "",
+                tk.END,
+                iid=str(idx),
+                values=(entry.term, entry.translation, entry.note),
+            )
+            shown += 1
+
+        total = len(self.entries)
+        if query:
+            self.count_lbl.configure(text=f"{shown}/{total} termos")
+        else:
+            suffix = "termo" if total == 1 else "termos"
+            self.count_lbl.configure(text=f"{total} {suffix}")
+
+        if total == 0:
+            self._empty_state_lbl.configure(
+                text=(
+                    "Nenhum termo no glossário ainda. "
+                    "Preencha os campos abaixo e clique em Adicionar."
+                )
+            )
+            self._empty_state_lbl.grid(
+                row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0)
+            )
+        elif shown == 0:
+            self._empty_state_lbl.configure(text="Nenhum termo corresponde à busca.")
+            self._empty_state_lbl.grid(
+                row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0)
+            )
+        else:
+            self._empty_state_lbl.configure(text="")
+            self._empty_state_lbl.grid_remove()
+
+        if select_index is not None and self.tree.exists(str(select_index)):
+            self.tree.selection_set(str(select_index))
+            self.tree.see(str(select_index))
+
+        self._sync_action_buttons()
+
+    def _sync_action_buttons(self):
+        has_sel = self._selected_entry_index() is not None
+        editing = self._editing_index is not None
+        if editing:
+            self.btn_edit.configure(text="Atualizar", state=tk.NORMAL)
+            self.btn_cancel_edit.configure(state=tk.NORMAL)
+        else:
+            self.btn_edit.configure(
+                text="Editar", state=tk.NORMAL if has_sel else tk.DISABLED
+            )
+            self.btn_cancel_edit.configure(state=tk.DISABLED)
+        self.btn_remove.configure(state=tk.NORMAL if has_sel else tk.DISABLED)
+
+    def _clear_form(self):
+        self.term_var.set("")
+        self.translation_var.set("")
+        self.note_var.set("")
+        self._editing_index = None
+        self._sync_action_buttons()
+
+    def _cancel_edit(self):
+        self._clear_form()
+        self.error_lbl.configure(text="")
+
+    def _find_existing_term_index(self, term, *, exclude_index=None):
+        folded = term.strip().lower()
+        for idx, entry in enumerate(self.entries):
+            if exclude_index is not None and idx == exclude_index:
+                continue
+            if entry.term.strip().lower() == folded:
+                return idx
+        return None
+
+    def _on_tree_select(self, _event=None):
+        self._sync_action_buttons()
+
+    def _on_tree_double_click(self, _event=None):
+        self._start_edit_selected()
+
+    def _on_tree_delete(self, _event=None):
+        self._remove_selected_entry()
+        return "break"
+
+    def _on_form_return(self, _event=None):
+        if self._editing_index is not None:
+            self._apply_edit()
+        else:
+            self._add_entry()
+        return "break"
+
+    def _add_entry(self):
+        entry, err = validate_glossary_row(
+            self.term_var.get(),
+            self.translation_var.get(),
+            self.note_var.get(),
+        )
+        if err:
+            self.error_lbl.configure(text=err)
+            return False
+
+        dup_idx = self._find_existing_term_index(entry.term)
+        if dup_idx is not None:
+            self.error_lbl.configure(
+                text=(
+                    f"Termo duplicado: '{entry.term}' já existe no glossário. "
+                    "Selecione o termo existente e clique em Editar para alterá-lo."
+                )
+            )
+            if self.tree.exists(str(dup_idx)):
+                self.tree.selection_set(str(dup_idx))
+                self.tree.see(str(dup_idx))
+            return False
+
+        self.entries.append(entry)
+        new_idx = len(self.entries) - 1
+        self._clear_form()
+        self.error_lbl.configure(text="")
+        self._refresh_table(select_index=new_idx)
+        self.term_entry.focus_set()
+        return True
+
+    def _start_edit_selected(self):
+        idx = self._selected_entry_index()
+        if idx is None:
+            self.error_lbl.configure(text="Selecione um termo na tabela para editar.")
+            return False
+        entry = self.entries[idx]
+        self._editing_index = idx
+        self.term_var.set(entry.term)
+        self.translation_var.set(entry.translation)
+        self.note_var.set(entry.note)
+        self.error_lbl.configure(text="")
+        self._sync_action_buttons()
+        self.term_entry.focus_set()
+        self.term_entry.selection_range(0, tk.END)
+        return True
+
+    def _apply_edit(self):
+        idx = self._editing_index
+        if idx is None or not (0 <= idx < len(self.entries)):
+            self._clear_form()
+            return False
+        entry, err = validate_glossary_row(
+            self.term_var.get(),
+            self.translation_var.get(),
+            self.note_var.get(),
+        )
+        if err:
+            self.error_lbl.configure(text=err)
+            return False
+
+        dup_idx = self._find_existing_term_index(entry.term, exclude_index=idx)
+        if dup_idx is not None:
+            self.error_lbl.configure(
+                text=f"Termo duplicado: '{entry.term}' já existe em outra linha."
+            )
+            return False
+
+        self.entries[idx] = entry
+        self._clear_form()
+        self.error_lbl.configure(text="")
+        self._refresh_table(select_index=idx)
+        return True
+
+    def _edit_or_update_entry(self):
+        if self._editing_index is not None:
+            return self._apply_edit()
+        return self._start_edit_selected()
+
+    def _remove_selected_entry(self):
+        idx = self._selected_entry_index()
+        if idx is None:
+            return False
+        self.entries.pop(idx)
+        if self._editing_index is not None:
+            if self._editing_index == idx:
+                self._clear_form()
+            elif self._editing_index > idx:
+                self._editing_index -= 1
+        self.error_lbl.configure(text="")
+        next_sel = min(idx, len(self.entries) - 1) if self.entries else None
+        self._refresh_table(select_index=next_sel)
+        return True
+
+    def _commit_pending_form_if_any(self):
+        has_input = any(
+            v.get().strip()
+            for v in (self.term_var, self.translation_var, self.note_var)
+        )
+        if not has_input:
+            return True
+        if self._editing_index is not None:
+            return self._apply_edit()
+        return self._add_entry()
+
+    def _prepare_serialized_content(self):
+        if not self._commit_pending_form_if_any():
+            return None
+        validated, err = validate_glossary_entries(self.entries)
+        if err:
+            self.error_lbl.configure(text=err)
+            return None
+        self.entries = validated
+        self.error_lbl.configure(text="")
+        return serialize_glossary_entries(validated)
+
+    def _write_to_path(self, target, content):
+        try:
+            atomic_write_bytes(target, content.encode("utf-8"))
+        except OSError as err:
+            self.error_lbl.configure(text=f"Erro ao salvar arquivo: {err}")
+            return False
+        self.current_path = target
+        self._initial_entries = list(self.entries)
+        self._initial_path = self.current_path
+        self.result_path = target
+        self.file_lbl.configure(text=self._file_header_text())
+        self.destroy()
+        return True
+
+    def _save(self):
+        if not self.current_path:
+            return self._save_as()
+        content = self._prepare_serialized_content()
+        if content is None:
+            return False
+        return self._write_to_path(self.current_path, content)
+
+    def _save_as(self):
+        content = self._prepare_serialized_content()
+        if content is None:
+            return False
+        base_dir = _resolve_gui_hook("BASE_DIR", gui_state.BASE_DIR)
+        initial_dir = (
+            os.path.dirname(self.current_path)
+            if self.current_path and os.path.isdir(os.path.dirname(self.current_path))
+            else getattr(self.app, "last_dir", base_dir)
+        )
+        initial_file = (
+            os.path.basename(self.current_path)
+            if self.current_path
+            else "glossario.txt"
+        )
+        target = filedialog.asksaveasfilename(
+            parent=self,
+            title="Salvar arquivo de glossário",
+            defaultextension=".txt",
+            initialfile=initial_file,
+            filetypes=[
+                ("Glossário (*.txt)", "*.txt"),
+                ("Todos os Arquivos (*.*)", "*.*"),
+            ],
+            initialdir=initial_dir,
+        )
+        if not target:
+            return False
+        return self._write_to_path(target, content)
+
+
 class SamplePreviewDialog(ModalDialogMixin, tk.Toplevel):
     """Resumo somente leitura exibido ao concluir uma amostra (--test --test_num)."""
 
@@ -1134,10 +1785,13 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
         self.result = None
         self.chapter_vars = {}
         self.chapter_checks = []
+        self._chapter_rows = []
+        self._visible_file_names = []
+        self.filter_var = tk.StringVar(value="")
 
         self.title("Cap\u00edtulos do EPUB")
-        self.geometry("580x460")
-        self.minsize(440, 340)
+        self.geometry("600x480")
+        self.minsize(460, 360)
 
         body = ttk.Frame(self, padding=12)
         body.pack(fill=tk.BOTH, expand=True)
@@ -1154,11 +1808,26 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
                 "Desmarque capa, sum\u00e1rio ou ap\u00eandices para pular."
             ),
             foreground=MUTED_TEXT_COLOR,
-            wraplength=540,
+            wraplength=560,
             justify=tk.LEFT,
         )
         self.hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 8))
         bind_dynamic_wrap(body, self.hint_lbl, padding=24, min_wrap=220)
+
+        filter_row = ttk.Frame(body)
+        filter_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(filter_row, text="Filtrar cap\u00edtulos:").pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self.filter_entry = ttk.Entry(filter_row, textvariable=self.filter_var)
+        self.filter_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.btn_clear_filter = ttk.Button(
+            filter_row,
+            text="Limpar",
+            command=self.clear_filter,
+            state=tk.DISABLED,
+        )
+        self.btn_clear_filter.pack(side=tk.LEFT, padx=(6, 0))
 
         toolbar = ttk.Frame(body)
         toolbar.pack(fill=tk.X, pady=(0, 6))
@@ -1181,13 +1850,13 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
 
         btn_row = ttk.Frame(body)
         btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
-        self.btn_cancel = ttk.Button(btn_row, text="Cancelar", command=self.destroy)
+        self.btn_cancel = ttk.Button(btn_row, text="Cancelar", command=self._on_cancel)
         self.btn_cancel.pack(side=tk.RIGHT)
         self.btn_apply = ttk.Button(btn_row, text="Aplicar", command=self._apply)
         self.btn_apply.pack(side=tk.RIGHT, padx=(0, 6))
 
         self.error_lbl = ttk.Label(
-            body, text="", foreground=ERROR_TEXT_COLOR, wraplength=540
+            body, text="", foreground=ERROR_TEXT_COLOR, wraplength=560
         )
         self.error_lbl.pack(side=tk.BOTTOM, anchor=tk.W, fill=tk.X, pady=(4, 0))
         bind_dynamic_wrap(body, self.error_lbl, padding=24, min_wrap=220)
@@ -1214,13 +1883,16 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
             (0, 0), window=self._list_frame, anchor="nw"
         )
 
-        def _on_frame_configure(_event=None):
-            try:
-                self._canvas.configure(scrollregion=self._canvas.bbox("all"))
-            except tk.TclError:
-                pass
+        self._list_frame.bind("<Configure>", self._refresh_scrollregion)
+        self.bind("<MouseWheel>", self._on_mousewheel, add="+")
+        self.bind("<Button-4>", self._on_mousewheel, add="+")
+        self.bind("<Button-5>", self._on_mousewheel, add="+")
 
-        self._list_frame.bind("<Configure>", _on_frame_configure)
+        self._no_match_lbl = ttk.Label(
+            self._list_frame,
+            text="Nenhum cap\u00edtulo corresponde ao filtro.",
+            foreground=MUTED_TEXT_COLOR,
+        )
 
         all_files = [ch.file_name for ch in self.chapters]
         selected_files = set(
@@ -1250,11 +1922,94 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
                 )
                 chk.pack(anchor=tk.W, fill=tk.X, pady=1)
                 self.chapter_checks.append(chk)
+                haystack = f"{chapter.title or ''} {chapter.file_name} {label}".lower()
+                self._chapter_rows.append((chapter, var, chk, haystack))
+                self._visible_file_names.append(chapter.file_name)
+
+        self._initial_selected = frozenset(self.selected_file_names())
+        self.filter_var.trace_add("write", self._on_filter_change)
 
         self._update_summary()
         self.configure_modal(
-            app, close_handler=self.destroy, initial_focus=self.btn_apply
+            app, close_handler=self._on_cancel, initial_focus=self.btn_apply
         )
+
+    def _refresh_scrollregion(self, _event=None):
+        try:
+            bbox = self._canvas.bbox("all")
+            self._canvas.configure(scrollregion=bbox or (0, 0, 0, 0))
+        except tk.TclError:
+            pass
+
+    def _on_mousewheel(self, event):
+        try:
+            bbox = self._canvas.bbox("all")
+            if not bbox:
+                return
+            content_height = bbox[3] - bbox[1]
+            if content_height <= self._canvas.winfo_height():
+                return
+            num = getattr(event, "num", None)
+            if num == 4:
+                delta = -1
+            elif num == 5:
+                delta = 1
+            else:
+                event_delta = getattr(event, "delta", 0) or 0
+                if event_delta == 0:
+                    return
+                delta = -1 if event_delta > 0 else 1
+            self._canvas.yview_scroll(delta, "units")
+        except tk.TclError:
+            return
+
+    def _is_filter_active(self):
+        return bool(self.filter_var.get().strip())
+
+    def _on_filter_change(self, *_args):
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._apply_filter()
+
+    def _apply_filter(self):
+        raw_query = self.filter_var.get()
+        query = raw_query.strip().lower()
+        self.btn_clear_filter.configure(state=tk.NORMAL if raw_query else tk.DISABLED)
+
+        if not self.chapters:
+            self._visible_file_names = []
+            self._update_summary()
+            return
+
+        self._no_match_lbl.pack_forget()
+        visible_names = []
+        for chapter, _var, chk, haystack in self._chapter_rows:
+            chk.pack_forget()
+            if not query or query in haystack:
+                chk.pack(anchor=tk.W, fill=tk.X, pady=1)
+                visible_names.append(chapter.file_name)
+
+        self._visible_file_names = visible_names
+        if query and not visible_names:
+            self._no_match_lbl.pack(anchor=tk.W, pady=6)
+
+        try:
+            self._list_frame.update_idletasks()
+            self._refresh_scrollregion()
+            self._canvas.yview_moveto(0)
+        except tk.TclError:
+            pass
+        self._update_summary()
+
+    def clear_filter(self):
+        self.filter_var.set("")
+        try:
+            self.filter_entry.focus_set()
+        except tk.TclError:
+            pass
 
     @staticmethod
     def _format_chapter_label(idx, chapter):
@@ -1280,10 +2035,37 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
             and self.chapter_vars[ch.file_name].get()
         ]
 
+    def _target_file_names(self):
+        if self._is_filter_active():
+            return list(self._visible_file_names)
+        return [ch.file_name for ch in self.chapters]
+
+    def _has_unsaved_changes(self):
+        return frozenset(self.selected_file_names()) != self._initial_selected
+
+    def _on_cancel(self):
+        if self._has_unsaved_changes():
+            discard = messagebox.askyesno(
+                "Descartar altera\u00e7\u00f5es?",
+                "Existem altera\u00e7\u00f5es n\u00e3o salvas na sele\u00e7\u00e3o de cap\u00edtulos. Deseja descart\u00e1-las e fechar?",
+                default=messagebox.NO,
+                parent=self,
+            )
+            if not discard:
+                return
+        self.destroy()
+
     def _update_summary(self):
         total = len(self.chapters)
         selected = len(self.selected_file_names())
-        self.summary_lbl.configure(text=f"{selected}/{total} cap\u00edtulos")
+        if self._is_filter_active():
+            visible = len(self._visible_file_names)
+            vis_word = "vis\u00edvel" if visible == 1 else "vis\u00edveis"
+            self.summary_lbl.configure(
+                text=f"{selected}/{total} cap\u00edtulos ({visible} {vis_word})"
+            )
+        else:
+            self.summary_lbl.configure(text=f"{selected}/{total} cap\u00edtulos")
         if total == 0:
             self.error_lbl.configure(
                 text="Nenhum cap\u00edtulo dispon\u00edvel neste EPUB."
@@ -1299,18 +2081,24 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
             self.btn_apply.configure(state=tk.NORMAL)
 
     def select_all(self):
-        for var in self.chapter_vars.values():
-            var.set(True)
+        for file_name in self._target_file_names():
+            var = self.chapter_vars.get(file_name)
+            if var is not None:
+                var.set(True)
         self._update_summary()
 
     def clear_all(self):
-        for var in self.chapter_vars.values():
-            var.set(False)
+        for file_name in self._target_file_names():
+            var = self.chapter_vars.get(file_name)
+            if var is not None:
+                var.set(False)
         self._update_summary()
 
     def invert_selection(self):
-        for var in self.chapter_vars.values():
-            var.set(not var.get())
+        for file_name in self._target_file_names():
+            var = self.chapter_vars.get(file_name)
+            if var is not None:
+                var.set(not var.get())
         self._update_summary()
 
     def _apply(self):
@@ -1328,4 +2116,474 @@ class EpubChapterPickerDialog(ModalDialogMixin, tk.Toplevel):
     def destroy(self):
         if getattr(self.app, "_chapter_picker_dialog", None) is self:
             self.app._chapter_picker_dialog = None
+        super().destroy()
+
+
+class RetranslateDialog(ModalDialogMixin, tk.Toplevel):
+    """Dialogo modal guiado para retraducao seletiva (--retranslate) de EPUB bilingue."""
+
+    AUTO_CHAPTER_LABEL = "Autom\u00e1tico (detectar pelo texto inicial)"
+
+    def __init__(self, app, *, initial_source="", initial_translated=""):
+        super().__init__(app)
+        self.app = app
+        self.result = None
+        self.chapters = []
+        self._chapter_load_token = 0
+        self._loaded_chapters_path = ""
+        self._chapter_label_to_file = {self.AUTO_CHAPTER_LABEL: ""}
+
+        self.title("Retraduzir Trecho de EPUB")
+        self.geometry("660x620")
+        self.minsize(540, 520)
+        self.resizable(True, True)
+
+        self.source_epub_var = tk.StringVar(value=str(initial_source or "").strip())
+        self.translated_epub_var = tk.StringVar(
+            value=str(initial_translated or "").strip()
+        )
+        self.chapter_var = tk.StringVar(value=self.AUTO_CHAPTER_LABEL)
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            body,
+            text="Retraduzir trecho espec\u00edfico em EPUB bil\u00edngue",
+            font=("Segoe UI", 10, "bold"),
+        ).pack(anchor=tk.W)
+        self.subtitle_lbl = ttk.Label(
+            body,
+            text=(
+                "Selecione o EPUB original e o EPUB bil\u00edngue j\u00e1 traduzido, "
+                "cole um trecho do par\u00e1grafo inicial (no idioma original) e "
+                "opcionalmente o texto final para retraduzir um intervalo."
+            ),
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=600,
+            justify=tk.LEFT,
+        )
+        self.subtitle_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 10))
+        bind_dynamic_wrap(body, self.subtitle_lbl, padding=24, min_wrap=240)
+
+        # Arquivos EPUB
+        files_frame = ttk.LabelFrame(body, text="Arquivos EPUB", padding=8)
+        files_frame.pack(fill=tk.X, pady=(0, 8))
+        files_frame.columnconfigure(1, weight=1)
+
+        ttk.Label(files_frame, text="EPUB original (fonte):").grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 6)
+        )
+        self.source_entry = ttk.Entry(files_frame, textvariable=self.source_epub_var)
+        self.source_entry.grid(row=0, column=1, sticky="ew", pady=(0, 6))
+        self.btn_browse_source = ttk.Button(
+            files_frame, text="Escolher...", command=self._browse_source
+        )
+        self.btn_browse_source.grid(row=0, column=2, padx=(6, 0), pady=(0, 6))
+
+        ttk.Label(files_frame, text="EPUB traduzido (bil\u00edngue):").grid(
+            row=1, column=0, sticky="w", padx=(0, 8)
+        )
+        self.translated_entry = ttk.Entry(
+            files_frame, textvariable=self.translated_epub_var
+        )
+        self.translated_entry.grid(row=1, column=1, sticky="ew")
+        self.btn_browse_translated = ttk.Button(
+            files_frame, text="Escolher...", command=self._browse_translated
+        )
+        self.btn_browse_translated.grid(row=1, column=2, padx=(6, 0))
+
+        # Capitulo opcional
+        chapter_frame = ttk.Frame(body)
+        chapter_frame.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(
+            chapter_frame, text="Cap\u00edtulo / arquivo interno (opcional):"
+        ).pack(anchor=tk.W)
+        self.chapter_combo = ttk.Combobox(
+            chapter_frame,
+            textvariable=self.chapter_var,
+            values=[self.AUTO_CHAPTER_LABEL],
+            state="readonly",
+        )
+        self.chapter_combo.pack(fill=tk.X, pady=(2, 2))
+        self.chapter_combo.bind(
+            "<<ComboboxSelected>>", lambda _e: self._update_preview()
+        )
+        self.chapter_status_lbl = ttk.Label(
+            chapter_frame,
+            text="Autom\u00e1tico \u2014 o cap\u00edtulo ser\u00e1 localizado pelo texto inicial.",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=600,
+            justify=tk.LEFT,
+        )
+        self.chapter_status_lbl.pack(anchor=tk.W, fill=tk.X)
+        bind_dynamic_wrap(
+            chapter_frame, self.chapter_status_lbl, padding=8, min_wrap=240
+        )
+
+        # Botoes (empacotados primeiro no rodape para nunca serem cortados)
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        self.btn_cancel = ttk.Button(btn_row, text="Cancelar", command=self._on_cancel)
+        self.btn_cancel.pack(side=tk.RIGHT)
+        self.btn_run = ttk.Button(
+            btn_row, text="Executar Retradu\u00e7\u00e3o", command=self._submit
+        )
+        self.btn_run.pack(side=tk.RIGHT, padx=(0, 6))
+
+        # Erro inline
+        self.error_lbl = ttk.Label(
+            body,
+            text="",
+            foreground=ERROR_TEXT_COLOR,
+            wraplength=600,
+            justify=tk.LEFT,
+        )
+        self.error_lbl.pack(side=tk.BOTTOM, anchor=tk.W, fill=tk.X, pady=(4, 0))
+        bind_dynamic_wrap(body, self.error_lbl, padding=24, min_wrap=240)
+
+        # Previa do alvo
+        preview_frame = ttk.LabelFrame(
+            body, text="Resumo da Sele\u00e7\u00e3o", padding=6
+        )
+        preview_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0))
+        self.preview_lbl = ttk.Label(
+            preview_frame,
+            text="",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=580,
+            justify=tk.LEFT,
+        )
+        self.preview_lbl.pack(anchor=tk.W, fill=tk.X)
+        bind_dynamic_wrap(preview_frame, self.preview_lbl, padding=16, min_wrap=220)
+
+        # Textos do trecho
+        ttk.Label(
+            body, text="Texto inicial no idioma original (obrigat\u00f3rio):"
+        ).pack(anchor=tk.W)
+        self.start_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
+        self.start_text.pack(fill=tk.BOTH, expand=True, pady=(2, 8))
+        self.start_text.bind("<KeyRelease>", lambda _e: self._on_text_change())
+
+        self.end_text_lbl = ttk.Label(
+            body,
+            text=(
+                "Texto final no idioma original "
+                "(opcional \u2014 deixe vazio para 1 par\u00e1grafo):"
+            ),
+            wraplength=600,
+            justify=tk.LEFT,
+        )
+        self.end_text_lbl.pack(anchor=tk.W, fill=tk.X)
+        bind_dynamic_wrap(body, self.end_text_lbl, padding=24, min_wrap=240)
+        self.end_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
+        self.end_text.pack(fill=tk.BOTH, expand=True, pady=(2, 6))
+        self.end_text.bind("<KeyRelease>", lambda _e: self._on_text_change())
+
+        self.source_epub_var.trace_add("write", self._on_paths_changed)
+        self.translated_epub_var.trace_add("write", self._on_paths_changed)
+
+        self._update_preview()
+        self._schedule_chapter_load()
+
+        initial_focus = (
+            self.start_text
+            if (self.source_epub_var.get() and self.translated_epub_var.get())
+            else self.source_entry
+        )
+        self.configure_modal(
+            app, close_handler=self._on_cancel, initial_focus=initial_focus
+        )
+
+    def _dialog_initial_dir(self, current_path=""):
+        cur = str(current_path or "").strip()
+        if cur:
+            parent = os.path.dirname(cur)
+            if parent and os.path.isdir(parent):
+                return parent
+        base_dir = _resolve_gui_hook("BASE_DIR", gui_state.BASE_DIR)
+        return getattr(self.app, "last_dir", base_dir) or base_dir
+
+    def _browse_source(self):
+        chosen = filedialog.askopenfilename(
+            parent=self,
+            title="Escolher EPUB original (fonte)",
+            filetypes=[("Livros EPUB (*.epub)", "*.epub"), ("Todos (*.*)", "*.*")],
+            initialdir=self._dialog_initial_dir(self.source_epub_var.get()),
+        )
+        if not chosen:
+            return
+        self.source_epub_var.set(chosen)
+        if not self.translated_epub_var.get().strip():
+            find_trans = _resolve_gui_hook(
+                "find_translated_book", gui_commands.find_translated_book
+            )
+            suggested = find_trans(chosen)
+            if (
+                suggested
+                and suggested.lower().endswith(".epub")
+                and os.path.normcase(os.path.abspath(suggested))
+                != os.path.normcase(os.path.abspath(chosen))
+            ):
+                self.translated_epub_var.set(suggested)
+
+    def _browse_translated(self):
+        chosen = filedialog.askopenfilename(
+            parent=self,
+            title="Escolher EPUB traduzido (bil\u00edngue)",
+            filetypes=[("Livros EPUB (*.epub)", "*.epub"), ("Todos (*.*)", "*.*")],
+            initialdir=self._dialog_initial_dir(
+                self.translated_epub_var.get() or self.source_epub_var.get()
+            ),
+        )
+        if not chosen:
+            return
+        self.translated_epub_var.set(chosen)
+
+    def _on_paths_changed(self, *_args):
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.error_lbl.configure(text="")
+        self._update_preview()
+        self._schedule_chapter_load()
+
+    def _on_text_change(self):
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.error_lbl.configure(text="")
+        self._update_preview()
+
+    def _chapter_inspection_target(self):
+        for candidate in (
+            self.translated_epub_var.get().strip(),
+            self.source_epub_var.get().strip(),
+        ):
+            if (
+                candidate
+                and candidate.lower().endswith(".epub")
+                and os.path.isfile(candidate)
+            ):
+                return candidate
+        return ""
+
+    def _schedule_chapter_load(self):
+        target = self._chapter_inspection_target()
+        if not target:
+            self._loaded_chapters_path = ""
+            self._chapter_load_token += 1
+            self.chapters = []
+            self._chapter_label_to_file = {self.AUTO_CHAPTER_LABEL: ""}
+            self.chapter_combo.configure(values=[self.AUTO_CHAPTER_LABEL])
+            self.chapter_var.set(self.AUTO_CHAPTER_LABEL)
+            self.chapter_status_lbl.configure(
+                text="Autom\u00e1tico \u2014 o cap\u00edtulo ser\u00e1 localizado pelo texto inicial.",
+                foreground=MUTED_TEXT_COLOR,
+            )
+            return
+
+        norm_target = os.path.abspath(target)
+        if norm_target == self._loaded_chapters_path:
+            return
+
+        self._loaded_chapters_path = norm_target
+        self._chapter_load_token += 1
+        token = self._chapter_load_token
+        self.chapter_status_lbl.configure(
+            text=f"Carregando cap\u00edtulos de {os.path.basename(target)}...",
+            foreground=MUTED_TEXT_COLOR,
+        )
+        inspect_fn = _resolve_gui_hook(
+            "inspect_epub_chapters", gui_state.inspect_epub_chapters
+        )
+
+        def work():
+            chapters = []
+            err_msg = None
+            try:
+                chapters = list(inspect_fn(target) or ())
+            except Exception as exc:
+                err_msg = str(exc)
+            log_queue = getattr(self.app, "log_queue", None)
+            if log_queue is not None:
+                log_queue.put(
+                    (
+                        "retranslate_chapters_loaded",
+                        self,
+                        token,
+                        norm_target,
+                        chapters,
+                        err_msg,
+                    )
+                )
+            else:
+                try:
+                    self.after(
+                        0,
+                        self._on_chapters_loaded,
+                        token,
+                        norm_target,
+                        chapters,
+                        err_msg,
+                    )
+                except Exception:
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _format_chapter_option(idx, chapter):
+        title = (chapter.title or "").strip()
+        base = os.path.basename(chapter.file_name)
+        if len(title) > 42:
+            title = title[:39].rstrip() + "..."
+        if title and title != base and title != chapter.file_name:
+            return f"{idx}. {title} [{chapter.file_name}]"
+        return f"{idx}. {chapter.file_name}"
+
+    def _on_chapters_loaded(self, token, epub_path, chapters, error_msg=None):
+        if token != getattr(self, "_chapter_load_token", token):
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+
+        current_file = self.selected_chapter_file()
+        self.chapters = list(chapters or ())
+        mapping = {self.AUTO_CHAPTER_LABEL: ""}
+        options = [self.AUTO_CHAPTER_LABEL]
+        selected_label = self.AUTO_CHAPTER_LABEL
+        for idx, chapter in enumerate(self.chapters, start=1):
+            label = self._format_chapter_option(idx, chapter)
+            if label in mapping:
+                label = f"{label} (#{idx})"
+            mapping[label] = chapter.file_name
+            options.append(label)
+            if current_file and chapter.file_name == current_file:
+                selected_label = label
+
+        self._chapter_label_to_file = mapping
+        self.chapter_combo.configure(values=options)
+        self.chapter_var.set(selected_label)
+
+        if error_msg:
+            self.chapter_status_lbl.configure(
+                text=(
+                    "N\u00e3o foi poss\u00edvel listar os cap\u00edtulos "
+                    "(o modo Autom\u00e1tico continua dispon\u00edvel)."
+                ),
+                foreground=MUTED_TEXT_COLOR,
+            )
+        elif self.chapters:
+            count = len(self.chapters)
+            word = (
+                "cap\u00edtulo carregado" if count == 1 else "cap\u00edtulos carregados"
+            )
+            self.chapter_status_lbl.configure(
+                text=(
+                    f"{count} {word} de {os.path.basename(epub_path)} "
+                    "(deixe em Autom\u00e1tico para detectar pelo texto)."
+                ),
+                foreground=SUCCESS_TEXT_COLOR,
+            )
+        else:
+            self.chapter_status_lbl.configure(
+                text="Nenhum cap\u00edtulo HTML encontrado; use o modo Autom\u00e1tico.",
+                foreground=MUTED_TEXT_COLOR,
+            )
+        self._update_preview()
+
+    def selected_chapter_file(self):
+        label = self.chapter_var.get()
+        return self._chapter_label_to_file.get(label, "")
+
+    def _get_start_text(self):
+        return self.start_text.get("1.0", "end-1c").strip()
+
+    def _get_end_text(self):
+        return self.end_text.get("1.0", "end-1c").strip()
+
+    def _update_preview(self):
+        trans = self.translated_epub_var.get().strip()
+        chapter = self.selected_chapter_file()
+        start = self._get_start_text()
+        end = self._get_end_text()
+
+        target_name = (
+            os.path.basename(trans)
+            if trans
+            else "(EPUB traduzido n\u00e3o selecionado)"
+        )
+        chapter_desc = chapter if chapter else "Autom\u00e1tico (pelo texto inicial)"
+        if not start:
+            scope_desc = "Aguardando texto inicial..."
+        elif not end:
+            snippet = start if len(start) <= 50 else start[:47].rstrip() + "..."
+            scope_desc = f'1 par\u00e1grafo contendo: "{snippet}"'
+        else:
+            s_snip = start if len(start) <= 32 else start[:29].rstrip() + "..."
+            e_snip = end if len(end) <= 32 else end[:29].rstrip() + "..."
+            scope_desc = f'Intervalo: "{s_snip}" \u2192 "{e_snip}"'
+
+        self.preview_lbl.configure(
+            text=(
+                f"Alvo: {target_name}\n"
+                f"Cap\u00edtulo: {chapter_desc}\n"
+                f"Trecho: {scope_desc}"
+            )
+        )
+
+    def _submit(self):
+        source = self.source_epub_var.get().strip()
+        translated = self.translated_epub_var.get().strip()
+        chapter_file = self.selected_chapter_file()
+        start_str = self._get_start_text()
+        end_str = self._get_end_text()
+
+        errors = gui_commands.validate_retranslate_inputs(
+            source, translated, start_str, end_str
+        )
+        if errors:
+            self.error_lbl.configure(text="\n".join(errors))
+            if (
+                not source
+                or not source.lower().endswith(".epub")
+                or not os.path.isfile(source)
+            ):
+                self.source_entry.focus_set()
+            elif (
+                not translated
+                or not translated.lower().endswith(".epub")
+                or not os.path.isfile(translated)
+            ):
+                self.translated_entry.focus_set()
+            else:
+                self.start_text.focus_set()
+            return
+
+        self.error_lbl.configure(text="")
+        self.result = {
+            "source_epub": source,
+            "translated_epub": translated,
+            "chapter_file": chapter_file,
+            "start_str": start_str,
+            "end_str": end_str,
+        }
+        self.destroy()
+
+    def _on_cancel(self):
+        self.result = None
+        self.destroy()
+
+    def destroy(self):
+        self._chapter_load_token = getattr(self, "_chapter_load_token", 0) + 1
+        if getattr(self.app, "_retranslate_dialog", None) is self:
+            self.app._retranslate_dialog = None
         super().destroy()
