@@ -961,3 +961,133 @@ def test_chapter_picker_dialog_discard_guard_on_all_dismiss_paths(gui_app, monke
     finally:
         if dlg_apply.winfo_exists():
             dlg_apply.destroy()
+
+
+def test_pdf_epub_dialog_unsaved_close_and_remove_confirmations(
+    gui_app, tmp_path, monkeypatch
+):
+    pdf_path = tmp_path / "sample.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+    ask_calls = []
+    answer = [False]
+
+    def _fake_askyesno(title, message, **kwargs):
+        ask_calls.append((title, message, kwargs))
+        return answer[0]
+
+    monkeypatch.setattr(gui_dialogs.messagebox, "askyesno", _fake_askyesno)
+
+    # 1. Unsaved item: btn_clear starts disabled and stays disabled after busy cycle
+    item_new = {"path": str(pdf_path), "status": gui.STATUS_PENDENTE}
+    gui_app.book_queue = [item_new]
+    dlg_new = gui.PdfEpubDialog(gui_app, item_new)
+    try:
+        dlg_new.update()
+        assert str(dlg_new.btn_clear.cget("state")) == tk.DISABLED
+        assert dlg_new._has_unsaved_changes() is False
+
+        dlg_new.set_busy(True, "Verificando...")
+        assert str(dlg_new.btn_clear.cget("state")) == tk.DISABLED
+        dlg_new.set_busy(False)
+        assert str(dlg_new.btn_clear.cget("state")) == tk.DISABLED
+
+        # Reverting an edit back to initial closes without prompting
+        dlg_new.pages_var.set("1-2")
+        assert dlg_new._has_unsaved_changes() is True
+        dlg_new.pages_var.set("")
+        assert dlg_new._has_unsaved_changes() is False
+        dlg_new.btn_cancel.invoke()
+        dlg_new.update()
+        assert not dlg_new.winfo_exists()
+        assert ask_calls == []
+    finally:
+        if dlg_new.winfo_exists():
+            dlg_new.destroy()
+
+    # 2. Modified idle dialog prompts on Cancel, Escape, and WM_DELETE_WINDOW
+    dlg_dirty = gui.PdfEpubDialog(gui_app, item_new)
+    try:
+        dlg_dirty.update()
+        dlg_dirty.pages_var.set("1-4")
+        dlg_dirty.ocr_var.set(True)
+        dlg_dirty.ocr_lang_var.set("por")
+        dlg_dirty.update()
+
+        # Cancel declined -> stays open with edits preserved
+        dlg_dirty.btn_cancel.invoke()
+        dlg_dirty.update()
+        assert dlg_dirty.winfo_exists()
+        assert dlg_dirty.pages_var.get() == "1-4"
+        assert len(ask_calls) == 1
+        assert ask_calls[-1][0] == "Descartar alterações?"
+        assert ask_calls[-1][2].get("default") == gui_dialogs.messagebox.NO
+        assert ask_calls[-1][2].get("parent") is dlg_dirty
+
+        # Escape declined -> stays open
+        dlg_dirty.pages_entry.focus_force()
+        dlg_dirty.update()
+        dlg_dirty.pages_entry.event_generate("<Escape>")
+        dlg_dirty.update()
+        assert dlg_dirty.winfo_exists()
+        assert len(ask_calls) == 2
+
+        # WM_DELETE_WINDOW declined -> stays open
+        wm_handler = dlg_dirty.protocol("WM_DELETE_WINDOW")
+        dlg_dirty.tk.call(wm_handler)
+        dlg_dirty.update()
+        assert dlg_dirty.winfo_exists()
+        assert len(ask_calls) == 3
+
+        # Confirmed discard -> closes cleanly
+        answer[0] = True
+        dlg_dirty.btn_cancel.invoke()
+        dlg_dirty.update()
+        assert not dlg_dirty.winfo_exists()
+        assert len(ask_calls) == 4
+    finally:
+        if dlg_dirty.winfo_exists():
+            dlg_dirty.destroy()
+
+    # 3. Saved item: btn_clear enabled, prompts before removing pdf_epub
+    ask_calls.clear()
+    answer[0] = False
+    saved_settings = {
+        "mode": "convert",
+        "parser": "docling",
+        "pages": "1-2",
+        "ocr": False,
+        "ocr_lang": "",
+        "source_language": "en",
+    }
+    item_saved = {
+        "path": str(pdf_path),
+        "status": gui.STATUS_PENDENTE,
+        "pdf_epub": dict(saved_settings),
+    }
+    gui_app.book_queue = [item_saved]
+    dlg_saved = gui.PdfEpubDialog(gui_app, item_saved)
+    try:
+        dlg_saved.update()
+        assert str(dlg_saved.btn_clear.cget("state")) == tk.NORMAL
+
+        # Declining Remover ficha keeps item["pdf_epub"] and dialog open
+        dlg_saved.btn_clear.invoke()
+        dlg_saved.update()
+        assert dlg_saved.winfo_exists()
+        assert item_saved["pdf_epub"] == saved_settings
+        assert len(ask_calls) == 1
+        assert ask_calls[-1][0] == "Remover ficha?"
+        assert ask_calls[-1][2].get("default") == gui_dialogs.messagebox.NO
+        assert ask_calls[-1][2].get("parent") is dlg_saved
+
+        # Confirming Remover ficha removes item["pdf_epub"] and closes dialog
+        answer[0] = True
+        dlg_saved.btn_clear.invoke()
+        dlg_saved.update()
+        assert not dlg_saved.winfo_exists()
+        assert "pdf_epub" not in item_saved
+        assert len(ask_calls) == 2
+    finally:
+        if dlg_saved.winfo_exists():
+            dlg_saved.destroy()

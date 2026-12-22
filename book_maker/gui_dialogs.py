@@ -250,6 +250,9 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
         self.parser_var.trace_add("write", self._on_parser_change)
         self.ocr_var.trace_add("write", self._on_parser_change)
         self._on_parser_change()
+        self._initial_settings = self._settings()
+        if not self._has_saved_settings():
+            self.btn_clear.configure(state=tk.DISABLED)
         self.configure_modal(
             app,
             close_handler=self._on_close,
@@ -329,6 +332,21 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
             self.set_busy(False)
         return cancelled
 
+    def _has_saved_settings(self):
+        item = getattr(self, "item", None)
+        if not isinstance(item, dict):
+            return False
+        return pej.PdfEpubSettings.from_dict(item.get("pdf_epub")) is not None
+
+    def _has_unsaved_changes(self):
+        initial = getattr(self, "_initial_settings", None)
+        if initial is None:
+            return False
+        settings_fn = getattr(self, "_settings", None)
+        if not callable(settings_fn):
+            return False
+        return settings_fn() != initial
+
     def _on_close(self):
         if PdfEpubDialog._has_active_task(self):
             if not messagebox.askyesno(
@@ -339,6 +357,22 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
             ):
                 return
             PdfEpubDialog._cancel_active_task(self)
+        else:
+            has_unsaved_fn = getattr(self, "_has_unsaved_changes", None)
+            has_unsaved = (
+                bool(has_unsaved_fn())
+                if callable(has_unsaved_fn)
+                else PdfEpubDialog._has_unsaved_changes(self)
+            )
+            if has_unsaved:
+                discard = messagebox.askyesno(
+                    "Descartar alterações?",
+                    "Existem alterações não salvas na ficha de PDF. Deseja descartá-las e fechar?",
+                    default=messagebox.NO,
+                    parent=self,
+                )
+                if not discard:
+                    return
         self.destroy()
 
     def destroy(self):
@@ -385,8 +419,16 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
         except Exception:
             return
         state = tk.DISABLED if self._busy else tk.NORMAL
+        btn_clear = getattr(self, "btn_clear", None)
         for btn in getattr(self, "_action_buttons", ()):
-            btn.configure(state=state)
+            if (
+                btn is btn_clear
+                and not self._busy
+                and not PdfEpubDialog._has_saved_settings(self)
+            ):
+                btn.configure(state=tk.DISABLED)
+            else:
+                btn.configure(state=state)
         status_lbl = getattr(self, "status_lbl", None)
         if status_lbl is not None:
             status_lbl.configure(text=status_text if self._busy else "")
@@ -432,6 +474,16 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
         self.destroy()
 
     def _clear(self):
+        if not PdfEpubDialog._has_saved_settings(self):
+            return
+        confirm = messagebox.askyesno(
+            "Remover ficha?",
+            "Deseja remover as configurações salvas de PDF deste livro?",
+            default=messagebox.NO,
+            parent=self,
+        )
+        if not confirm:
+            return
         self.item.pop("pdf_epub", None)
         save_queue = _resolve_gui_hook("save_queue_state", gui_state.save_queue_state)
         save_queue(self.app.book_queue)
