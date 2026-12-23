@@ -253,15 +253,16 @@ def test_build_pdf_epub_translate_command_forwards_endpoint_and_style():
     assert "--api_format" not in cmd
 
 
+_SHIPPED_EXAMPLE_CONFIG = (
+    Path(__file__).resolve().parent.parent / "bbm_providers.example.json"
+)
+
+
 def test_provider_with_default_codex_resolves_to_ollama_endpoint(monkeypatch, tmp_path):
     monkeypatch.setattr(
         provider_loader, "GLOBAL_CONFIG_PATH", tmp_path / "no-global.json"
     )
-    monkeypatch.setattr(
-        provider_loader,
-        "EXAMPLE_CONFIG_PATH",
-        Path(__file__).resolve().parent.parent / "bbm_providers.example.json",
-    )
+    monkeypatch.setattr(provider_loader, "EXAMPLE_CONFIG_PATH", _SHIPPED_EXAMPLE_CONFIG)
     monkeypatch.chdir(tmp_path)
 
     cmd = gui.build_translate_command(
@@ -288,11 +289,7 @@ def test_provider_with_openai_engine_resolves_to_gemini_endpoint(monkeypatch, tm
     monkeypatch.setattr(
         provider_loader, "GLOBAL_CONFIG_PATH", tmp_path / "no-global.json"
     )
-    monkeypatch.setattr(
-        provider_loader,
-        "EXAMPLE_CONFIG_PATH",
-        Path(__file__).resolve().parent.parent / "bbm_providers.example.json",
-    )
+    monkeypatch.setattr(provider_loader, "EXAMPLE_CONFIG_PATH", _SHIPPED_EXAMPLE_CONFIG)
     monkeypatch.chdir(tmp_path)
 
     default_openai_model = gui.ENGINE_MODELS["OpenAI (API Key)"][0]
@@ -321,11 +318,7 @@ def test_provider_preserves_custom_model_api_base_and_explicit_key(
     monkeypatch.setattr(
         provider_loader, "GLOBAL_CONFIG_PATH", tmp_path / "no-global.json"
     )
-    monkeypatch.setattr(
-        provider_loader,
-        "EXAMPLE_CONFIG_PATH",
-        Path(__file__).resolve().parent.parent / "bbm_providers.example.json",
-    )
+    monkeypatch.setattr(provider_loader, "EXAMPLE_CONFIG_PATH", _SHIPPED_EXAMPLE_CONFIG)
     monkeypatch.chdir(tmp_path)
 
     cmd = gui.build_translate_command(

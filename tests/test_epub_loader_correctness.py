@@ -1,6 +1,7 @@
 import pickle
 import threading
 import zipfile
+from pathlib import Path
 
 import pytest
 from ebooklib import ITEM_DOCUMENT, epub
@@ -285,6 +286,30 @@ def test_spine_comment_survives_the_rebuild_instead_of_crashing_it(
     )
 
     epub.write_epub(str(tmp_path / "rebuilt.epub"), rebuilt)
+
+
+def test_a_book_with_a_missing_ncx_does_not_strip_later_tables_of_contents(
+    tmp_path, monkeypatch
+):
+    """Issue #71's fallback serves the book that needs it and nobody else."""
+    monkeypatch.chdir(tmp_path)
+    healthy = Path(__file__).parent.parent / "test_books" / "Liber_Esther.epub"
+    broken = tmp_path / "broken.epub"
+    # No NCX item, yet ebooklib still writes <spine toc="ncx">.
+    _write_epub(broken, [("chapter.xhtml", ["Chapter body"])])
+    with pytest.raises(Exception):
+        epub.read_epub(str(broken))
+    assert epub.read_epub(str(healthy)).toc
+
+    loader = EPUBBookLoader(
+        str(broken), RecordingModel, key="", resume=False, language="zh-hans"
+    )
+
+    assert loader.origin_book.spine
+    assert epub.read_epub(str(healthy)).toc
+    # The recovery book re-reads the same broken source.
+    loader._save_temp_book()
+    assert (tmp_path / "broken_bilingual_temp.epub").exists()
 
 
 def test_empty_nav_is_generated_with_rebuilt_book_title(tmp_path, monkeypatch):
@@ -1321,26 +1346,3 @@ def test_a_broken_meter_never_stops_the_bar():
     loader._show_usage(Bar())
     assert loader._usage_suffix() == ""
     loader._print_usage()
-
-
-def test_read_epub_with_spine_fallback_restores_load_spine(monkeypatch):
-    """Fallback spine reader must not leak onto epub.EpubReader._load_spine."""
-    from book_maker.loader.epub_loader import EPUBBookLoader
-
-    original = epub.EpubReader._load_spine
-    calls = []
-
-    def _fake_read_epub(path):
-        calls.append(epub.EpubReader._load_spine)
-        if len(calls) == 1:
-            raise RuntimeError("simulated issue #71")
-        return "fallback-book"
-
-    monkeypatch.setattr(epub, "read_epub", _fake_read_epub)
-
-    result = EPUBBookLoader._read_epub_with_spine_fallback("broken.epub")
-    assert result == "fallback-book"
-    assert len(calls) == 2
-    assert calls[0] is original
-    assert calls[1] is not original
-    assert epub.EpubReader._load_spine is original
