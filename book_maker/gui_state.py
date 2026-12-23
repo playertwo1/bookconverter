@@ -722,6 +722,7 @@ def engine_capabilities(engine):
     - context_session: rotas com SUPPORTS_SESSION_CONTEXT (Codex, OpenAI, Claude)
     - batch_api: apenas Claude / Anthropic (SUPPORTS_MESSAGE_BATCHES)
     - sample_preview: qualquer rota executada via make_book.py (exceto Antigravity)
+    - retranslate_epub: retradu\u00e7\u00e3o seletiva (--retranslate) via make_book.py (exceto Antigravity)
     """
     eng = str(engine or "")
     is_codex = "Codex" in eng
@@ -739,6 +740,7 @@ def engine_capabilities(engine):
         "context_session": is_codex or is_openai or is_claude,
         "batch_api": is_claude,
         "sample_preview": not is_antigravity,
+        "retranslate_epub": not is_antigravity,
         "is_google": is_google,
         "is_antigravity": is_antigravity,
     }

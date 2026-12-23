@@ -486,3 +486,201 @@ def test_start_retranslate_reports_subprocess_error_cleanly(
     assert "Erro na Retradução" in error_popups[0][0]
     assert "Trecho não encontrado" in error_popups[0][1]
     assert str(gui_app.btn_retranslate_epub.cget("state")) == tk.NORMAL
+
+
+def test_engine_capabilities_retranslate_epub_flag():
+    assert not gui.engine_capabilities("Antigravity CLI (Agent / bbm-plan)")[
+        "retranslate_epub"
+    ]
+    for supported_engine in (
+        "OpenAI (API Key)",
+        "Codex CLI (ChatGPT Pro/Plus)",
+        "Claude (Anthropic API Key)",
+        "Gemini (API Key)",
+        "Google Tradutor (Grátis / Sem API Key)",
+    ):
+        assert gui.engine_capabilities(supported_engine)["retranslate_epub"]
+
+
+def test_retranslate_dialog_cancel_dirty_check_unit(monkeypatch):
+    from types import SimpleNamespace
+
+    prompts = []
+    answer = [False]
+    destroyed = []
+
+    def _fake_askyesno(title, msg, **kw):
+        prompts.append((title, msg, kw))
+        return answer[0]
+
+    monkeypatch.setattr(gui_dialogs.messagebox, "askyesno", _fake_askyesno)
+
+    fields = {"source": "", "translated": "", "start": "", "end": ""}
+    fake_dlg = SimpleNamespace(
+        source_epub_var=SimpleNamespace(get=lambda: fields["source"]),
+        translated_epub_var=SimpleNamespace(get=lambda: fields["translated"]),
+        _get_start_text=lambda: fields["start"].strip(),
+        _get_end_text=lambda: fields["end"].strip(),
+        result="sentinel",
+        destroy=lambda: destroyed.append(True),
+    )
+    fake_dlg._has_unsaved_changes = (
+        lambda: gui_dialogs.RetranslateDialog._has_unsaved_changes(fake_dlg)
+    )
+
+    # All blank or whitespace-only -> closes immediately without prompting
+    fields.update(source="   ", translated="\t", start=" \n ", end="")
+    gui_dialogs.RetranslateDialog._on_cancel(fake_dlg)
+    assert prompts == []
+    assert len(destroyed) == 1
+    assert fake_dlg.result is None
+
+    # Each individual field non-empty triggers confirmation
+    for field_name, sample_val in (
+        ("source", "/tmp/book.epub"),
+        ("translated", "/tmp/book_bilingual.epub"),
+        ("start", "Opening paragraph snippet"),
+        ("end", "Closing paragraph snippet"),
+    ):
+        fields.update(source="", translated="", start="", end="")
+        fields[field_name] = sample_val
+        fake_dlg.result = "sentinel"
+        prompts.clear()
+        destroyed.clear()
+        answer[0] = False
+
+        # Declined -> stays open
+        gui_dialogs.RetranslateDialog._on_cancel(fake_dlg)
+        assert len(prompts) == 1
+        assert prompts[0][0] == "Descartar alterações?"
+        assert prompts[0][2].get("default") == gui_dialogs.messagebox.NO
+        assert prompts[0][2].get("parent") is fake_dlg
+        assert destroyed == []
+        assert fake_dlg.result == "sentinel"
+
+        # Confirmed -> clears result and destroys
+        answer[0] = True
+        gui_dialogs.RetranslateDialog._on_cancel(fake_dlg)
+        assert len(prompts) == 2
+        assert len(destroyed) == 1
+        assert fake_dlg.result is None
+
+
+def test_retranslate_dialog_cancel_confirmation_tk(gui_app, monkeypatch):
+    prompts = []
+    answer = [False]
+
+    def _fake_askyesno(title, msg, **kw):
+        prompts.append((title, msg, kw))
+        return answer[0]
+
+    monkeypatch.setattr(gui_dialogs.messagebox, "askyesno", _fake_askyesno)
+
+    # 1. Empty dialog closes immediately on Cancel without prompting
+    dlg_empty = gui_dialogs.RetranslateDialog(gui_app)
+    try:
+        dlg_empty.update()
+        dlg_empty.btn_cancel.invoke()
+        gui_app.update()
+        assert not dlg_empty.winfo_exists()
+        assert dlg_empty.result is None
+        assert prompts == []
+    finally:
+        if dlg_empty.winfo_exists():
+            dlg_empty.destroy()
+
+    # 2. Dirty dialog prompts on Cancel, Escape, and WM_DELETE_WINDOW
+    dlg_dirty = gui_dialogs.RetranslateDialog(gui_app)
+    try:
+        dlg_dirty.update()
+        dlg_dirty.source_epub_var.set("/tmp/source.epub")
+        dlg_dirty.start_text.insert("1.0", "First line to retranslate")
+        dlg_dirty.update()
+
+        # Cancel declined -> stays open with entered data preserved
+        dlg_dirty.btn_cancel.invoke()
+        gui_app.update()
+        assert dlg_dirty.winfo_exists()
+        assert len(prompts) == 1
+        assert prompts[-1][0] == "Descartar alterações?"
+        assert prompts[-1][2].get("default") == gui_dialogs.messagebox.NO
+        assert prompts[-1][2].get("parent") is dlg_dirty
+        assert dlg_dirty.source_epub_var.get() == "/tmp/source.epub"
+        assert dlg_dirty._get_start_text() == "First line to retranslate"
+
+        # Escape declined -> stays open
+        dlg_dirty.source_entry.focus_force()
+        dlg_dirty.update()
+        dlg_dirty.source_entry.event_generate("<Escape>")
+        gui_app.update()
+        assert dlg_dirty.winfo_exists()
+        assert len(prompts) == 2
+
+        # WM_DELETE_WINDOW declined -> stays open
+        wm_cmd = dlg_dirty.protocol("WM_DELETE_WINDOW")
+        dlg_dirty.tk.call(wm_cmd)
+        gui_app.update()
+        assert dlg_dirty.winfo_exists()
+        assert len(prompts) == 3
+
+        # Confirming discard closes the dialog
+        answer[0] = True
+        dlg_dirty.tk.call(wm_cmd)
+        gui_app.update()
+        assert not dlg_dirty.winfo_exists()
+        assert dlg_dirty.result is None
+        assert len(prompts) == 4
+    finally:
+        if dlg_dirty.winfo_exists():
+            dlg_dirty.destroy()
+
+
+def test_retranslate_button_capability_gating_and_antigravity_fallback(
+    gui_app, monkeypatch, tmp_path
+):
+    # Selecting Antigravity disables btn_retranslate_epub and updates compat notice
+    gui_app.engine_var.set("Antigravity CLI (Agent / bbm-plan)")
+    gui_app.on_engine_change()
+    gui_app.update()
+    assert str(gui_app.btn_retranslate_epub.cget("state")) == tk.DISABLED
+    compat_text = gui_app.quality_compat_lbl.cget("text")
+    assert "retradução de EPUB" in compat_text
+    assert "Antigravity" in gui_app._retranslate_tooltip.text
+
+    # Locking and unlocking controls keeps btn_retranslate_epub disabled on Antigravity
+    gui_app._set_controls_locked(True)
+    assert str(gui_app.btn_retranslate_epub.cget("state")) == tk.DISABLED
+    gui_app._set_controls_locked(False)
+    assert str(gui_app.btn_retranslate_epub.cget("state")) == tk.DISABLED
+
+    # Defensive fallback in start_retranslate still rejects programmatic Antigravity calls
+    src = tmp_path / "src.epub"
+    trans = tmp_path / "src_bilingual.epub"
+    _create_sample_epub(src, [("ch1.xhtml", "Cap 1", "<p>Hello.</p>")])
+    _create_sample_epub(trans, [("ch1.xhtml", "Cap 1", "<p>Hello.</p>")])
+    errors = []
+    launched = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, **kw: errors.append((title, msg)),
+    )
+    monkeypatch.setattr(
+        gui_app,
+        "_run_process",
+        lambda *a, **kw: launched.append(a) or (True, str(trans)),
+    )
+    gui_app.start_retranslate(
+        source_epub=str(src),
+        translated_epub=str(trans),
+        start_str="Hello.",
+    )
+    assert len(errors) == 1
+    assert "Antigravity" in errors[0][1]
+    assert launched == []
+
+    # Switching to a supported engine immediately re-enables btn_retranslate_epub
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.update()
+    assert str(gui_app.btn_retranslate_epub.cget("state")) == tk.NORMAL
