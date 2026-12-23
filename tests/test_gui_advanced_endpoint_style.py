@@ -257,6 +257,11 @@ def test_provider_with_default_codex_resolves_to_ollama_endpoint(monkeypatch, tm
     monkeypatch.setattr(
         provider_loader, "GLOBAL_CONFIG_PATH", tmp_path / "no-global.json"
     )
+    monkeypatch.setattr(
+        provider_loader,
+        "EXAMPLE_CONFIG_PATH",
+        Path(__file__).resolve().parent.parent / "bbm_providers.example.json",
+    )
     monkeypatch.chdir(tmp_path)
 
     cmd = gui.build_translate_command(
@@ -282,6 +287,11 @@ def test_provider_with_default_codex_resolves_to_ollama_endpoint(monkeypatch, tm
 def test_provider_with_openai_engine_resolves_to_gemini_endpoint(monkeypatch, tmp_path):
     monkeypatch.setattr(
         provider_loader, "GLOBAL_CONFIG_PATH", tmp_path / "no-global.json"
+    )
+    monkeypatch.setattr(
+        provider_loader,
+        "EXAMPLE_CONFIG_PATH",
+        Path(__file__).resolve().parent.parent / "bbm_providers.example.json",
     )
     monkeypatch.chdir(tmp_path)
 
@@ -310,6 +320,11 @@ def test_provider_preserves_custom_model_api_base_and_explicit_key(
 ):
     monkeypatch.setattr(
         provider_loader, "GLOBAL_CONFIG_PATH", tmp_path / "no-global.json"
+    )
+    monkeypatch.setattr(
+        provider_loader,
+        "EXAMPLE_CONFIG_PATH",
+        Path(__file__).resolve().parent.parent / "bbm_providers.example.json",
     )
     monkeypatch.chdir(tmp_path)
 
