@@ -47,6 +47,7 @@ jobs:
   build-core:
     name: Build core (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -138,6 +139,7 @@ jobs:
     name: Build ${{ matrix.target }} (${{ matrix.arch }})
     needs: build-core
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -155,6 +157,7 @@ jobs:
     needs: build-core
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -239,6 +242,7 @@ jobs:
     needs: build-pdf
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -261,6 +265,7 @@ jobs:
     needs: [merge-core, merge-pdf]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: read

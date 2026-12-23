@@ -273,6 +273,31 @@ def check_file_filters_against(book, only_filelist, exclude_filelist):
         raise SystemExit(1)
 
 
+class _SpineOnlyReader(epub.EpubReader):
+    """Reads a book whose NCX ebooklib cannot load (issue #71): spine, no TOC."""
+
+    def _load_spine(self):
+        spine = self.container.find("{%s}%s" % (epub.NAMESPACES["OPF"], "spine"))
+
+        self.book.spine = [(t.get("idref"), t.get("linear", "yes")) for t in spine]
+        self.book.set_direction(spine.get("page-progression-direction", None))
+
+
+def _read_epub(path):
+    """``epub.read_epub``, falling back to ``_SpineOnlyReader`` for issue #71.
+
+    A subclass, never a patch on ``EpubReader``: patching the class stripped
+    the table of contents from every EPUB 2 book read later in the process.
+    """
+    try:
+        return epub.read_epub(path)
+    except Exception:
+        reader = _SpineOnlyReader(path)
+        book = reader.load()
+        reader.process()
+        return book
+
+
 class EPUBBookLoader(BaseBookLoader):
     # what `lang=` may carry for the target language; None stamps nothing
     language_tag = None
@@ -476,21 +501,7 @@ class EPUBBookLoader(BaseBookLoader):
         epub.EpubWriter._write_items = _write_items_patch
         epub.EpubReader._check_deprecated = _check_deprecated
 
-        try:
-            self.origin_book = epub.read_epub(self.epub_name)
-        except Exception:
-            # tricky monkey patch for #71 if you don't know why please check the issue and ignore this
-            # when upstream change will TODO fix this
-            def _load_spine(obj):
-                spine = obj.container.find("{%s}%s" % (epub.NAMESPACES["OPF"], "spine"))
-
-                obj.book.spine = [
-                    (t.get("idref"), t.get("linear", "yes")) for t in spine
-                ]
-                obj.book.set_direction(spine.get("page-progression-direction", None))
-
-            epub.EpubReader._load_spine = _load_spine
-            self.origin_book = epub.read_epub(self.epub_name)
+        self.origin_book = _read_epub(self.epub_name)
 
         # ebooklib carries no META-INF member into the output, so the
         # encryption declaration that describes an obfuscated font is gone
@@ -3044,7 +3055,7 @@ class EPUBBookLoader(BaseBookLoader):
 
         name_fix = complete_book_name
 
-        complete_book = epub.read_epub(complete_book_name)
+        complete_book = _read_epub(complete_book_name)
         # The book being corrected is a previous *output*: its fonts are
         # obfuscated under its own identifier. Unscramble with its own path
         # as the key source, or the rewrite below scrambles them twice.
@@ -4236,7 +4247,7 @@ class EPUBBookLoader(BaseBookLoader):
             return
         name, _ = os.path.splitext(self.epub_name)
         temp_path = f"{name}_bilingual_temp.epub"
-        origin_book_temp = epub.read_epub(self.epub_name)
+        origin_book_temp = _read_epub(self.epub_name)
         # A second read of the source is a second set of item objects, still
         # carrying the source's obfuscated font bytes. Without this the
         # recovery book ships them scrambled under the source's key and then
