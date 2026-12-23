@@ -476,21 +476,7 @@ class EPUBBookLoader(BaseBookLoader):
         epub.EpubWriter._write_items = _write_items_patch
         epub.EpubReader._check_deprecated = _check_deprecated
 
-        try:
-            self.origin_book = epub.read_epub(self.epub_name)
-        except Exception:
-            # tricky monkey patch for #71 if you don't know why please check the issue and ignore this
-            # when upstream change will TODO fix this
-            def _load_spine(obj):
-                spine = obj.container.find("{%s}%s" % (epub.NAMESPACES["OPF"], "spine"))
-
-                obj.book.spine = [
-                    (t.get("idref"), t.get("linear", "yes")) for t in spine
-                ]
-                obj.book.set_direction(spine.get("page-progression-direction", None))
-
-            epub.EpubReader._load_spine = _load_spine
-            self.origin_book = epub.read_epub(self.epub_name)
+        self.origin_book = self._read_epub_with_spine_fallback(self.epub_name)
 
         # ebooklib carries no META-INF member into the output, so the
         # encryption declaration that describes an obfuscated font is gone
@@ -4231,12 +4217,34 @@ class EPUBBookLoader(BaseBookLoader):
         except Exception as err:
             raise Exception("can not load resume file") from err
 
+    @staticmethod
+    def _read_epub_with_spine_fallback(epub_name):
+        try:
+            return epub.read_epub(epub_name)
+        except Exception:
+            # tricky monkey patch for #71 if you don't know why please check the issue and ignore this
+            # when upstream change will TODO fix this
+            def _load_spine(obj):
+                spine = obj.container.find("{%s}%s" % (epub.NAMESPACES["OPF"], "spine"))
+
+                obj.book.spine = [
+                    (t.get("idref"), t.get("linear", "yes")) for t in spine
+                ]
+                obj.book.set_direction(spine.get("page-progression-direction", None))
+
+            original_load_spine = epub.EpubReader._load_spine
+            epub.EpubReader._load_spine = _load_spine
+            try:
+                return epub.read_epub(epub_name)
+            finally:
+                epub.EpubReader._load_spine = original_load_spine
+
     def _save_temp_book(self):
         if self._dry_run:
             return
         name, _ = os.path.splitext(self.epub_name)
         temp_path = f"{name}_bilingual_temp.epub"
-        origin_book_temp = epub.read_epub(self.epub_name)
+        origin_book_temp = self._read_epub_with_spine_fallback(self.epub_name)
         # A second read of the source is a second set of item objects, still
         # carrying the source's obfuscated font bytes. Without this the
         # recovery book ships them scrambled under the source's key and then

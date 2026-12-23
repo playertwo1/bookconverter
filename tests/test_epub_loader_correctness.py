@@ -1321,3 +1321,26 @@ def test_a_broken_meter_never_stops_the_bar():
     loader._show_usage(Bar())
     assert loader._usage_suffix() == ""
     loader._print_usage()
+
+
+def test_read_epub_with_spine_fallback_restores_load_spine(monkeypatch):
+    """Fallback spine reader must not leak onto epub.EpubReader._load_spine."""
+    from book_maker.loader.epub_loader import EPUBBookLoader
+
+    original = epub.EpubReader._load_spine
+    calls = []
+
+    def _fake_read_epub(path):
+        calls.append(epub.EpubReader._load_spine)
+        if len(calls) == 1:
+            raise RuntimeError("simulated issue #71")
+        return "fallback-book"
+
+    monkeypatch.setattr(epub, "read_epub", _fake_read_epub)
+
+    result = EPUBBookLoader._read_epub_with_spine_fallback("broken.epub")
+    assert result == "fallback-book"
+    assert len(calls) == 2
+    assert calls[0] is original
+    assert calls[1] is not original
+    assert epub.EpubReader._load_spine is original
