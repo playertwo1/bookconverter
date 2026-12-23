@@ -47,6 +47,46 @@ def bind_dynamic_wrap(container, label, padding=16, min_wrap=120):
     return _update_wrap
 
 
+def create_scrolled_text(
+    parent, *, height=3, wrap=tk.WORD, font=("Segoe UI", 9), **text_kwargs
+):
+    """Create an editable tk.Text paired with a vertical ttk.Scrollbar and Tab traversal."""
+    frame = ttk.Frame(parent)
+    frame.rowconfigure(0, weight=1)
+    frame.columnconfigure(0, weight=1)
+
+    text_widget = tk.Text(frame, height=height, wrap=wrap, font=font, **text_kwargs)
+    scrollbar = ttk.Scrollbar(
+        frame, orient=tk.VERTICAL, command=text_widget.yview, takefocus=0
+    )
+    text_widget.configure(yscrollcommand=scrollbar.set)
+    text_widget.grid(row=0, column=0, sticky="nsew")
+    scrollbar.grid(row=0, column=1, sticky="ns")
+
+    def _focus_next(event):
+        target = event.widget.tk_focusNext()
+        if target is not None:
+            try:
+                target.focus_set()
+            except tk.TclError:
+                pass
+        return "break"
+
+    def _focus_prev(event):
+        target = event.widget.tk_focusPrev()
+        if target is not None:
+            try:
+                target.focus_set()
+            except tk.TclError:
+                pass
+        return "break"
+
+    text_widget.bind("<Tab>", _focus_next)
+    text_widget.bind("<Shift-Tab>", _focus_prev)
+    text_widget.bind("<ISO_Left_Tab>", _focus_prev)
+    return frame, text_widget, scrollbar
+
+
 class ModalDialogMixin:
     """Shared modal ergonomics: Escape-to-close, initial focus, and safe grab_release."""
 
@@ -595,22 +635,28 @@ class PromptEditorDialog(ModalDialogMixin, tk.Toplevel):
         bind_dynamic_wrap(body, self.hint_lbl, padding=24, min_wrap=200)
 
         ttk.Label(body, text="System (papel do tradutor — opcional):").pack(anchor=tk.W)
-        self.system_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
-        self.system_text.pack(fill=tk.X, pady=(2, 8))
+        system_frame, self.system_text, self.system_scrollbar = create_scrolled_text(
+            body, height=3, wrap=tk.WORD, font=("Segoe UI", 9)
+        )
+        system_frame.pack(fill=tk.X, pady=(2, 8))
         if parsed.get("system"):
             self.system_text.insert("1.0", str(parsed["system"]))
 
         ttk.Label(body, text="Style (tom/estilo — opcional):").pack(anchor=tk.W)
-        self.style_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
-        self.style_text.pack(fill=tk.X, pady=(2, 8))
+        style_frame, self.style_text, self.style_scrollbar = create_scrolled_text(
+            body, height=3, wrap=tk.WORD, font=("Segoe UI", 9)
+        )
+        style_frame.pack(fill=tk.X, pady=(2, 8))
         if parsed.get("style"):
             self.style_text.insert("1.0", str(parsed["style"]))
 
         ttk.Label(
             body, text="User (obrigatório — use {text} e opcionalmente {language}):"
         ).pack(anchor=tk.W)
-        self.user_text = tk.Text(body, height=5, wrap=tk.WORD, font=("Consolas", 9))
-        self.user_text.pack(fill=tk.BOTH, expand=True, pady=(2, 8))
+        user_frame, self.user_text, self.user_scrollbar = create_scrolled_text(
+            body, height=5, wrap=tk.WORD, font=("Consolas", 9)
+        )
+        user_frame.pack(fill=tk.BOTH, expand=True, pady=(2, 8))
         self.user_text.insert(
             "1.0", str(parsed.get("user") or self.DEFAULT_USER_TEMPLATE)
         )
@@ -2313,8 +2359,10 @@ class RetranslateDialog(ModalDialogMixin, tk.Toplevel):
         ttk.Label(
             body, text="Texto inicial no idioma original (obrigat\u00f3rio):"
         ).pack(anchor=tk.W)
-        self.start_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
-        self.start_text.pack(fill=tk.BOTH, expand=True, pady=(2, 8))
+        start_frame, self.start_text, self.start_scrollbar = create_scrolled_text(
+            body, height=3, wrap=tk.WORD, font=("Segoe UI", 9)
+        )
+        start_frame.pack(fill=tk.BOTH, expand=True, pady=(2, 8))
         self.start_text.bind("<KeyRelease>", lambda _e: self._on_text_change())
 
         self.end_text_lbl = ttk.Label(
@@ -2328,8 +2376,10 @@ class RetranslateDialog(ModalDialogMixin, tk.Toplevel):
         )
         self.end_text_lbl.pack(anchor=tk.W, fill=tk.X)
         bind_dynamic_wrap(body, self.end_text_lbl, padding=24, min_wrap=240)
-        self.end_text = tk.Text(body, height=3, wrap=tk.WORD, font=("Segoe UI", 9))
-        self.end_text.pack(fill=tk.BOTH, expand=True, pady=(2, 6))
+        end_frame, self.end_text, self.end_scrollbar = create_scrolled_text(
+            body, height=3, wrap=tk.WORD, font=("Segoe UI", 9)
+        )
+        end_frame.pack(fill=tk.BOTH, expand=True, pady=(2, 6))
         self.end_text.bind("<KeyRelease>", lambda _e: self._on_text_change())
 
         self.source_epub_var.trace_add("write", self._on_paths_changed)

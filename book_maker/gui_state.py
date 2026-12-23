@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import datetime
 from html.parser import HTMLParser
 import json
+import math
 import os
 import posixpath
 import re
@@ -121,6 +122,27 @@ SAMPLE_PARAGRAPHS_MIN = 1
 SAMPLE_PARAGRAPHS_MAX = 50
 SAMPLE_PARAGRAPHS_DEFAULT = 10
 
+SOURCE_LANG_DEFAULT = "auto"
+SOURCE_LANG_PRESETS = (
+    "auto",
+    "en",
+    "pt",
+    "es",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "zh",
+    "ru",
+    "la",
+)
+PARALLEL_WORKERS_MIN = 1
+PARALLEL_WORKERS_MAX = 8
+PARALLEL_WORKERS_DEFAULT = 4
+TEMPERATURE_MIN = 0.0
+TEMPERATURE_MAX = 2.0
+TEMPERATURE_DEFAULT = ""
+
 CONTEXT_MODE_OFF = ""
 CONTEXT_MODE_WINDOW = "window"
 CONTEXT_MODE_SESSION = "session"
@@ -172,6 +194,9 @@ DEFAULT_GUI_PREFS = {
     "translation_color": "",
     "translation_style": "",
     "context_mode": CONTEXT_MODE_OFF,
+    "source_lang": SOURCE_LANG_DEFAULT,
+    "parallel_workers": PARALLEL_WORKERS_DEFAULT,
+    "temperature": TEMPERATURE_DEFAULT,
 }
 
 # Status possiveis de um item da fila
@@ -227,6 +252,9 @@ class RunConfig:
     provider: str = ""
     translation_color: str = ""
     translation_style: str = ""
+    source_lang: str = SOURCE_LANG_DEFAULT
+    parallel_workers: int = PARALLEL_WORKERS_DEFAULT
+    temperature: str = TEMPERATURE_DEFAULT
 
 
 _UNSET = object()
@@ -561,6 +589,20 @@ def load_saved_prefs(filepath=None):
             )
         if "context_mode" in data:
             prefs["context_mode"] = normalize_context_mode(data.get("context_mode"))
+        if "source_lang" in data and isinstance(data.get("source_lang"), str):
+            prefs["source_lang"] = normalize_source_lang(data.get("source_lang"))
+        if "parallel_workers" in data:
+            prefs["parallel_workers"] = clamp_parallel_workers(
+                data.get("parallel_workers")
+            )
+        if "temperature" in data:
+            raw_temp = data.get("temperature")
+            if isinstance(raw_temp, (str, int, float)) and not isinstance(
+                raw_temp, bool
+            ):
+                norm_temp, temp_err = validate_temperature(raw_temp)
+                if temp_err is None:
+                    prefs["temperature"] = norm_temp
         return prefs
     except Exception:
         return dict(DEFAULT_GUI_PREFS)
@@ -618,6 +660,18 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
         )
         if translation_style == TRANSLATION_STYLE_DEFAULT_LABEL:
             translation_style = ""
+        source_lang = normalize_source_lang(
+            prefs.get("source_lang", DEFAULT_GUI_PREFS["source_lang"])
+        )
+        parallel_workers = clamp_parallel_workers(
+            prefs.get("parallel_workers", DEFAULT_GUI_PREFS["parallel_workers"])
+        )
+        raw_temp = prefs.get("temperature", DEFAULT_GUI_PREFS["temperature"])
+        if isinstance(raw_temp, (str, int, float)) and not isinstance(raw_temp, bool):
+            norm_temp, temp_err = validate_temperature(raw_temp)
+            temperature = norm_temp if temp_err is None else TEMPERATURE_DEFAULT
+        else:
+            temperature = TEMPERATURE_DEFAULT
         payload = {
             "engine": engine,
             "model": model,
@@ -659,6 +713,9 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
             "context_mode": normalize_context_mode(
                 prefs.get("context_mode", DEFAULT_GUI_PREFS["context_mode"])
             ),
+            "source_lang": source_lang,
+            "parallel_workers": parallel_workers,
+            "temperature": temperature,
         }
         data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         atomic_write_bytes(path, data)
@@ -739,6 +796,8 @@ def engine_capabilities(engine):
         "context": is_llm,
         "context_session": is_codex or is_openai or is_claude,
         "batch_api": is_claude,
+        "parallel_workers": is_openai or is_gemini or is_claude,
+        "temperature": is_openai or is_gemini or is_claude,
         "sample_preview": not is_antigravity,
         "retranslate_epub": not is_antigravity,
         "is_google": is_google,
@@ -1014,8 +1073,110 @@ def validate_translation_style(style):
     return cleaned, None
 
 
-def validate_advanced_inputs(api_base="", translation_color="", translation_style=""):
-    """Valida URL base, cor hexadecimal e estilo CSS antes da execucao.
+def normalize_source_lang(value):
+    """Normaliza idioma de origem para --source_lang; vazio ou 'auto' retorna 'auto'."""
+    cleaned = str(value or "").strip()
+    if not cleaned or cleaned.lower() == SOURCE_LANG_DEFAULT:
+        return SOURCE_LANG_DEFAULT
+    return cleaned
+
+
+def clamp_parallel_workers(value, default=PARALLEL_WORKERS_DEFAULT):
+    """Normaliza a quantidade de workers paralelos para [1, 8]."""
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(PARALLEL_WORKERS_MIN, min(PARALLEL_WORKERS_MAX, parsed))
+
+
+def validate_parallel_workers(value):
+    """Valida quantidade de workers paralelos (inteiro entre 1 e 8).
+
+    Retorna (workers_int|None, mensagem_erro_pt_br|None).
+    """
+    if value is None:
+        return PARALLEL_WORKERS_DEFAULT, None
+    if isinstance(value, bool):
+        return (
+            None,
+            f"Workers paralelos inv\u00e1lidos: informe um n\u00famero inteiro entre "
+            f"{PARALLEL_WORKERS_MIN} e {PARALLEL_WORKERS_MAX}.",
+        )
+    cleaned = str(value).strip()
+    if not cleaned:
+        return (
+            None,
+            f"Workers paralelos inv\u00e1lidos: informe um n\u00famero inteiro entre "
+            f"{PARALLEL_WORKERS_MIN} e {PARALLEL_WORKERS_MAX}.",
+        )
+    try:
+        parsed = int(cleaned)
+    except ValueError:
+        return (
+            None,
+            f"Workers paralelos inv\u00e1lidos: informe um n\u00famero inteiro entre "
+            f"{PARALLEL_WORKERS_MIN} e {PARALLEL_WORKERS_MAX}.",
+        )
+    if parsed < PARALLEL_WORKERS_MIN or parsed > PARALLEL_WORKERS_MAX:
+        return (
+            None,
+            f"Workers paralelos inv\u00e1lidos: informe um n\u00famero inteiro entre "
+            f"{PARALLEL_WORKERS_MIN} e {PARALLEL_WORKERS_MAX}.",
+        )
+    return parsed, None
+
+
+def validate_temperature(value):
+    """Valida temperatura de amostragem (0.0 a 2.0, ou vazio para padr\u00e3o do modelo).
+
+    Retorna (temperatura_normalizada|None, mensagem_erro_pt_br|None).
+    """
+    if value is None:
+        return "", None
+    if isinstance(value, bool):
+        return (
+            None,
+            "Temperatura inv\u00e1lida: informe um n\u00famero entre 0.0 e 2.0 "
+            "(ou deixe vazio para o padr\u00e3o do modelo).",
+        )
+    cleaned = str(value).strip()
+    if not cleaned:
+        return "", None
+    try:
+        parsed = float(cleaned)
+    except ValueError:
+        return (
+            None,
+            "Temperatura inv\u00e1lida: informe um n\u00famero entre 0.0 e 2.0 "
+            "(ou deixe vazio para o padr\u00e3o do modelo).",
+        )
+    if (
+        not math.isfinite(parsed)
+        or parsed < TEMPERATURE_MIN
+        or parsed > TEMPERATURE_MAX
+    ):
+        return (
+            None,
+            "Temperatura inv\u00e1lida: informe um n\u00famero entre 0.0 e 2.0 "
+            "(ou deixe vazio para o padr\u00e3o do modelo).",
+        )
+    return f"{parsed:g}", None
+
+
+def validate_advanced_inputs(
+    api_base="",
+    translation_color="",
+    translation_style="",
+    parallel_workers=None,
+    temperature="",
+    engine=None,
+    batch_api=False,
+    context_mode="",
+):
+    """Valida op\u00e7\u00f5es avan\u00e7adas (URL base, cor, CSS, workers e temperatura) antes da execu\u00e7\u00e3o.
 
     Retorna lista de mensagens de erro em portugues (vazia se tudo valido).
     """
@@ -1029,6 +1190,28 @@ def validate_advanced_inputs(api_base="", translation_color="", translation_styl
     _, style_err = validate_translation_style(translation_style)
     if style_err:
         errors.append(style_err)
+
+    check_workers = parallel_workers is not None
+    check_temp = temperature is not None and str(temperature).strip() != ""
+    if engine is not None:
+        caps = engine_capabilities(engine)
+        resolved_ctx = resolve_context_mode_for_engine(engine, context_mode)
+        workers_enabled = (
+            caps["parallel_workers"]
+            and not (batch_api and caps["batch_api"])
+            and resolved_ctx != CONTEXT_MODE_SESSION
+        )
+        check_workers = check_workers and workers_enabled
+        check_temp = check_temp and caps["temperature"]
+
+    if check_workers:
+        _, workers_err = validate_parallel_workers(parallel_workers)
+        if workers_err:
+            errors.append(workers_err)
+    if check_temp:
+        _, temp_err = validate_temperature(temperature)
+        if temp_err:
+            errors.append(temp_err)
     return errors
 
 
@@ -1330,13 +1513,16 @@ class _FastHtmlTitleAndCharsParser(HTMLParser):
             self._in_head = True
             return
         if t == "body":
+            self._in_head = False
             self._in_body = True
             self._has_body = True
             return
         if t in self._SKIP_TEXT_TAGS:
             self._skip_depth += 1
             return
-        if self._need_title and not self._in_head and t in self._TITLE_TAGS:
+        if self._need_title and t in self._TITLE_TAGS:
+            if self._in_head and t != "title":
+                return
             if t not in self._seen_title_tags:
                 self._seen_title_tags.add(t)
                 self._active_title_tags.append(t)
@@ -1360,10 +1546,14 @@ class _FastHtmlTitleAndCharsParser(HTMLParser):
                     break
 
     def handle_data(self, data):
-        if self._in_head or self._skip_depth > 0:
+        if self._skip_depth > 0:
             return
         stripped = data.strip()
         if not stripped:
+            return
+        if self._in_head:
+            if self._need_title and "title" in self._active_title_tags:
+                self._title_parts["title"].append(stripped)
             return
         if self._in_body:
             self._body_parts.append(stripped)
@@ -1671,7 +1861,10 @@ def _inspect_epub_chapters_ebooklib(path):
     for item, in_spine in ordered:
         fname = item.file_name
         norm_fname = fname.lstrip("./")
-        raw = item.get_content() if hasattr(item, "get_content") else b""
+        raw = getattr(item, "content", None)
+        if not raw and hasattr(item, "get_content"):
+            raw = item.get_content()
+        raw = raw or b""
         html_title, char_count = _extract_html_title_and_chars(raw)
         toc_title = toc_titles.get(norm_fname) or toc_titles.get(
             os.path.basename(norm_fname)

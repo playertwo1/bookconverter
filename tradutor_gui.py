@@ -72,6 +72,9 @@ from book_maker.gui_state import (  # noqa: E402
     FORMAT_ENV_KEYS as FORMAT_ENV_KEYS,
     MODEL_EXAMPLES as MODEL_EXAMPLES,
     MUTED_TEXT_COLOR as MUTED_TEXT_COLOR,
+    PARALLEL_WORKERS_DEFAULT as PARALLEL_WORKERS_DEFAULT,
+    PARALLEL_WORKERS_MAX as PARALLEL_WORKERS_MAX,
+    PARALLEL_WORKERS_MIN as PARALLEL_WORKERS_MIN,
     PERCENT_RE as PERCENT_RE,
     PROMPT_DEFAULT_LABEL as PROMPT_DEFAULT_LABEL,
     PROMPT_PRESETS as PROMPT_PRESETS,
@@ -81,6 +84,8 @@ from book_maker.gui_state import (  # noqa: E402
     SAMPLE_PARAGRAPHS_DEFAULT as SAMPLE_PARAGRAPHS_DEFAULT,
     SAMPLE_PARAGRAPHS_MAX as SAMPLE_PARAGRAPHS_MAX,
     SAMPLE_PARAGRAPHS_MIN as SAMPLE_PARAGRAPHS_MIN,
+    SOURCE_LANG_DEFAULT as SOURCE_LANG_DEFAULT,
+    SOURCE_LANG_PRESETS as SOURCE_LANG_PRESETS,
     STATUS_CANCELADO as STATUS_CANCELADO,
     STATUS_CONCLUIDO as STATUS_CONCLUIDO,
     STATUS_ERRO as STATUS_ERRO,
@@ -90,6 +95,9 @@ from book_maker.gui_state import (  # noqa: E402
     STATUS_TRADUZINDO as STATUS_TRADUZINDO,
     STOP_NOTES as STOP_NOTES,
     STOP_PREFIX as STOP_PREFIX,
+    TEMPERATURE_DEFAULT as TEMPERATURE_DEFAULT,
+    TEMPERATURE_MAX as TEMPERATURE_MAX,
+    TEMPERATURE_MIN as TEMPERATURE_MIN,
     TRANSLATION_COLOR_PRESETS as TRANSLATION_COLOR_PRESETS,
     TRANSLATION_STYLE_DEFAULT_LABEL as TRANSLATION_STYLE_DEFAULT_LABEL,
     TRANSLATION_STYLE_PRESETS as TRANSLATION_STYLE_PRESETS,
@@ -107,6 +115,7 @@ from book_maker.gui_state import (  # noqa: E402
     available_context_modes as available_context_modes,
     available_provider_presets as available_provider_presets,
     checkpoint_path_for as checkpoint_path_for,
+    clamp_parallel_workers as clamp_parallel_workers,
     clamp_test_num as clamp_test_num,
     clear_epub_chapters_cache as clear_epub_chapters_cache,
     compute_chapter_filter_args as compute_chapter_filter_args,
@@ -121,6 +130,7 @@ from book_maker.gui_state import (  # noqa: E402
     is_epub_path as is_epub_path,
     is_local_api_base as is_local_api_base,
     normalize_context_mode as normalize_context_mode,
+    normalize_source_lang as normalize_source_lang,
     parse_stop_status as parse_stop_status,
     pdf_epub_item_settings as pdf_epub_item_settings,
     pdf_epub_label as pdf_epub_label,
@@ -133,8 +143,10 @@ from book_maker.gui_state import (  # noqa: E402
     validate_advanced_inputs as validate_advanced_inputs,
     validate_api_base_url as validate_api_base_url,
     validate_glossary_file as validate_glossary_file,
+    validate_parallel_workers as validate_parallel_workers,
     validate_prompt_input as validate_prompt_input,
     validate_quality_inputs as validate_quality_inputs,
+    validate_temperature as validate_temperature,
     validate_translation_color as validate_translation_color,
     validate_translation_style as validate_translation_style,
 )
@@ -268,6 +280,8 @@ def build_translate_command(
     only_filelist=None,
     exclude_filelist=None,
     context_mode=None,
+    source_lang=None,
+    temperature=None,
 ):
     return _gui_commands.build_translate_command(
         python_exe,
@@ -295,6 +309,8 @@ def build_translate_command(
         only_filelist=only_filelist,
         exclude_filelist=exclude_filelist,
         context_mode=context_mode,
+        source_lang=source_lang,
+        temperature=temperature,
         base_dir=BASE_DIR,
     )
 
@@ -353,6 +369,8 @@ def build_pdf_epub_translate_command(
     provider=None,
     translation_color=None,
     translation_style=None,
+    source_lang=None,
+    temperature=None,
 ):
     return _gui_commands.build_pdf_epub_translate_command(
         python_exe,
@@ -371,6 +389,8 @@ def build_pdf_epub_translate_command(
         provider=provider,
         translation_color=translation_color,
         translation_style=translation_style,
+        source_lang=source_lang,
+        temperature=temperature,
         base_dir=BASE_DIR,
     )
 
@@ -1614,6 +1634,100 @@ class TranslatorApp(tk.Tk):
         self.translation_style_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
         self._bind_dynamic_wrap(style_col, self.translation_style_status_lbl)
 
+        # Linha inferior: Idioma de Origem, Workers Paralelos e Temperatura
+        ttk.Separator(self.advanced_body_frame, orient=tk.HORIZONTAL).grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(8, 6)
+        )
+        tuning_row = ttk.Frame(self.advanced_body_frame)
+        tuning_row.grid(row=2, column=0, columnspan=2, sticky="ew")
+        tuning_row.columnconfigure(0, weight=1, uniform="advanced_tuning")
+        tuning_row.columnconfigure(1, weight=1, uniform="advanced_tuning")
+        tuning_row.columnconfigure(2, weight=1, uniform="advanced_tuning")
+
+        # Idioma de origem (--source_lang)
+        src_lang_col = ttk.Frame(tuning_row)
+        src_lang_col.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        ttk.Label(
+            src_lang_col,
+            text="Idioma de Origem:",
+        ).pack(anchor=tk.W)
+        self.source_lang_var = tk.StringVar(
+            value=saved_prefs.get("source_lang", SOURCE_LANG_DEFAULT)
+        )
+        self.source_lang_combo = ttk.Combobox(
+            src_lang_col,
+            textvariable=self.source_lang_var,
+            values=list(SOURCE_LANG_PRESETS),
+            width=10,
+        )
+        self.source_lang_combo.pack(fill=tk.X, pady=(2, 0))
+        self.source_lang_status_lbl = ttk.Label(
+            src_lang_col,
+            text="(auto = detectar automaticamente)",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=170,
+            justify=tk.LEFT,
+        )
+        self.source_lang_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(src_lang_col, self.source_lang_status_lbl, min_wrap=100)
+
+        # Workers paralelos (--parallel-workers)
+        workers_col = ttk.Frame(tuning_row)
+        workers_col.grid(row=0, column=1, sticky="nsew", padx=(4, 4))
+        ttk.Label(
+            workers_col,
+            text="Workers Paralelos (1\u20138):",
+        ).pack(anchor=tk.W)
+        self.parallel_workers_var = tk.StringVar(
+            value=str(saved_prefs.get("parallel_workers", PARALLEL_WORKERS_DEFAULT))
+        )
+        self.parallel_workers_spin = ttk.Spinbox(
+            workers_col,
+            from_=PARALLEL_WORKERS_MIN,
+            to=PARALLEL_WORKERS_MAX,
+            increment=1,
+            textvariable=self.parallel_workers_var,
+            width=6,
+        )
+        self.parallel_workers_spin.pack(fill=tk.X, pady=(2, 0))
+        self.parallel_workers_status_lbl = ttk.Label(
+            workers_col,
+            text="",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=170,
+            justify=tk.LEFT,
+        )
+        self.parallel_workers_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(
+            workers_col, self.parallel_workers_status_lbl, min_wrap=100
+        )
+
+        # Temperatura (--temperature)
+        temp_col = ttk.Frame(tuning_row)
+        temp_col.grid(row=0, column=2, sticky="nsew", padx=(6, 0))
+        ttk.Label(
+            temp_col,
+            text="Temperatura (0.0\u20132.0):",
+        ).pack(anchor=tk.W)
+        self.temperature_var = tk.StringVar(
+            value=saved_prefs.get("temperature", TEMPERATURE_DEFAULT)
+        )
+        self.temperature_entry = ttk.Entry(
+            temp_col,
+            textvariable=self.temperature_var,
+            width=8,
+        )
+        self.temperature_entry.pack(fill=tk.X, pady=(2, 0))
+        self.temperature_status_lbl = ttk.Label(
+            temp_col,
+            text="",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=170,
+            justify=tk.LEFT,
+        )
+        self.temperature_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(temp_col, self.temperature_status_lbl, min_wrap=100)
+
         # Recolhido por padrao para manter a interface limpa para usuarios casuais
         self.advanced_body_frame.grid_remove()
 
@@ -1621,6 +1735,9 @@ class TranslatorApp(tk.Tk):
         self.provider_var.trace_add("write", self._on_advanced_var_change)
         self.translation_color_var.trace_add("write", self._on_advanced_var_change)
         self.translation_style_var.trace_add("write", self._on_advanced_var_change)
+        self.source_lang_var.trace_add("write", self._on_advanced_var_change)
+        self.parallel_workers_var.trace_add("write", self._on_advanced_var_change)
+        self.temperature_var.trace_add("write", self._on_advanced_var_change)
 
         # Buttons Frame (fixo no rodape do painel superior em duas linhas fixas)
         btn_frame = ttk.Frame(self.upper_container)
@@ -2106,10 +2223,57 @@ class TranslatorApp(tk.Tk):
             else ""
         )
         style = "" if raw_style == TRANSLATION_STYLE_DEFAULT_LABEL else raw_style
+        raw_source_lang = (
+            self.source_lang_var.get().strip()
+            if hasattr(self, "source_lang_var")
+            else SOURCE_LANG_DEFAULT
+        )
+        source_lang = normalize_source_lang(raw_source_lang)
+        raw_workers = (
+            self.parallel_workers_var.get().strip()
+            if hasattr(self, "parallel_workers_var")
+            else str(PARALLEL_WORKERS_DEFAULT)
+        )
+        raw_temp = (
+            self.temperature_var.get().strip()
+            if hasattr(self, "temperature_var")
+            else TEMPERATURE_DEFAULT
+        )
+
+        engine = self.engine_var.get() if hasattr(self, "engine_var") else ""
+        caps = engine_capabilities(engine)
+        locked = bool(
+            getattr(self, "_controls_locked", False) or TranslatorApp._is_busy(self)
+        )
+        batch_active = bool(
+            caps["batch_api"]
+            and hasattr(self, "batch_api_var")
+            and self.batch_api_var.get()
+        )
+        resolved_ctx = (
+            CONTEXT_MODE_OFF
+            if batch_active
+            else resolve_context_mode_for_engine(
+                engine,
+                (
+                    self.context_mode_var.get()
+                    if hasattr(self, "context_mode_var")
+                    else CONTEXT_MODE_OFF
+                ),
+            )
+        )
+        workers_supported = (
+            caps["parallel_workers"]
+            and not batch_active
+            and resolved_ctx != CONTEXT_MODE_SESSION
+        )
+        temp_supported = caps["temperature"]
 
         _, url_err = validate_api_base_url(api_base)
         _, color_err = validate_translation_color(color)
         _, style_err = validate_translation_style(style)
+        workers_val, workers_err = validate_parallel_workers(raw_workers)
+        temp_val, temp_err = validate_temperature(raw_temp)
 
         url_lbl = getattr(self, "api_base_status_lbl", None)
         if url_lbl is not None:
@@ -2173,9 +2337,106 @@ class TranslatorApp(tk.Tk):
                     foreground=MUTED_TEXT_COLOR,
                 )
 
+        src_lang_combo = getattr(self, "source_lang_combo", None)
+        if src_lang_combo is not None:
+            src_lang_combo.configure(
+                state=(
+                    tk.NORMAL
+                    if (not caps["is_antigravity"] and not locked)
+                    else tk.DISABLED
+                )
+            )
+        src_lang_lbl = getattr(self, "source_lang_status_lbl", None)
+        if src_lang_lbl is not None:
+            if caps["is_antigravity"]:
+                src_lang_lbl.configure(
+                    text="Indispon\u00edvel no Antigravity CLI.",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+            elif source_lang != SOURCE_LANG_DEFAULT:
+                src_lang_lbl.configure(
+                    text=f"Origem fixa: {source_lang} (--source_lang).",
+                    foreground="#1b6e2d",
+                )
+            else:
+                src_lang_lbl.configure(
+                    text="(auto = detectar automaticamente)",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+
+        workers_spin = getattr(self, "parallel_workers_spin", None)
+        if workers_spin is not None:
+            workers_spin.configure(
+                state=tk.NORMAL if (workers_supported and not locked) else tk.DISABLED
+            )
+        workers_lbl = getattr(self, "parallel_workers_status_lbl", None)
+        if workers_lbl is not None:
+            if not caps["parallel_workers"]:
+                if "Codex" in engine:
+                    workers_hint = "Indispon\u00edvel no Codex CLI (thread \u00fanica)."
+                else:
+                    workers_hint = "Dispon\u00edvel em OpenAI, Gemini e Claude."
+                workers_lbl.configure(text=workers_hint, foreground=MUTED_TEXT_COLOR)
+            elif batch_active:
+                workers_lbl.configure(
+                    text="Desativado com Batch API (--batch-api).",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+            elif resolved_ctx == CONTEXT_MODE_SESSION:
+                workers_lbl.configure(
+                    text="Desativado no modo de contexto Sess\u00e3o.",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+            elif workers_err:
+                workers_lbl.configure(text=workers_err, foreground="#c62828")
+            elif workers_val != PARALLEL_WORKERS_DEFAULT:
+                workers_lbl.configure(
+                    text=f"Concorr\u00eancia ativa: {workers_val} worker(s).",
+                    foreground="#1b6e2d",
+                )
+            else:
+                workers_lbl.configure(
+                    text=f"(1\u2013{PARALLEL_WORKERS_MAX}; padr\u00e3o: {PARALLEL_WORKERS_DEFAULT})",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+
+        temp_entry = getattr(self, "temperature_entry", None)
+        if temp_entry is not None:
+            temp_entry.configure(
+                state=tk.NORMAL if (temp_supported and not locked) else tk.DISABLED
+            )
+        temp_lbl = getattr(self, "temperature_status_lbl", None)
+        if temp_lbl is not None:
+            if not temp_supported:
+                if "Codex" in engine:
+                    temp_hint = "Indispon\u00edvel no Codex CLI."
+                else:
+                    temp_hint = "Dispon\u00edvel em OpenAI, Gemini e Claude."
+                temp_lbl.configure(text=temp_hint, foreground=MUTED_TEXT_COLOR)
+            elif temp_err:
+                temp_lbl.configure(text=temp_err, foreground="#c62828")
+            elif temp_val:
+                temp_lbl.configure(
+                    text=f"Temperatura ativa: {temp_val} (--temperature).",
+                    foreground="#1b6e2d",
+                )
+            else:
+                temp_lbl.configure(
+                    text="(vazio = padr\u00e3o do modelo)",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+
         summary_lbl = getattr(self, "advanced_summary_lbl", None)
         if summary_lbl is not None:
-            has_error = bool(url_err or color_err or style_err)
+            active_workers_err = workers_err if workers_supported else None
+            active_temp_err = temp_err if temp_supported else None
+            has_error = bool(
+                url_err
+                or color_err
+                or style_err
+                or active_workers_err
+                or active_temp_err
+            )
             if has_error:
                 summary_lbl.configure(
                     text="\u26a0 Configura\u00e7\u00e3o avan\u00e7ada inv\u00e1lida",
@@ -2191,6 +2452,16 @@ class TranslatorApp(tk.Tk):
                     parts.append("CSS")
                 elif color:
                     parts.append(f"Cor {color}")
+                if source_lang != SOURCE_LANG_DEFAULT and not caps["is_antigravity"]:
+                    parts.append(f"Origem: {source_lang}")
+                if (
+                    workers_supported
+                    and workers_val is not None
+                    and workers_val != PARALLEL_WORKERS_DEFAULT
+                ):
+                    parts.append(f"Workers: {workers_val}")
+                if temp_supported and temp_val:
+                    parts.append(f"Temp: {temp_val}")
                 if parts:
                     summary_lbl.configure(
                         text="Ativo: " + " \u2022 ".join(parts),
@@ -2297,6 +2568,7 @@ class TranslatorApp(tk.Tk):
                 self.context_mode_label_var.set(context_mode_label(canonical))
         finally:
             self._syncing_context_var = False
+        TranslatorApp._update_advanced_status(self)
         TranslatorApp._save_prefs(self)
 
     def _on_context_mode_var_change(self, *_args):
@@ -2312,6 +2584,7 @@ class TranslatorApp(tk.Tk):
                 self.context_mode_label_var.set(context_mode_label(canonical))
         finally:
             self._syncing_context_var = False
+        TranslatorApp._update_advanced_status(self)
         TranslatorApp._save_prefs(self)
 
     def _chapter_filter_key(self, book_path):
@@ -2751,6 +3024,7 @@ class TranslatorApp(tk.Tk):
         TranslatorApp._update_glossary_status(self)
         TranslatorApp._update_prompt_status(self)
         TranslatorApp._update_sample_button_label(self)
+        TranslatorApp._update_advanced_status(self)
         TranslatorApp._sync_chapter_picker_state(self)
 
     def _set_action_button_state(self, btn, enabled, *, active_bg, active_fg):
@@ -2965,6 +3239,9 @@ class TranslatorApp(tk.Tk):
                 "btn_epub_chapters",
                 "btn_epub_chapters_clear",
                 "btn_retranslate_epub",
+                "source_lang_combo",
+                "parallel_workers_spin",
+                "temperature_entry",
             ):
                 widget = getattr(self, attr, None)
                 if widget is not None:
@@ -3081,6 +3358,13 @@ class TranslatorApp(tk.Tk):
             provider=raw_provider,
             translation_color=_get_str("translation_color_var", ""),
             translation_style=raw_style,
+            source_lang=normalize_source_lang(
+                _get_str("source_lang_var", SOURCE_LANG_DEFAULT)
+            ),
+            parallel_workers=clamp_parallel_workers(
+                _get_str("parallel_workers_var", str(PARALLEL_WORKERS_DEFAULT))
+            ),
+            temperature=_get_str("temperature_var", TEMPERATURE_DEFAULT),
         )
 
     # ------------------------------------------------------------------
@@ -3240,6 +3524,13 @@ class TranslatorApp(tk.Tk):
             "context_mode": normalize_context_mode(
                 _str_val("context_mode_var", DEFAULT_GUI_PREFS["context_mode"])
             ),
+            "source_lang": normalize_source_lang(
+                _str_val("source_lang_var", DEFAULT_GUI_PREFS["source_lang"])
+            ),
+            "parallel_workers": clamp_parallel_workers(
+                _str_val("parallel_workers_var", str(PARALLEL_WORKERS_DEFAULT))
+            ),
+            "temperature": _str_val("temperature_var", TEMPERATURE_DEFAULT),
         }
 
     def _save_prefs(self):
@@ -4041,10 +4332,33 @@ class TranslatorApp(tk.Tk):
         )
 
         if needs_translation:
+            workers_val = (
+                self.parallel_workers_var.get().strip()
+                if hasattr(self, "parallel_workers_var")
+                else None
+            )
+            temp_val = (
+                self.temperature_var.get().strip()
+                if hasattr(self, "temperature_var")
+                else ""
+            )
+            batch_val = bool(
+                self.batch_api_var.get() if hasattr(self, "batch_api_var") else False
+            )
+            ctx_val = (
+                self.context_mode_var.get().strip()
+                if hasattr(self, "context_mode_var")
+                else ""
+            )
             advanced_errors = validate_advanced_inputs(
                 api_base=api_base_val,
                 translation_color=color_val,
                 translation_style=style_val,
+                parallel_workers=workers_val,
+                temperature=temp_val,
+                engine=engine,
+                batch_api=batch_val,
+                context_mode=ctx_val,
             )
             if advanced_errors:
                 if hasattr(self, "toggle_advanced_panel"):
@@ -4474,6 +4788,8 @@ class TranslatorApp(tk.Tk):
                 provider = run_config.provider or None
                 translation_color = run_config.translation_color or None
                 translation_style = run_config.translation_style or None
+                source_lang = run_config.source_lang or None
+                temperature = run_config.temperature or None
             else:
                 model = self.model_var.get().strip() or None
                 effort = self.effort_var.get().strip() or None
@@ -4517,6 +4833,16 @@ class TranslatorApp(tk.Tk):
                     if hasattr(self, "translation_style_var")
                     else None
                 )
+                source_lang = (
+                    self.source_lang_var.get().strip() or None
+                    if hasattr(self, "source_lang_var")
+                    else None
+                )
+                temperature = (
+                    self.temperature_var.get().strip() or None
+                    if hasattr(self, "temperature_var")
+                    else None
+                )
             cmd = build_pdf_epub_translate_command(
                 VENV_PYTHON,
                 book_path,
@@ -4534,6 +4860,8 @@ class TranslatorApp(tk.Tk):
                 provider=provider,
                 translation_color=translation_color,
                 translation_style=translation_style,
+                source_lang=source_lang,
+                temperature=temperature,
             )
         else:
             cmd = pej.build_pdf_epub_command(
@@ -4986,6 +5314,8 @@ class TranslatorApp(tk.Tk):
             api_base=run_config.api_base,
             translation_color=run_config.translation_color,
             translation_style=run_config.translation_style,
+            temperature=run_config.temperature,
+            engine=run_config.engine,
         )
         if advanced_errors:
             if hasattr(self, "toggle_advanced_panel"):
@@ -5175,6 +5505,8 @@ class TranslatorApp(tk.Tk):
             api_base=run_config.api_base,
             translation_color=run_config.translation_color,
             translation_style=run_config.translation_style,
+            temperature=run_config.temperature,
+            engine=run_config.engine,
         )
         if advanced_errors:
             if hasattr(self, "toggle_advanced_panel"):
@@ -5276,6 +5608,8 @@ class TranslatorApp(tk.Tk):
                     only_filelist=sample_only,
                     exclude_filelist=sample_exclude,
                     context_mode=run_config.context_mode or None,
+                    source_lang=run_config.source_lang or None,
+                    temperature=run_config.temperature or None,
                 )
                 self.log(
                     f"\n[AMOSTRA {test_num} PAR\u00c1GRAFOS] {' '.join(pej.redact_command(cmd))}\n\n"
@@ -5679,6 +6013,9 @@ class TranslatorApp(tk.Tk):
             translation_color = run_config.translation_color or None
             translation_style = run_config.translation_style or None
             context_mode = run_config.context_mode or None
+            source_lang = run_config.source_lang or None
+            parallel_workers = run_config.parallel_workers
+            temperature = run_config.temperature or None
         else:
             resume_wanted = self.resume_var.get()
             single_mode = self.single_var.get()
@@ -5727,6 +6064,21 @@ class TranslatorApp(tk.Tk):
                 if hasattr(self, "context_mode_var")
                 else None
             ) or None
+            source_lang = (
+                self.source_lang_var.get().strip() or None
+                if hasattr(self, "source_lang_var")
+                else None
+            )
+            parallel_workers = (
+                clamp_parallel_workers(self.parallel_workers_var.get())
+                if hasattr(self, "parallel_workers_var")
+                else None
+            )
+            temperature = (
+                self.temperature_var.get().strip() or None
+                if hasattr(self, "temperature_var")
+                else None
+            )
 
         only_filelist, exclude_filelist = TranslatorApp._resolve_chapter_filter_for_run(
             self, book_path, run_config=run_config
@@ -5768,6 +6120,9 @@ class TranslatorApp(tk.Tk):
             only_filelist=only_filelist,
             exclude_filelist=exclude_filelist,
             context_mode=context_mode,
+            source_lang=source_lang,
+            parallel_workers=parallel_workers,
+            temperature=temperature,
         )
 
         self.log(f"Iniciando comando:\n{' '.join(pej.redact_command(cmd))}\n\n")
