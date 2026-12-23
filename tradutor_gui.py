@@ -2971,11 +2971,33 @@ class TranslatorApp(tk.Tk):
             active_fg=ACTION_BTN_SAMPLE_FG,
         )
 
+        btn_retranslate = getattr(self, "btn_retranslate_epub", None)
+        if btn_retranslate is not None:
+            btn_retranslate.configure(
+                state=(
+                    tk.NORMAL
+                    if (caps["retranslate_epub"] and not locked)
+                    else tk.DISABLED
+                )
+            )
+        retranslate_tooltip = getattr(self, "_retranslate_tooltip", None)
+        if retranslate_tooltip is not None:
+            if not caps["retranslate_epub"]:
+                retranslate_tooltip.set_text(
+                    "A retradu\u00e7\u00e3o seletiva (--retranslate) n\u00e3o est\u00e1 dispon\u00edvel para o Antigravity CLI."
+                )
+            elif locked:
+                retranslate_tooltip.set_text("Aguarde o processo atual terminar.")
+            else:
+                retranslate_tooltip.set_text(
+                    "Retraduzir um par\u00e1grafo ou trecho espec\u00edfico em um EPUB bil\u00edngue (--retranslate)."
+                )
+
         compat_lbl = getattr(self, "quality_compat_lbl", None)
         if compat_lbl is not None:
             if caps["is_antigravity"]:
                 compat_lbl.configure(
-                    text="Antigravity CLI n\u00e3o suporta gloss\u00e1rio, prompt personalizado, contexto nem pr\u00e9via de amostra."
+                    text="Antigravity CLI n\u00e3o suporta gloss\u00e1rio, prompt personalizado, contexto, pr\u00e9via de amostra nem retradu\u00e7\u00e3o de EPUB."
                 )
             elif caps["is_google"]:
                 compat_lbl.configure(
@@ -3237,9 +3259,19 @@ class TranslatorApp(tk.Tk):
             on_engine_change = getattr(self, "on_engine_change", None)
             if callable(on_engine_change):
                 on_engine_change()
-            btn_retranslate = getattr(self, "btn_retranslate_epub", None)
-            if btn_retranslate is not None:
-                btn_retranslate.configure(state=tk.NORMAL)
+            else:
+                btn_retranslate = getattr(self, "btn_retranslate_epub", None)
+                if btn_retranslate is not None:
+                    engine = (
+                        self.engine_var.get() if hasattr(self, "engine_var") else ""
+                    )
+                    btn_retranslate.configure(
+                        state=(
+                            tk.NORMAL
+                            if engine_capabilities(engine)["retranslate_epub"]
+                            else tk.DISABLED
+                        )
+                    )
             TranslatorApp._sync_plan_preview_button_state(self)
             TranslatorApp._sync_chapter_picker_state(self)
 
@@ -5270,7 +5302,7 @@ class TranslatorApp(tk.Tk):
             return
 
         run_config = TranslatorApp._build_run_config(self)
-        if "Antigravity" in run_config.engine:
+        if not engine_capabilities(run_config.engine)["retranslate_epub"]:
             messagebox.showerror(
                 "Retradu\u00e7\u00e3o de EPUB",
                 "A retradu\u00e7\u00e3o seletiva (--retranslate) n\u00e3o est\u00e1 "
