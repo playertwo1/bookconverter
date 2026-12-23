@@ -14,14 +14,19 @@ from book_maker import pdf_epub_job as pej
 from book_maker.gui_state import (
     BASE_DIR,
     ENGINE_MODELS,
+    PARALLEL_WORKERS_DEFAULT,
     PROVIDER_DEFAULT_LABEL,
+    SOURCE_LANG_DEFAULT,
     checkpoint_path_for,
     clamp_test_num,
     engine_capabilities,
     normalize_context_mode,
+    normalize_source_lang,
     resolve_context_mode_for_engine,
     resolve_prompt_arg,
     validate_api_base_url,
+    validate_parallel_workers,
+    validate_temperature,
     validate_translation_color,
     validate_translation_style,
 )
@@ -106,6 +111,8 @@ def build_translate_command(
     only_filelist=None,
     exclude_filelist=None,
     context_mode=None,
+    source_lang=None,
+    temperature=None,
     base_dir=None,
 ):
     """Monta a linha de comando do make_book.py para um unico livro.
@@ -184,6 +191,16 @@ def build_translate_command(
     if cleaned_style:
         cmd.extend(["--translation_style", cleaned_style])
 
+    cleaned_source_lang = normalize_source_lang(source_lang)
+    if cleaned_source_lang and cleaned_source_lang != SOURCE_LANG_DEFAULT:
+        cmd.extend(["--source_lang", cleaned_source_lang])
+
+    cleaned_temp, temp_err = validate_temperature(temperature)
+    if temp_err:
+        raise ValueError(temp_err)
+    if cleaned_temp and caps["temperature"]:
+        cmd.extend(["--temperature", cleaned_temp])
+
     if effort and ("none" in effort.lower() or "no-thinking" in effort.lower()):
         if any(x in engine for x in ("OpenAI", "Claude")):
             cmd.append("--no-thinking")
@@ -236,12 +253,17 @@ def build_translate_command(
     if single_mode:
         cmd.append("--single_translate")
 
+    resolved_workers = PARALLEL_WORKERS_DEFAULT
+    if parallel_workers is not None:
+        parsed_workers, workers_err = validate_parallel_workers(parallel_workers)
+        if workers_err:
+            raise ValueError(workers_err)
+        resolved_workers = parsed_workers
+
     if optimize_batches and not test_mode:
         is_llm = any(x in engine for x in ("Codex", "OpenAI", "Gemini", "Claude"))
         is_parallel_api = (
-            any(x in engine for x in ("OpenAI", "Gemini", "Claude"))
-            and not use_batch_api
-            and resolved_ctx != "session"
+            caps["parallel_workers"] and not use_batch_api and resolved_ctx != "session"
         )
         if is_llm:
             if ext == ".epub":
@@ -249,11 +271,11 @@ def build_translate_command(
                 if "Codex" in engine:
                     cmd.extend(["--accumulated_num", "2400"])
                 elif is_parallel_api:
-                    cmd.extend(["--parallel-workers", str(parallel_workers or 4)])
+                    cmd.extend(["--parallel-workers", str(resolved_workers)])
             elif ext == ".md":
                 cmd.extend(["--batch_size", "20"])
                 if is_parallel_api:
-                    cmd.extend(["--parallel-workers", str(parallel_workers or 4)])
+                    cmd.extend(["--parallel-workers", str(resolved_workers)])
             elif ext in (".txt", ".pdf"):
                 cmd.extend(["--batch_size", "20"])
 
@@ -526,6 +548,8 @@ def build_pdf_epub_translate_command(
     provider=None,
     translation_color=None,
     translation_style=None,
+    source_lang=None,
+    temperature=None,
     base_dir=None,
 ):
     """Comando da rota --to-epub (EPUB bilingue) para um PDF da fila.
@@ -555,6 +579,8 @@ def build_pdf_epub_translate_command(
         provider=provider,
         translation_color=translation_color,
         translation_style=translation_style,
+        source_lang=source_lang,
+        temperature=temperature,
         base_dir=base_dir,
     )
     if batch_api and engine_capabilities(engine)["batch_api"]:

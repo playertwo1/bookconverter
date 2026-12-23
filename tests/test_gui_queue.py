@@ -1147,6 +1147,9 @@ def test_load_saved_prefs_defaults_and_corrupted_fallback(tmp_path):
         "translation_color": "",
         "translation_style": "",
         "context_mode": "",
+        "source_lang": "auto",
+        "parallel_workers": 4,
+        "temperature": "",
     }
     assert gui.GDRIVE_FOLDER_ID == ""
 
@@ -1220,6 +1223,9 @@ def test_save_and_load_prefs_roundtrip(tmp_path):
         "translation_color": "",
         "translation_style": "",
         "context_mode": "",
+        "source_lang": "auto",
+        "parallel_workers": 4,
+        "temperature": "",
     }
 
 

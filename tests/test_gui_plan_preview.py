@@ -1191,6 +1191,90 @@ def test_inspect_epub_chapters_fast_matches_ebooklib_parity_and_nav(tmp_path):
     assert fast_nav[2].in_spine is False
 
 
+def test_inspect_epub_chapters_fast_captures_head_title_with_ebooklib_parity(tmp_path):
+    import zipfile
+    from book_maker import gui_state
+
+    xhtml_head_title = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<html xmlns="http://www.w3.org/1999/xhtml">\n'
+        "  <head>\n"
+        "    <title>Chapter One: The Beginning</title>\n"
+        "    <style>p { color: red; }</style>\n"
+        "  </head>\n"
+        "  <body>\n"
+        "    <p>Hello world text.</p>\n"
+        "  </body>\n"
+        "</html>\n"
+    ).encode("utf-8")
+
+    # Direct parser parity check: title comes from <head><title>, char count excludes <head>
+    fast_title, fast_chars = gui_state._extract_html_title_and_chars_fast(
+        xhtml_head_title
+    )
+    bs_title, bs_chars = gui_state._extract_html_title_and_chars(xhtml_head_title)
+    assert fast_title == "Chapter One: The Beginning"
+    assert fast_chars == len("Hello world text.")
+    assert (fast_title, fast_chars) == (bs_title, bs_chars)
+
+    # Edge cases: h1 takes precedence over <head><title>, first <title> wins,
+    # <rt>/<rp> skipped inside <title>, and <head> text excluded when <body> is absent
+    xhtml_precedence = (
+        "<html><head><title>Head Title</title><title>Second Title</title></head>"
+        "<body><h1>Visible Heading</h1><p>Body</p></body></html>"
+    ).encode("utf-8")
+    assert gui_state._extract_html_title_and_chars_fast(xhtml_precedence) == (
+        "Visible Heading",
+        len("Visible Heading Body"),
+    )
+
+    xhtml_first_title_no_body = (
+        "<html><head><title>First Title</title>"
+        "<title>Second</title><style>.x{}</style></head>"
+        "<p>No <ruby>Kanji<rp>(</rp><rt>furigana</rt><rp>)</rp></ruby> body</p></html>"
+    ).encode("utf-8")
+    t_no_body, c_no_body = gui_state._extract_html_title_and_chars_fast(
+        xhtml_first_title_no_body
+    )
+    assert t_no_body == "First Title"
+    assert c_no_body == len("No Kanji body")
+
+    # Full EPUB parity test: chapter with no TOC entry, no h1-h3, and a <head><title>
+    epub_path = tmp_path / "head_title_only.epub"
+    with zipfile.ZipFile(epub_path, "w") as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            "<rootfiles>"
+            '<rootfile full-path="content.opf" media-type="application/oebps-package+xml"/>'
+            "</rootfiles></container>",
+        )
+        zf.writestr(
+            "content.opf",
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Book</dc:title><dc:language>en</dc:language>"
+            '<dc:identifier id="uid">id-1</dc:identifier>'
+            "</metadata>"
+            "<manifest>"
+            '<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            '<spine><itemref idref="ch1"/></spine>'
+            "</package>",
+        )
+        zf.writestr("ch1.xhtml", xhtml_head_title)
+
+    fast_chapters = gui_state._inspect_epub_chapters_fast(str(epub_path))
+    ebooklib_chapters = gui_state._inspect_epub_chapters_ebooklib(str(epub_path))
+    assert len(fast_chapters) == 1
+    assert fast_chapters[0].title == "Chapter One: The Beginning"
+    assert fast_chapters[0].char_count == len("Hello world text.")
+    assert fast_chapters == ebooklib_chapters
+
+
 def test_inspect_epub_chapters_falls_back_to_ebooklib_on_malformed_or_non_utf8(
     tmp_path, monkeypatch
 ):

@@ -552,3 +552,258 @@ def test_local_api_base_allows_openai_engine_without_api_key(
     gui_app.start_queue()
     assert not errors
     assert launched == [True]
+
+
+# ---------------------------------------------------------------------------
+# Source language, parallel workers, and temperature tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("", "auto"),
+        ("   ", "auto"),
+        ("auto", "auto"),
+        ("AUTO", "auto"),
+        (" de ", "de"),
+        ("en", "en"),
+        ("zh-hans", "zh-hans"),
+    ],
+)
+def test_normalize_source_lang(raw, expected):
+    assert gui.normalize_source_lang(raw) == expected
+
+
+@pytest.mark.parametrize("val,expected", [(1, 1), ("4", 4), ("8", 8), (None, 4)])
+def test_validate_parallel_workers_accepts_valid(val, expected):
+    parsed, err = gui.validate_parallel_workers(val)
+    assert err is None
+    assert parsed == expected
+
+
+@pytest.mark.parametrize("val", ["", "0", "-1", "9", "abc", "2.5", True])
+def test_validate_parallel_workers_rejects_invalid(val):
+    parsed, err = gui.validate_parallel_workers(val)
+    assert parsed is None
+    assert err is not None
+
+
+@pytest.mark.parametrize(
+    "val,expected",
+    [("", ""), ("   ", ""), (None, ""), ("0", "0"), ("0.7", "0.7"), ("2.0", "2")],
+)
+def test_validate_temperature_accepts_valid(val, expected):
+    parsed, err = gui.validate_temperature(val)
+    assert err is None
+    assert parsed == expected
+
+
+@pytest.mark.parametrize("val", ["-0.1", "2.1", "abc", "nan", "inf", True])
+def test_validate_temperature_rejects_invalid(val):
+    parsed, err = gui.validate_temperature(val)
+    assert parsed is None
+    assert err is not None
+
+
+def test_source_lang_workers_temperature_prefs_roundtrip(tmp_path):
+    prefs_file = tmp_path / ".gui_prefs.json"
+    gui.save_prefs(
+        {
+            "source_lang": "  de  ",
+            "parallel_workers": 2,
+            "temperature": "0.35",
+        },
+        filepath=str(prefs_file),
+    )
+    loaded = gui.load_saved_prefs(filepath=str(prefs_file))
+    assert loaded["source_lang"] == "de"
+    assert loaded["parallel_workers"] == 2
+    assert loaded["temperature"] == "0.35"
+
+    # Out-of-range / invalid persisted values normalize cleanly
+    prefs_file.write_text(
+        json.dumps(
+            {
+                "source_lang": "   ",
+                "parallel_workers": 99,
+                "temperature": "9.9",
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded_fallback = gui.load_saved_prefs(filepath=str(prefs_file))
+    assert loaded_fallback["source_lang"] == "auto"
+    assert loaded_fallback["parallel_workers"] == 8
+    assert loaded_fallback["temperature"] == ""
+
+
+def test_build_translate_command_emits_source_lang_workers_temperature_with_guards():
+    # Defaults preserve existing behavior: no --source_lang, no --temperature, 4 workers
+    cmd_default = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "OpenAI (API Key)",
+        "pt-br",
+        api_key="sk-test",
+    )
+    assert "--source_lang" not in cmd_default
+    assert "--temperature" not in cmd_default
+    assert cmd_default[cmd_default.index("--parallel-workers") + 1] == "4"
+
+    # Explicit overrides emitted on supported API engine
+    cmd_custom = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "OpenAI (API Key)",
+        "pt-br",
+        api_key="sk-test",
+        source_lang="de",
+        parallel_workers=1,
+        temperature="0.3",
+    )
+    assert cmd_custom[cmd_custom.index("--source_lang") + 1] == "de"
+    assert cmd_custom[cmd_custom.index("--parallel-workers") + 1] == "1"
+    assert cmd_custom[cmd_custom.index("--temperature") + 1] == "0.3"
+
+    # Codex omits --parallel-workers and --temperature, but still accepts --source_lang
+    cmd_codex = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "Codex CLI (ChatGPT Plus)",
+        "pt-br",
+        source_lang="de",
+        parallel_workers=2,
+        temperature="0.5",
+    )
+    assert cmd_codex[cmd_codex.index("--source_lang") + 1] == "de"
+    assert "--parallel-workers" not in cmd_codex
+    assert "--temperature" not in cmd_codex
+
+    # Batch API and session context suppress --parallel-workers
+    cmd_batch = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "Claude (Anthropic API Key)",
+        "pt-br",
+        api_key="sk-ant",
+        batch_api=True,
+        parallel_workers=2,
+        temperature="0.2",
+    )
+    assert "--parallel-workers" not in cmd_batch
+    assert cmd_batch[cmd_batch.index("--temperature") + 1] == "0.2"
+
+    cmd_session = gui.build_translate_command(
+        "py.exe",
+        "livro.epub",
+        "OpenAI (API Key)",
+        "pt-br",
+        api_key="sk-test",
+        context_mode="session",
+        parallel_workers=2,
+    )
+    assert "--parallel-workers" not in cmd_session
+
+    # Invalid temperature / workers raise ValueError
+    with pytest.raises(ValueError, match="Temperatura"):
+        gui.build_translate_command(
+            "py.exe",
+            "livro.epub",
+            "OpenAI (API Key)",
+            "pt-br",
+            temperature="3.5",
+        )
+    with pytest.raises(ValueError, match="Workers"):
+        gui.build_translate_command(
+            "py.exe",
+            "livro.epub",
+            "OpenAI (API Key)",
+            "pt-br",
+            parallel_workers=0,
+        )
+
+
+def test_advanced_tuning_controls_layout_capability_gating_and_validation(
+    gui_app, tmp_path, monkeypatch
+):
+    gui_app.toggle_advanced_panel(expand=True)
+    gui_app.update()
+
+    # All new controls fit inside opts_frame without horizontal clipping
+    opts_right = gui_app.opts_frame.winfo_rootx() + gui_app.opts_frame.winfo_width()
+    for widget in (
+        gui_app.source_lang_combo,
+        gui_app.parallel_workers_spin,
+        gui_app.temperature_entry,
+    ):
+        assert widget.winfo_width() > 0
+        assert widget.winfo_rootx() + widget.winfo_width() <= opts_right + 2
+
+    # Codex disables parallel_workers and temperature with inline hints
+    gui_app.engine_var.set("Codex CLI (ChatGPT Plus)")
+    gui_app.on_engine_change()
+    gui_app.update()
+    assert str(gui_app.parallel_workers_spin.cget("state")) == tk.DISABLED
+    assert str(gui_app.temperature_entry.cget("state")) == tk.DISABLED
+    assert "Codex" in gui_app.parallel_workers_status_lbl.cget("text")
+    assert "Codex" in gui_app.temperature_status_lbl.cget("text")
+
+    # OpenAI enables both; setting overrides updates advanced_summary_lbl
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.source_lang_var.set("de")
+    gui_app.parallel_workers_var.set("2")
+    gui_app.temperature_var.set("0.4")
+    gui_app.update()
+    assert str(gui_app.parallel_workers_spin.cget("state")) == tk.NORMAL
+    assert str(gui_app.temperature_entry.cget("state")) == tk.NORMAL
+    summary_text = gui_app.advanced_summary_lbl.cget("text")
+    assert "Origem: de" in summary_text
+    assert "Workers: 2" in summary_text
+    assert "Temp: 0.4" in summary_text
+
+    # Session context disables parallel_workers with inline hint
+    gui_app.context_mode_var.set("session")
+    gui_app.update()
+    assert str(gui_app.parallel_workers_spin.cget("state")) == tk.DISABLED
+    assert "Sessão" in gui_app.parallel_workers_status_lbl.cget("text")
+    gui_app.context_mode_var.set("")
+    gui_app.update()
+    assert str(gui_app.parallel_workers_spin.cget("state")) == tk.NORMAL
+
+    # Claude Batch API disables parallel_workers with inline hint
+    gui_app.engine_var.set("Claude (Anthropic API Key)")
+    gui_app.on_engine_change()
+    gui_app.batch_api_var.set(True)
+    gui_app._on_batch_api_toggle()
+    gui_app.update()
+    assert str(gui_app.parallel_workers_spin.cget("state")) == tk.DISABLED
+    assert "Batch API" in gui_app.parallel_workers_status_lbl.cget("text")
+
+    # Invalid temperature blocks start_queue with inline error
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.key_var.set("sk-test")
+    book = tmp_path / "book.epub"
+    book.write_bytes(b"epub")
+    gui_app.book_queue = [
+        {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    errors = []
+    monkeypatch.setattr(
+        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
+    )
+    launched = []
+    monkeypatch.setattr(
+        gui.TranslatorApp,
+        "_begin_queue_execution",
+        lambda self, *a, **kw: launched.append(True),
+    )
+
+    gui_app.temperature_var.set("9.5")
+    gui_app.update()
+    assert str(gui_app.temperature_status_lbl.cget("foreground")) == "#c62828"
+    gui_app.start_queue()
+    assert len(errors) == 1
+    assert not launched

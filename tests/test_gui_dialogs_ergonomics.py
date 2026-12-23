@@ -1091,3 +1091,84 @@ def test_pdf_epub_dialog_unsaved_close_and_remove_confirmations(
     finally:
         if dlg_saved.winfo_exists():
             dlg_saved.destroy()
+
+
+def _assert_scrolled_text_with_tab_traversal(dialog, text_widget, scrollbar):
+    assert isinstance(text_widget, tk.Text)
+    assert isinstance(scrollbar, ttk.Scrollbar)
+    assert str(scrollbar.cget("orient")) == "vertical"
+    assert str(text_widget.cget("yscrollcommand")) != ""
+    assert str(scrollbar.cget("command")) != ""
+    assert scrollbar.master is text_widget.master
+
+    before_text = text_widget.get("1.0", "end-1c")
+
+    # Forward Tab moves focus out without inserting a tab character
+    text_widget.focus_force()
+    dialog.update()
+    assert dialog.focus_get() is text_widget
+    text_widget.event_generate("<Tab>")
+    dialog.update()
+    assert dialog.focus_get() is not text_widget
+    assert "\t" not in text_widget.get("1.0", "end-1c")
+    assert text_widget.get("1.0", "end-1c") == before_text
+
+    # Reverse Shift-Tab and ISO_Left_Tab move focus out without inserting a tab
+    for seq in ("<Shift-Tab>", "<ISO_Left_Tab>"):
+        text_widget.focus_force()
+        dialog.update()
+        assert dialog.focus_get() is text_widget
+        text_widget.event_generate(seq)
+        dialog.update()
+        assert dialog.focus_get() is not text_widget
+        assert "\t" not in text_widget.get("1.0", "end-1c")
+        assert text_widget.get("1.0", "end-1c") == before_text
+
+
+def test_prompt_editor_dialog_multiline_inputs_have_scrollbars_and_tab_traversal(
+    gui_app,
+):
+    dlg = gui.PromptEditorDialog(gui_app, initial_prompt="")
+    try:
+        dlg.update()
+        for text_widget, scrollbar in (
+            (dlg.system_text, dlg.system_scrollbar),
+            (dlg.style_text, dlg.style_scrollbar),
+            (dlg.user_text, dlg.user_scrollbar),
+        ):
+            _assert_scrolled_text_with_tab_traversal(dlg, text_widget, scrollbar)
+
+        # Return still inserts newlines normally
+        dlg.system_text.focus_force()
+        dlg.system_text.insert("1.0", "line1")
+        dlg.system_text.mark_set("insert", "end-1c")
+        dlg.system_text.event_generate("<Return>")
+        dlg.update()
+        assert dlg.system_text.get("1.0", "end-1c") == "line1\n"
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+
+def test_retranslate_dialog_multiline_inputs_have_scrollbars_and_tab_traversal(
+    gui_app,
+):
+    dlg = gui.RetranslateDialog(gui_app)
+    try:
+        dlg.update()
+        for text_widget, scrollbar in (
+            (dlg.start_text, dlg.start_scrollbar),
+            (dlg.end_text, dlg.end_scrollbar),
+        ):
+            _assert_scrolled_text_with_tab_traversal(dlg, text_widget, scrollbar)
+
+        # Return still inserts newlines normally
+        dlg.start_text.focus_force()
+        dlg.start_text.insert("1.0", "first")
+        dlg.start_text.mark_set("insert", "end-1c")
+        dlg.start_text.event_generate("<Return>")
+        dlg.update()
+        assert dlg.start_text.get("1.0", "end-1c") == "first\n"
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
