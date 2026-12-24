@@ -2278,7 +2278,7 @@ def test_pdf_epub_dialog_modeless_layout_shortcuts_and_ocr_coupling(pdfs, monkey
         # Modeless and transient
         assert dlg.grab_current() is None
         assert bool(dlg.transient())
-        assert tuple(bool(x) for x in dlg.resizable()) == (True, False)
+        assert tuple(bool(x) for x in dlg.resizable()) == (True, True)
 
         # Fits within 700x580 minimum window bounds
         assert dlg.winfo_reqwidth() <= 700

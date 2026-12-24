@@ -1150,6 +1150,8 @@ def test_load_saved_prefs_defaults_and_corrupted_fallback(tmp_path):
         "source_lang": "auto",
         "parallel_workers": 4,
         "temperature": "",
+        "translate_tags": "",
+        "exclude_translate_tags": "",
     }
     assert gui.GDRIVE_FOLDER_ID == ""
 
@@ -1226,6 +1228,8 @@ def test_save_and_load_prefs_roundtrip(tmp_path):
         "source_lang": "auto",
         "parallel_workers": 4,
         "temperature": "",
+        "translate_tags": "",
+        "exclude_translate_tags": "",
     }
 
 

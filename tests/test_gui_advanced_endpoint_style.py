@@ -807,3 +807,196 @@ def test_advanced_tuning_controls_layout_capability_gating_and_validation(
     gui_app.start_queue()
     assert len(errors) == 1
     assert not launched
+
+
+def test_advanced_html_tags_and_reset_defaults_tk(gui_app, tmp_path):
+    gui_app.toggle_advanced_panel(expand=True)
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.update()
+
+    # HTML tag widgets fit inside opts_frame without horizontal clipping
+    opts_right = gui_app.opts_frame.winfo_rootx() + gui_app.opts_frame.winfo_width()
+    for widget in (
+        gui_app.translate_tags_entry,
+        gui_app.exclude_translate_tags_entry,
+        gui_app.btn_exclude_tags_preset,
+        gui_app.btn_reset_advanced,
+    ):
+        assert widget.winfo_width() > 0
+        assert widget.winfo_rootx() + widget.winfo_width() <= opts_right + 2
+
+    # Preset button populates exclude_translate_tags_var with code,pre,sup
+    gui_app.btn_exclude_tags_preset.invoke()
+    gui_app.update()
+    assert gui_app.exclude_translate_tags_var.get() == "code,pre,sup"
+    assert "code,pre,sup" in gui_app.exclude_translate_tags_status_lbl.cget("text")
+
+    # Setting include tags shows warning that it overrides automatic plan
+    gui_app.translate_tags_var.set("p,blockquote")
+    gui_app.update()
+    assert "plano" in gui_app.translate_tags_status_lbl.cget("text").lower()
+    assert "Tags: p,blockquote" in gui_app.advanced_summary_lbl.cget("text")
+    assert "Excluir: code,pre,sup" in gui_app.advanced_summary_lbl.cget("text")
+
+    # Mutate all advanced fields then click Restaurar padroes
+    gui_app.api_base_var.set("http://localhost:11434/v1")
+    gui_app.provider_var.set("ollama")
+    gui_app.translation_color_var.set("#1e6091")
+    gui_app.translation_style_var.set("color: #1e6091; font-style: italic;")
+    gui_app.source_lang_var.set("de")
+    gui_app.parallel_workers_var.set("2")
+    gui_app.temperature_var.set("0.5")
+    gui_app.update()
+
+    gui_app.btn_reset_advanced.invoke()
+    gui_app.update()
+
+    assert gui_app.api_base_var.get() == ""
+    assert gui_app.provider_var.get() == gui.PROVIDER_DEFAULT_LABEL
+    assert gui_app.translation_color_var.get() == ""
+    assert gui_app.translation_style_var.get() == gui.TRANSLATION_STYLE_DEFAULT_LABEL
+    assert gui_app.source_lang_var.get() == gui.SOURCE_LANG_DEFAULT
+    assert gui_app.parallel_workers_var.get() == str(gui.PARALLEL_WORKERS_DEFAULT)
+    assert gui_app.temperature_var.get() == gui.TEMPERATURE_DEFAULT
+    assert gui_app.translate_tags_var.get() == ""
+    assert gui_app.exclude_translate_tags_var.get() == ""
+    assert "Opcional" in gui_app.advanced_summary_lbl.cget("text")
+    assert "auto" in gui_app.source_lang_status_lbl.cget("text")
+    assert "sup,code" in gui_app.exclude_translate_tags_status_lbl.cget("text")
+
+    # Persisted prefs reflect clean defaults
+    loaded = gui.load_saved_prefs(filepath=gui.PREFS_FILE)
+    assert loaded["source_lang"] == "auto"
+    assert loaded["parallel_workers"] == 4
+    assert loaded["temperature"] == ""
+    assert loaded["translate_tags"] == ""
+    assert loaded["exclude_translate_tags"] == ""
+
+
+def test_unified_advanced_validation_blocks_all_four_modes_tk(
+    gui_app, tmp_path, monkeypatch
+):
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.key_var.set("sk-test")
+
+    book = tmp_path / "book.epub"
+    book.write_bytes(b"epub")
+    trans = tmp_path / "book_bilingual.epub"
+    trans.write_bytes(b"epub")
+    gui_app.book_queue = [
+        {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app._refresh_queue_view()
+
+    errors = []
+    launched = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, **kw: errors.append((title, msg)),
+    )
+    monkeypatch.setattr(
+        gui.TranslatorApp,
+        "_begin_queue_execution",
+        lambda self, *a, **kw: launched.append("queue"),
+    )
+    monkeypatch.setattr(
+        gui.subprocess,
+        "Popen",
+        lambda *a, **kw: launched.append("popen"),
+    )
+    monkeypatch.setattr(
+        gui_app,
+        "_run_process",
+        lambda *a, **kw: launched.append("run_process") or (True, str(trans)),
+    )
+
+    for attr, bad_val, expected_fragment in (
+        ("source_lang_var", "not a valid lang", "Idioma de origem"),
+        ("parallel_workers_var", "99", "Workers"),
+        ("translate_tags_var", "<script>", "Tag HTML"),
+    ):
+        gui_app.reset_advanced_defaults()
+        getattr(gui_app, attr).set(bad_val)
+        gui_app.update()
+
+        if attr == "source_lang_var":
+            assert str(gui_app.source_lang_status_lbl.cget("foreground")) == "#c62828"
+
+        # 1. Full translation queue
+        errors.clear()
+        gui_app.start_queue()
+        assert len(errors) == 1 and expected_fragment in errors[0][1]
+
+        # 2. Sample preview
+        errors.clear()
+        gui_app.start_sample_preview()
+        assert len(errors) == 1 and expected_fragment in errors[0][1]
+
+        # 3. Retranslate
+        errors.clear()
+        gui_app.start_retranslate(
+            source_epub=str(book),
+            translated_epub=str(trans),
+            start_str="Opening line",
+        )
+        assert len(errors) == 1 and expected_fragment in errors[0][1]
+
+        # 4. Plan preview
+        errors.clear()
+        gui_app.start_plan_preview()
+        assert len(errors) == 1 and expected_fragment in errors[0][1]
+
+    assert launched == []
+
+
+def test_start_plan_preview_forwards_source_lang_and_html_tags(
+    gui_app, tmp_path, monkeypatch
+):
+    book = tmp_path / "book.epub"
+    book.write_bytes(b"epub")
+    gui_app.book_queue = [
+        {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app._refresh_queue_view()
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.source_lang_var.set("de")
+    gui_app.translate_tags_var.set("p,blockquote")
+    gui_app.exclude_translate_tags_var.set("code,pre")
+    gui_app.update()
+
+    captured_cmds = []
+
+    class _DoneProc:
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+        def communicate(self, timeout=None):
+            return ("Translation plan: 1 documents, 100 chars, coverage 100.0%\n", "")
+
+    def _fake_popen(cmd, *args, **kwargs):
+        captured_cmds.append(list(cmd))
+        return _DoneProc()
+
+    class _SyncThread:
+        def __init__(self, target=None, daemon=None):
+            self._target = target
+
+        def start(self):
+            if self._target:
+                self._target()
+
+    monkeypatch.setattr(gui.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(gui.threading, "Thread", _SyncThread)
+
+    gui_app.start_plan_preview()
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert cmd[cmd.index("--source_lang") + 1] == "de"
+    assert cmd[cmd.index("--translate-tags") + 1] == "p,blockquote"
+    assert cmd[cmd.index("--exclude-translate-tags") + 1] == "code,pre"
