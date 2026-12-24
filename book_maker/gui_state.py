@@ -36,6 +36,7 @@ from book_maker.run_status import (
     STATUS_PREFIX as _RUN_STATUS_PREFIX,
     parse_status_line as _parse_status_line,
 )
+from book_maker.utils import LANGUAGES as _KNOWN_LANGUAGES
 
 try:
     from book_maker.cli import parse_prompt_arg as _CLI_PARSE_PROMPT_ARG
@@ -118,6 +119,10 @@ TRANSLATION_STYLE_PRESETS = (
 )
 _LOCAL_API_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 _HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_HTML_TAG_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9-]*$")
+_SOURCE_LANG_CODE_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}$")
+_KNOWN_SOURCE_LANG_CODES = frozenset(code.lower() for code in _KNOWN_LANGUAGES)
+EXCLUDE_TRANSLATE_TAGS_PRESET = "code,pre,sup"
 SAMPLE_PARAGRAPHS_MIN = 1
 SAMPLE_PARAGRAPHS_MAX = 50
 SAMPLE_PARAGRAPHS_DEFAULT = 10
@@ -197,6 +202,8 @@ DEFAULT_GUI_PREFS = {
     "source_lang": SOURCE_LANG_DEFAULT,
     "parallel_workers": PARALLEL_WORKERS_DEFAULT,
     "temperature": TEMPERATURE_DEFAULT,
+    "translate_tags": "",
+    "exclude_translate_tags": "",
 }
 
 # Status possiveis de um item da fila
@@ -244,6 +251,7 @@ class RunConfig:
     batch_api: bool = False
     only_filelist: str = ""
     exclude_filelist: str = ""
+    translate_tags: str = ""
     exclude_translate_tags: str = ""
     context_mode: str = ""
     accumulated_num: int | None = None
@@ -590,7 +598,8 @@ def load_saved_prefs(filepath=None):
         if "context_mode" in data:
             prefs["context_mode"] = normalize_context_mode(data.get("context_mode"))
         if "source_lang" in data and isinstance(data.get("source_lang"), str):
-            prefs["source_lang"] = normalize_source_lang(data.get("source_lang"))
+            norm_src, src_err = validate_source_lang(data.get("source_lang"))
+            prefs["source_lang"] = norm_src if src_err is None else SOURCE_LANG_DEFAULT
         if "parallel_workers" in data:
             prefs["parallel_workers"] = clamp_parallel_workers(
                 data.get("parallel_workers")
@@ -603,6 +612,11 @@ def load_saved_prefs(filepath=None):
                 norm_temp, temp_err = validate_temperature(raw_temp)
                 if temp_err is None:
                     prefs["temperature"] = norm_temp
+        for tag_key in ("translate_tags", "exclude_translate_tags"):
+            if tag_key in data and isinstance(data.get(tag_key), str):
+                norm_tags, tags_err = validate_html_tag_csv(data.get(tag_key))
+                if tags_err is None:
+                    prefs[tag_key] = norm_tags
         return prefs
     except Exception:
         return dict(DEFAULT_GUI_PREFS)
@@ -660,9 +674,10 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
         )
         if translation_style == TRANSLATION_STYLE_DEFAULT_LABEL:
             translation_style = ""
-        source_lang = normalize_source_lang(
+        norm_src, src_err = validate_source_lang(
             prefs.get("source_lang", DEFAULT_GUI_PREFS["source_lang"])
         )
+        source_lang = norm_src if src_err is None else SOURCE_LANG_DEFAULT
         parallel_workers = clamp_parallel_workers(
             prefs.get("parallel_workers", DEFAULT_GUI_PREFS["parallel_workers"])
         )
@@ -672,6 +687,22 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
             temperature = norm_temp if temp_err is None else TEMPERATURE_DEFAULT
         else:
             temperature = TEMPERATURE_DEFAULT
+        raw_translate_tags = prefs.get(
+            "translate_tags", DEFAULT_GUI_PREFS["translate_tags"]
+        )
+        if isinstance(raw_translate_tags, str):
+            norm_tt, tt_err = validate_html_tag_csv(raw_translate_tags)
+            translate_tags = norm_tt if tt_err is None else ""
+        else:
+            translate_tags = ""
+        raw_exclude_tags = prefs.get(
+            "exclude_translate_tags", DEFAULT_GUI_PREFS["exclude_translate_tags"]
+        )
+        if isinstance(raw_exclude_tags, str):
+            norm_et, et_err = validate_html_tag_csv(raw_exclude_tags)
+            exclude_translate_tags = norm_et if et_err is None else ""
+        else:
+            exclude_translate_tags = ""
         payload = {
             "engine": engine,
             "model": model,
@@ -716,6 +747,8 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
             "source_lang": source_lang,
             "parallel_workers": parallel_workers,
             "temperature": temperature,
+            "translate_tags": translate_tags,
+            "exclude_translate_tags": exclude_translate_tags,
         }
         data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         atomic_write_bytes(path, data)
@@ -1081,6 +1114,77 @@ def normalize_source_lang(value):
     return cleaned
 
 
+def validate_source_lang(value):
+    """Valida idioma de origem (--source_lang): vazio/'auto', codigo conhecido ou ISO/BCP-47.
+
+    Retorna (idioma_normalizado|None, mensagem_erro_pt_br|None).
+    """
+    if value is None:
+        return SOURCE_LANG_DEFAULT, None
+    if isinstance(value, bool):
+        return (
+            None,
+            "Idioma de origem inv\u00e1lido: use 'auto' ou um c\u00f3digo ISO "
+            "(ex.: en, pt-br, de, zh-hans).",
+        )
+    cleaned = str(value).strip()
+    if not cleaned or cleaned.lower() == SOURCE_LANG_DEFAULT:
+        return SOURCE_LANG_DEFAULT, None
+    lowered = cleaned.lower()
+    if lowered in _KNOWN_SOURCE_LANG_CODES or _SOURCE_LANG_CODE_RE.match(cleaned):
+        return lowered, None
+    return (
+        None,
+        "Idioma de origem inv\u00e1lido: use 'auto' ou um c\u00f3digo de idioma "
+        "(ex.: en, pt-br, de, ja, zh-hans).",
+    )
+
+
+def validate_html_tag_csv(raw):
+    """Valida lista separada por virgula de nomes de tags HTML (ex.: code,pre,sup).
+
+    Retorna (csv_normalizado|None, mensagem_erro_pt_br|None).
+    """
+    if raw is None:
+        return "", None
+    if isinstance(raw, bool):
+        return (
+            None,
+            "Tags HTML inv\u00e1lidas: informe nomes separados por v\u00edrgula "
+            "(ex.: code,pre,sup).",
+        )
+    if isinstance(raw, (list, tuple, set)):
+        raw_text = ",".join(str(part) for part in raw)
+    else:
+        raw_text = str(raw)
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return "", None
+    parts = [part.strip() for part in cleaned.split(",")]
+    normalized = []
+    seen = set()
+    for part in parts:
+        if not part:
+            continue
+        if not _HTML_TAG_NAME_RE.match(part):
+            return (
+                None,
+                f"Tag HTML inv\u00e1lida ({part!r}): use apenas nomes de tags "
+                "separados por v\u00edrgula (ex.: code,pre,sup).",
+            )
+        lowered = part.lower()
+        if lowered not in seen:
+            seen.add(lowered)
+            normalized.append(lowered)
+    if not normalized:
+        return (
+            None,
+            "Tags HTML inv\u00e1lidas: informe nomes separados por v\u00edrgula "
+            "(ex.: code,pre,sup).",
+        )
+    return ",".join(normalized), None
+
+
 def clamp_parallel_workers(value, default=PARALLEL_WORKERS_DEFAULT):
     """Normaliza a quantidade de workers paralelos para [1, 8]."""
     if isinstance(value, bool):
@@ -1175,8 +1279,11 @@ def validate_advanced_inputs(
     engine=None,
     batch_api=False,
     context_mode="",
+    source_lang=None,
+    translate_tags="",
+    exclude_translate_tags="",
 ):
-    """Valida op\u00e7\u00f5es avan\u00e7adas (URL base, cor, CSS, workers e temperatura) antes da execu\u00e7\u00e3o.
+    """Valida op\u00e7\u00f5es avan\u00e7adas (URL base, cor, CSS, idioma, workers, temperatura e tags HTML).
 
     Retorna lista de mensagens de erro em portugues (vazia se tudo valido).
     """
@@ -1191,6 +1298,7 @@ def validate_advanced_inputs(
     if style_err:
         errors.append(style_err)
 
+    check_source_lang = source_lang is not None
     check_workers = parallel_workers is not None
     check_temp = temperature is not None and str(temperature).strip() != ""
     if engine is not None:
@@ -1201,9 +1309,14 @@ def validate_advanced_inputs(
             and not (batch_api and caps["batch_api"])
             and resolved_ctx != CONTEXT_MODE_SESSION
         )
+        check_source_lang = check_source_lang and not caps["is_antigravity"]
         check_workers = check_workers and workers_enabled
         check_temp = check_temp and caps["temperature"]
 
+    if check_source_lang:
+        _, src_lang_err = validate_source_lang(source_lang)
+        if src_lang_err:
+            errors.append(src_lang_err)
     if check_workers:
         _, workers_err = validate_parallel_workers(parallel_workers)
         if workers_err:
@@ -1212,6 +1325,12 @@ def validate_advanced_inputs(
         _, temp_err = validate_temperature(temperature)
         if temp_err:
             errors.append(temp_err)
+    _, translate_tags_err = validate_html_tag_csv(translate_tags)
+    if translate_tags_err:
+        errors.append(translate_tags_err)
+    _, exclude_tags_err = validate_html_tag_csv(exclude_translate_tags)
+    if exclude_tags_err:
+        errors.append(exclude_tags_err)
     return errors
 
 

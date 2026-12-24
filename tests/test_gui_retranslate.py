@@ -684,3 +684,123 @@ def test_retranslate_button_capability_gating_and_antigravity_fallback(
     gui_app.on_engine_change()
     gui_app.update()
     assert str(gui_app.btn_retranslate_epub.cget("state")) == tk.NORMAL
+
+
+def test_retranslate_dialog_prefilled_cancel_without_edits_unit(monkeypatch):
+    from types import SimpleNamespace
+
+    prompts = []
+    destroyed = []
+    answer = [False]
+
+    def _fake_askyesno(title, msg, **kw):
+        prompts.append((title, msg, kw))
+        return answer[0]
+
+    monkeypatch.setattr(gui_dialogs.messagebox, "askyesno", _fake_askyesno)
+
+    fields = {
+        "source": "/tmp/orig.epub",
+        "translated": "/tmp/orig_bilingual.epub",
+        "start": "",
+        "end": "",
+    }
+    fake_dlg = SimpleNamespace(
+        _initial_source="/tmp/orig.epub",
+        _initial_translated="/tmp/orig_bilingual.epub",
+        source_epub_var=SimpleNamespace(get=lambda: fields["source"]),
+        translated_epub_var=SimpleNamespace(get=lambda: fields["translated"]),
+        _get_start_text=lambda: fields["start"].strip(),
+        _get_end_text=lambda: fields["end"].strip(),
+        result="sentinel",
+        destroy=lambda: destroyed.append(True),
+    )
+    fake_dlg._has_unsaved_changes = (
+        lambda: gui_dialogs.RetranslateDialog._has_unsaved_changes(fake_dlg)
+    )
+
+    # Unchanged pre-populated paths (even with extra whitespace) -> no prompt
+    fields["source"] = "  /tmp/orig.epub  "
+    assert not fake_dlg._has_unsaved_changes()
+    gui_dialogs.RetranslateDialog._on_cancel(fake_dlg)
+    assert prompts == []
+    assert len(destroyed) == 1
+    assert fake_dlg.result is None
+
+    # Modifying a pre-populated path triggers prompt
+    fields["source"] = "/tmp/other.epub"
+    destroyed.clear()
+    fake_dlg.result = "sentinel"
+    assert fake_dlg._has_unsaved_changes()
+    gui_dialogs.RetranslateDialog._on_cancel(fake_dlg)
+    assert len(prompts) == 1
+    assert destroyed == []
+
+    # Restoring back to initial baseline clears dirty state
+    fields["source"] = "/tmp/orig.epub"
+    assert not fake_dlg._has_unsaved_changes()
+
+    # Clearing a pre-populated path counts as a change
+    fields["translated"] = ""
+    assert fake_dlg._has_unsaved_changes()
+
+
+def test_retranslate_dialog_prefilled_cancel_without_edits_tk(
+    gui_app, monkeypatch, tmp_path
+):
+    prompts = []
+    answer = [False]
+
+    def _fake_askyesno(title, msg, **kw):
+        prompts.append((title, msg, kw))
+        return answer[0]
+
+    monkeypatch.setattr(gui_dialogs.messagebox, "askyesno", _fake_askyesno)
+
+    src = tmp_path / "source.epub"
+    trans = tmp_path / "source_bilingual.epub"
+    _create_sample_epub(src, [("ch1.xhtml", "Cap 1", "<p>Hello.</p>")])
+    _create_sample_epub(trans, [("ch1.xhtml", "Cap 1", "<p>Hello.</p>")])
+
+    # 1. Pre-populated dialog closed without edits -> no prompt
+    dlg = gui_dialogs.RetranslateDialog(
+        gui_app,
+        initial_source=str(src),
+        initial_translated=str(trans),
+    )
+    try:
+        dlg.update()
+        assert not dlg._has_unsaved_changes()
+        dlg.btn_cancel.invoke()
+        gui_app.update()
+        assert not dlg.winfo_exists()
+        assert dlg.result is None
+        assert prompts == []
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+    # 2. Pre-populated dialog with edited path or snippet -> prompts before closing
+    dlg_edited = gui_dialogs.RetranslateDialog(
+        gui_app,
+        initial_source=str(src),
+        initial_translated=str(trans),
+    )
+    try:
+        dlg_edited.update()
+        dlg_edited.start_text.insert("1.0", "Hello.")
+        dlg_edited.update()
+        assert dlg_edited._has_unsaved_changes()
+        dlg_edited.btn_cancel.invoke()
+        gui_app.update()
+        assert len(prompts) == 1
+        assert dlg_edited.winfo_exists()
+
+        answer[0] = True
+        dlg_edited.btn_cancel.invoke()
+        gui_app.update()
+        assert len(prompts) == 2
+        assert not dlg_edited.winfo_exists()
+    finally:
+        if dlg_edited.winfo_exists():
+            dlg_edited.destroy()

@@ -137,7 +137,7 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
         self._preflight_proc = None
         self._preflight_token = 0
         self.title("Transformar em EPUB")
-        self.resizable(True, False)
+        self.resizable(True, True)
         current = (
             pej.PdfEpubSettings.from_dict(item.get("pdf_epub")) or pej.PdfEpubSettings()
         )
@@ -304,8 +304,9 @@ class PdfEpubDialog(ModalDialogMixin, tk.Toplevel):
 
         self.update_idletasks()
         req_w = min(max(self.winfo_reqwidth(), 540), 690)
-        req_h = min(self.winfo_reqheight(), 540)
-        self.minsize(min(req_w, 690), req_h)
+        max_initial_h = max(540, self.winfo_screenheight() - 120)
+        req_h = min(self.winfo_reqheight(), max_initial_h)
+        self.minsize(min(req_w, 540), min(req_h, 460))
         self.geometry(f"{req_w}x{req_h}")
         self.btn_cancel_task.pack_forget()
         self.after_idle(self._focus_initial)
@@ -1425,7 +1426,7 @@ class SamplePreviewDialog(ModalDialogMixin, tk.Toplevel):
         self.source_path = str(source_path or "")
 
         self.title("Prévia da Amostra Concluída")
-        self.resizable(False, False)
+        self.resizable(True, True)
 
         body = ttk.Frame(self, padding=14)
         body.pack(fill=tk.BOTH, expand=True)
@@ -1459,7 +1460,7 @@ class SamplePreviewDialog(ModalDialogMixin, tk.Toplevel):
         )
         self.path_entry.pack(fill=tk.X, pady=(2, 8))
 
-        ttk.Label(
+        self.note_lbl = ttk.Label(
             body,
             text=(
                 "A fila permaneceu intacta, nenhum arquivo original foi apagado "
@@ -1468,7 +1469,9 @@ class SamplePreviewDialog(ModalDialogMixin, tk.Toplevel):
             foreground=MUTED_TEXT_COLOR,
             wraplength=460,
             justify=tk.LEFT,
-        ).pack(anchor=tk.W, pady=(0, 12))
+        )
+        self.note_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 12))
+        bind_dynamic_wrap(body, self.note_lbl, padding=28, min_wrap=240)
 
         btn_row = ttk.Frame(body)
         btn_row.pack(fill=tk.X)
@@ -1495,6 +1498,8 @@ class SamplePreviewDialog(ModalDialogMixin, tk.Toplevel):
             close_handler=self.destroy,
             initial_focus=self.btn_open_file if has_file else self.btn_close,
         )
+        self.update_idletasks()
+        self.minsize(420, 220)
 
     def destroy(self):
         if getattr(self.app, "_sample_preview_dialog", None) is self:
@@ -2236,10 +2241,10 @@ class RetranslateDialog(ModalDialogMixin, tk.Toplevel):
         self.minsize(540, 520)
         self.resizable(True, True)
 
-        self.source_epub_var = tk.StringVar(value=str(initial_source or "").strip())
-        self.translated_epub_var = tk.StringVar(
-            value=str(initial_translated or "").strip()
-        )
+        self._initial_source = str(initial_source or "").strip()
+        self._initial_translated = str(initial_translated or "").strip()
+        self.source_epub_var = tk.StringVar(value=self._initial_source)
+        self.translated_epub_var = tk.StringVar(value=self._initial_translated)
         self.chapter_var = tk.StringVar(value=self.AUTO_CHAPTER_LABEL)
 
         body = ttk.Frame(self, padding=12)
@@ -2682,8 +2687,9 @@ class RetranslateDialog(ModalDialogMixin, tk.Toplevel):
 
     def _has_unsaved_changes(self):
         return bool(
-            self.source_epub_var.get().strip()
+            self.source_epub_var.get().strip() != getattr(self, "_initial_source", "")
             or self.translated_epub_var.get().strip()
+            != getattr(self, "_initial_translated", "")
             or self._get_start_text()
             or self._get_end_text()
         )

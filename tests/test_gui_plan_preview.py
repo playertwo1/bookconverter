@@ -70,7 +70,7 @@ def test_build_plan_dry_run_command_forwards_filters_context_and_batching():
     assert cmd[cmd.index("--model") + 1] == "gpt-5-mini"
     assert cmd[cmd.index("--only_filelist") + 1] == "chap1.xhtml,chap2.xhtml"
     assert cmd[cmd.index("--exclude_filelist") + 1] == "toc.xhtml"
-    assert cmd[cmd.index("--exclude_translate_tags") + 1] == "code,pre"
+    assert cmd[cmd.index("--exclude-translate-tags") + 1] == "code,pre"
     assert cmd[cmd.index("--use_context") + 1] == "session"
     assert cmd[cmd.index("--accumulated_num") + 1] == "1600"
     assert cmd[cmd.index("--max-batch-units") + 1] == "20"
