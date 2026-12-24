@@ -69,6 +69,7 @@ from book_maker.gui_state import (  # noqa: E402
     DEFAULT_MODELS as DEFAULT_MODELS,
     ENGINE_MODELS as ENGINE_MODELS,
     ENGINE_STOP_WORDS as ENGINE_STOP_WORDS,
+    EXCLUDE_TRANSLATE_TAGS_PRESET as EXCLUDE_TRANSLATE_TAGS_PRESET,
     FORMAT_ENV_KEYS as FORMAT_ENV_KEYS,
     MODEL_EXAMPLES as MODEL_EXAMPLES,
     MUTED_TEXT_COLOR as MUTED_TEXT_COLOR,
@@ -143,9 +144,11 @@ from book_maker.gui_state import (  # noqa: E402
     validate_advanced_inputs as validate_advanced_inputs,
     validate_api_base_url as validate_api_base_url,
     validate_glossary_file as validate_glossary_file,
+    validate_html_tag_csv as validate_html_tag_csv,
     validate_parallel_workers as validate_parallel_workers,
     validate_prompt_input as validate_prompt_input,
     validate_quality_inputs as validate_quality_inputs,
+    validate_source_lang as validate_source_lang,
     validate_temperature as validate_temperature,
     validate_translation_color as validate_translation_color,
     validate_translation_style as validate_translation_style,
@@ -279,6 +282,8 @@ def build_translate_command(
     translation_style=None,
     only_filelist=None,
     exclude_filelist=None,
+    translate_tags=None,
+    exclude_translate_tags=None,
     context_mode=None,
     source_lang=None,
     temperature=None,
@@ -308,6 +313,8 @@ def build_translate_command(
         translation_style=translation_style,
         only_filelist=only_filelist,
         exclude_filelist=exclude_filelist,
+        translate_tags=translate_tags,
+        exclude_translate_tags=exclude_translate_tags,
         context_mode=context_mode,
         source_lang=source_lang,
         temperature=temperature,
@@ -326,8 +333,10 @@ def build_plan_dry_run_command(
     optimize_batches=True,
     only_filelist=None,
     exclude_filelist=None,
+    translate_tags=None,
     exclude_translate_tags=None,
     context_mode=None,
+    source_lang=None,
     accumulated_num=None,
     max_batch_units=None,
     poetry_group_size=None,
@@ -343,8 +352,10 @@ def build_plan_dry_run_command(
         optimize_batches=optimize_batches,
         only_filelist=only_filelist,
         exclude_filelist=exclude_filelist,
+        translate_tags=translate_tags,
         exclude_translate_tags=exclude_translate_tags,
         context_mode=context_mode,
+        source_lang=source_lang,
         accumulated_num=accumulated_num,
         max_batch_units=max_batch_units,
         poetry_group_size=poetry_group_size,
@@ -1728,6 +1739,88 @@ class TranslatorApp(tk.Tk):
         self.temperature_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
         self._bind_dynamic_wrap(temp_col, self.temperature_status_lbl, min_wrap=100)
 
+        # Elementos HTML (EPUB): --translate-tags e --exclude-translate-tags
+        ttk.Separator(self.advanced_body_frame, orient=tk.HORIZONTAL).grid(
+            row=3, column=0, columnspan=2, sticky="ew", pady=(8, 6)
+        )
+        tags_section = ttk.Frame(self.advanced_body_frame)
+        tags_section.grid(row=4, column=0, columnspan=2, sticky="ew")
+        tags_section.columnconfigure(0, weight=1, uniform="advanced_tags")
+        tags_section.columnconfigure(1, weight=1, uniform="advanced_tags")
+
+        ttk.Label(
+            tags_section,
+            text="Elementos HTML (EPUB)",
+            font=("Segoe UI", 9, "bold"),
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+
+        include_tags_col = ttk.Frame(tags_section)
+        include_tags_col.grid(row=1, column=0, sticky="nsew", padx=(0, 8))
+        ttk.Label(
+            include_tags_col,
+            text="Incluir tags (--translate-tags):",
+        ).pack(anchor=tk.W)
+        self.translate_tags_var = tk.StringVar(
+            value=saved_prefs.get("translate_tags", "")
+        )
+        self.translate_tags_entry = ttk.Entry(
+            include_tags_col, textvariable=self.translate_tags_var, width=18
+        )
+        self.translate_tags_entry.pack(fill=tk.X, pady=(2, 0))
+        self.translate_tags_status_lbl = ttk.Label(
+            include_tags_col,
+            text="Opcional; vazio mant\u00e9m a sele\u00e7\u00e3o autom\u00e1tica do plano.",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=240,
+            justify=tk.LEFT,
+        )
+        self.translate_tags_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(
+            include_tags_col, self.translate_tags_status_lbl, min_wrap=120
+        )
+
+        exclude_tags_col = ttk.Frame(tags_section)
+        exclude_tags_col.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
+        ttk.Label(
+            exclude_tags_col,
+            text="Excluir tags (--exclude-translate-tags):",
+        ).pack(anchor=tk.W)
+        exclude_input_row = ttk.Frame(exclude_tags_col)
+        exclude_input_row.pack(fill=tk.X, pady=(2, 0))
+        self.exclude_translate_tags_var = tk.StringVar(
+            value=saved_prefs.get("exclude_translate_tags", "")
+        )
+        self.exclude_translate_tags_entry = ttk.Entry(
+            exclude_input_row, textvariable=self.exclude_translate_tags_var, width=12
+        )
+        self.exclude_translate_tags_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.btn_exclude_tags_preset = ttk.Button(
+            exclude_input_row,
+            text=EXCLUDE_TRANSLATE_TAGS_PRESET,
+            command=self._apply_exclude_tags_preset,
+        )
+        self.btn_exclude_tags_preset.pack(side=tk.LEFT, padx=(4, 0))
+        self.exclude_translate_tags_status_lbl = ttk.Label(
+            exclude_tags_col,
+            text="Padr\u00e3o do CLI: sup,code (separadas por v\u00edrgula).",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=240,
+            justify=tk.LEFT,
+        )
+        self.exclude_translate_tags_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        self._bind_dynamic_wrap(
+            exclude_tags_col, self.exclude_translate_tags_status_lbl, min_wrap=120
+        )
+
+        advanced_footer = ttk.Frame(self.advanced_body_frame)
+        advanced_footer.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.btn_reset_advanced = ttk.Button(
+            advanced_footer,
+            text="Restaurar padr\u00f5es",
+            command=self.reset_advanced_defaults,
+        )
+        self.btn_reset_advanced.pack(side=tk.RIGHT)
+
         # Recolhido por padrao para manter a interface limpa para usuarios casuais
         self.advanced_body_frame.grid_remove()
 
@@ -1738,6 +1831,8 @@ class TranslatorApp(tk.Tk):
         self.source_lang_var.trace_add("write", self._on_advanced_var_change)
         self.parallel_workers_var.trace_add("write", self._on_advanced_var_change)
         self.temperature_var.trace_add("write", self._on_advanced_var_change)
+        self.translate_tags_var.trace_add("write", self._on_advanced_var_change)
+        self.exclude_translate_tags_var.trace_add("write", self._on_advanced_var_change)
 
         # Buttons Frame (fixo no rodape do painel superior em duas linhas fixas)
         btn_frame = ttk.Frame(self.upper_container)
@@ -2200,6 +2295,102 @@ class TranslatorApp(tk.Tk):
         if hasattr(self, "translation_color_var"):
             self.translation_color_var.set("")
 
+    def _apply_exclude_tags_preset(self):
+        if getattr(self, "_controls_locked", False):
+            return
+        if hasattr(self, "exclude_translate_tags_var"):
+            self.exclude_translate_tags_var.set(EXCLUDE_TRANSLATE_TAGS_PRESET)
+
+    def reset_advanced_defaults(self):
+        if getattr(self, "_controls_locked", False):
+            return
+        prev_loading = getattr(self, "_loading_prefs", False)
+        self._loading_prefs = True
+        try:
+            defaults = (
+                ("api_base_var", DEFAULT_GUI_PREFS["api_base"]),
+                ("provider_var", PROVIDER_DEFAULT_LABEL),
+                ("translation_color_var", DEFAULT_GUI_PREFS["translation_color"]),
+                ("translation_style_var", TRANSLATION_STYLE_DEFAULT_LABEL),
+                ("source_lang_var", SOURCE_LANG_DEFAULT),
+                ("parallel_workers_var", str(PARALLEL_WORKERS_DEFAULT)),
+                ("temperature_var", TEMPERATURE_DEFAULT),
+                ("translate_tags_var", DEFAULT_GUI_PREFS["translate_tags"]),
+                (
+                    "exclude_translate_tags_var",
+                    DEFAULT_GUI_PREFS["exclude_translate_tags"],
+                ),
+            )
+            for attr, val in defaults:
+                var = getattr(self, attr, None)
+                if var is not None and hasattr(var, "set"):
+                    var.set(val)
+        finally:
+            self._loading_prefs = prev_loading
+        self._update_advanced_status()
+        TranslatorApp._save_prefs(self)
+
+    def _validate_advanced_for_run(self, engine=None):
+        """Valida todas as op\u00e7\u00f5es avan\u00e7adas usando os valores brutos dos widgets."""
+
+        def _raw_str(attr, default=""):
+            var = getattr(self, attr, None)
+            if var is None:
+                return default
+            val = var.get() if hasattr(var, "get") else var
+            return str(val).strip() if val is not None else default
+
+        resolved_engine = (
+            engine
+            if engine is not None
+            else (self.engine_var.get() if hasattr(self, "engine_var") else "")
+        )
+        raw_style = _raw_str("translation_style_var", "")
+        style_val = "" if raw_style == TRANSLATION_STYLE_DEFAULT_LABEL else raw_style
+        source_lang_val = (
+            _raw_str("source_lang_var", SOURCE_LANG_DEFAULT)
+            if hasattr(self, "source_lang_var")
+            else None
+        )
+        workers_val = (
+            _raw_str("parallel_workers_var", "")
+            if hasattr(self, "parallel_workers_var")
+            else None
+        )
+        temp_val = (
+            _raw_str("temperature_var", "") if hasattr(self, "temperature_var") else ""
+        )
+        batch_val = bool(
+            self.batch_api_var.get() if hasattr(self, "batch_api_var") else False
+        )
+        ctx_val = (
+            _raw_str("context_mode_var", "")
+            if hasattr(self, "context_mode_var")
+            else ""
+        )
+        advanced_errors = validate_advanced_inputs(
+            api_base=_raw_str("api_base_var", ""),
+            translation_color=_raw_str("translation_color_var", ""),
+            translation_style=style_val,
+            parallel_workers=workers_val,
+            temperature=temp_val,
+            engine=resolved_engine,
+            batch_api=batch_val,
+            context_mode=ctx_val,
+            source_lang=source_lang_val,
+            translate_tags=_raw_str("translate_tags_var", ""),
+            exclude_translate_tags=_raw_str("exclude_translate_tags_var", ""),
+        )
+        if advanced_errors:
+            if hasattr(self, "toggle_advanced_panel"):
+                self.toggle_advanced_panel(expand=True)
+            messagebox.showerror(
+                "Configura\u00e7\u00e3o inv\u00e1lida",
+                "\n\n".join(advanced_errors),
+            )
+            return False
+        return True
+
     def _on_advanced_var_change(self, *_args):
         self._update_advanced_status()
         TranslatorApp._save_prefs(self)
@@ -2228,7 +2419,6 @@ class TranslatorApp(tk.Tk):
             if hasattr(self, "source_lang_var")
             else SOURCE_LANG_DEFAULT
         )
-        source_lang = normalize_source_lang(raw_source_lang)
         raw_workers = (
             self.parallel_workers_var.get().strip()
             if hasattr(self, "parallel_workers_var")
@@ -2238,6 +2428,16 @@ class TranslatorApp(tk.Tk):
             self.temperature_var.get().strip()
             if hasattr(self, "temperature_var")
             else TEMPERATURE_DEFAULT
+        )
+        raw_translate_tags = (
+            self.translate_tags_var.get().strip()
+            if hasattr(self, "translate_tags_var")
+            else ""
+        )
+        raw_exclude_tags = (
+            self.exclude_translate_tags_var.get().strip()
+            if hasattr(self, "exclude_translate_tags_var")
+            else ""
         )
 
         engine = self.engine_var.get() if hasattr(self, "engine_var") else ""
@@ -2272,8 +2472,13 @@ class TranslatorApp(tk.Tk):
         _, url_err = validate_api_base_url(api_base)
         _, color_err = validate_translation_color(color)
         _, style_err = validate_translation_style(style)
+        source_lang, src_lang_err = validate_source_lang(raw_source_lang)
         workers_val, workers_err = validate_parallel_workers(raw_workers)
         temp_val, temp_err = validate_temperature(raw_temp)
+        translate_tags_val, translate_tags_err = validate_html_tag_csv(
+            raw_translate_tags
+        )
+        exclude_tags_val, exclude_tags_err = validate_html_tag_csv(raw_exclude_tags)
 
         url_lbl = getattr(self, "api_base_status_lbl", None)
         if url_lbl is not None:
@@ -2353,7 +2558,12 @@ class TranslatorApp(tk.Tk):
                     text="Indispon\u00edvel no Antigravity CLI.",
                     foreground=MUTED_TEXT_COLOR,
                 )
-            elif source_lang != SOURCE_LANG_DEFAULT:
+            elif src_lang_err:
+                src_lang_lbl.configure(
+                    text=src_lang_err,
+                    foreground="#c62828",
+                )
+            elif source_lang and source_lang != SOURCE_LANG_DEFAULT:
                 src_lang_lbl.configure(
                     text=f"Origem fixa: {source_lang} (--source_lang).",
                     foreground="#1b6e2d",
@@ -2426,16 +2636,55 @@ class TranslatorApp(tk.Tk):
                     foreground=MUTED_TEXT_COLOR,
                 )
 
+        translate_tags_lbl = getattr(self, "translate_tags_status_lbl", None)
+        if translate_tags_lbl is not None:
+            if translate_tags_err:
+                translate_tags_lbl.configure(
+                    text=translate_tags_err, foreground="#c62828"
+                )
+            elif translate_tags_val:
+                translate_tags_lbl.configure(
+                    text=(
+                        f"Ativo: {translate_tags_val} "
+                        "(substitui a sele\u00e7\u00e3o autom\u00e1tica do plano)."
+                    ),
+                    foreground="#8a5a00",
+                )
+            else:
+                translate_tags_lbl.configure(
+                    text="Opcional; vazio mant\u00e9m a sele\u00e7\u00e3o autom\u00e1tica do plano.",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+
+        exclude_tags_lbl = getattr(self, "exclude_translate_tags_status_lbl", None)
+        if exclude_tags_lbl is not None:
+            if exclude_tags_err:
+                exclude_tags_lbl.configure(text=exclude_tags_err, foreground="#c62828")
+            elif exclude_tags_val:
+                exclude_tags_lbl.configure(
+                    text=f"Excluindo: {exclude_tags_val} (--exclude-translate-tags).",
+                    foreground="#1b6e2d",
+                )
+            else:
+                exclude_tags_lbl.configure(
+                    text="Padr\u00e3o do CLI: sup,code (separadas por v\u00edrgula).",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+
         summary_lbl = getattr(self, "advanced_summary_lbl", None)
         if summary_lbl is not None:
+            active_src_lang_err = src_lang_err if not caps["is_antigravity"] else None
             active_workers_err = workers_err if workers_supported else None
             active_temp_err = temp_err if temp_supported else None
             has_error = bool(
                 url_err
                 or color_err
                 or style_err
+                or active_src_lang_err
                 or active_workers_err
                 or active_temp_err
+                or translate_tags_err
+                or exclude_tags_err
             )
             if has_error:
                 summary_lbl.configure(
@@ -2452,7 +2701,11 @@ class TranslatorApp(tk.Tk):
                     parts.append("CSS")
                 elif color:
                     parts.append(f"Cor {color}")
-                if source_lang != SOURCE_LANG_DEFAULT and not caps["is_antigravity"]:
+                if (
+                    source_lang
+                    and source_lang != SOURCE_LANG_DEFAULT
+                    and not caps["is_antigravity"]
+                ):
                     parts.append(f"Origem: {source_lang}")
                 if (
                     workers_supported
@@ -2462,6 +2715,10 @@ class TranslatorApp(tk.Tk):
                     parts.append(f"Workers: {workers_val}")
                 if temp_supported and temp_val:
                     parts.append(f"Temp: {temp_val}")
+                if translate_tags_val:
+                    parts.append(f"Tags: {translate_tags_val}")
+                if exclude_tags_val:
+                    parts.append(f"Excluir: {exclude_tags_val}")
                 if parts:
                     summary_lbl.configure(
                         text="Ativo: " + " \u2022 ".join(parts),
@@ -3210,6 +3467,10 @@ class TranslatorApp(tk.Tk):
             "translation_color_entry",
             "btn_translation_color_clear",
             "translation_style_combo",
+            "translate_tags_entry",
+            "exclude_translate_tags_entry",
+            "btn_exclude_tags_preset",
+            "btn_reset_advanced",
         ):
             widget = getattr(self, attr, None)
             if widget is not None:
@@ -3350,6 +3611,7 @@ class TranslatorApp(tk.Tk):
             batch_api=_get_bool("batch_api_var", False),
             only_filelist=_get_str("only_filelist_var", ""),
             exclude_filelist=_get_str("exclude_filelist_var", ""),
+            translate_tags=_get_str("translate_tags_var", ""),
             exclude_translate_tags=_get_str("exclude_translate_tags_var", ""),
             context_mode=normalize_context_mode(_get_str("context_mode_var", "")),
             accumulated_num=_get_opt_int("accumulated_num_var"),
@@ -3531,6 +3793,8 @@ class TranslatorApp(tk.Tk):
                 _str_val("parallel_workers_var", str(PARALLEL_WORKERS_DEFAULT))
             ),
             "temperature": _str_val("temperature_var", TEMPERATURE_DEFAULT),
+            "translate_tags": _str_val("translate_tags_var", ""),
+            "exclude_translate_tags": _str_val("exclude_translate_tags_var", ""),
         }
 
     def _save_prefs(self):
@@ -4317,56 +4581,9 @@ class TranslatorApp(tk.Tk):
         provider_val = (
             "" if raw_provider_val == PROVIDER_DEFAULT_LABEL else raw_provider_val
         )
-        color_val = (
-            self.translation_color_var.get().strip()
-            if hasattr(self, "translation_color_var")
-            else ""
-        )
-        raw_style_val = (
-            self.translation_style_var.get().strip()
-            if hasattr(self, "translation_style_var")
-            else ""
-        )
-        style_val = (
-            "" if raw_style_val == TRANSLATION_STYLE_DEFAULT_LABEL else raw_style_val
-        )
 
         if needs_translation:
-            workers_val = (
-                self.parallel_workers_var.get().strip()
-                if hasattr(self, "parallel_workers_var")
-                else None
-            )
-            temp_val = (
-                self.temperature_var.get().strip()
-                if hasattr(self, "temperature_var")
-                else ""
-            )
-            batch_val = bool(
-                self.batch_api_var.get() if hasattr(self, "batch_api_var") else False
-            )
-            ctx_val = (
-                self.context_mode_var.get().strip()
-                if hasattr(self, "context_mode_var")
-                else ""
-            )
-            advanced_errors = validate_advanced_inputs(
-                api_base=api_base_val,
-                translation_color=color_val,
-                translation_style=style_val,
-                parallel_workers=workers_val,
-                temperature=temp_val,
-                engine=engine,
-                batch_api=batch_val,
-                context_mode=ctx_val,
-            )
-            if advanced_errors:
-                if hasattr(self, "toggle_advanced_panel"):
-                    self.toggle_advanced_panel(expand=True)
-                messagebox.showerror(
-                    "Configura\u00e7\u00e3o inv\u00e1lida",
-                    "\n\n".join(advanced_errors),
-                )
+            if not TranslatorApp._validate_advanced_for_run(self, engine=engine):
                 return
 
         api_format = engine_to_api_format(engine)
@@ -5017,6 +5234,8 @@ class TranslatorApp(tk.Tk):
             return
 
         run_config = TranslatorApp._build_run_config(self)
+        if not TranslatorApp._validate_advanced_for_run(self, engine=run_config.engine):
+            return
         self.plan_preview_running = True
         self.stop_requested = False
         self.pause_requested = False
@@ -5057,8 +5276,10 @@ class TranslatorApp(tk.Tk):
                     optimize_batches=True,
                     only_filelist=run_config.only_filelist or None,
                     exclude_filelist=run_config.exclude_filelist or None,
+                    translate_tags=run_config.translate_tags or None,
                     exclude_translate_tags=run_config.exclude_translate_tags or None,
                     context_mode=run_config.context_mode or None,
+                    source_lang=run_config.source_lang or None,
                     accumulated_num=run_config.accumulated_num,
                     max_batch_units=run_config.max_batch_units,
                 )
@@ -5310,20 +5531,7 @@ class TranslatorApp(tk.Tk):
             )
             return
 
-        advanced_errors = validate_advanced_inputs(
-            api_base=run_config.api_base,
-            translation_color=run_config.translation_color,
-            translation_style=run_config.translation_style,
-            temperature=run_config.temperature,
-            engine=run_config.engine,
-        )
-        if advanced_errors:
-            if hasattr(self, "toggle_advanced_panel"):
-                self.toggle_advanced_panel(expand=True)
-            messagebox.showerror(
-                "Configura\u00e7\u00e3o inv\u00e1lida",
-                "\n\n".join(advanced_errors),
-            )
+        if not TranslatorApp._validate_advanced_for_run(self, engine=run_config.engine):
             return
 
         quality_errors = validate_quality_inputs(
@@ -5501,20 +5709,7 @@ class TranslatorApp(tk.Tk):
             )
             return
 
-        advanced_errors = validate_advanced_inputs(
-            api_base=run_config.api_base,
-            translation_color=run_config.translation_color,
-            translation_style=run_config.translation_style,
-            temperature=run_config.temperature,
-            engine=run_config.engine,
-        )
-        if advanced_errors:
-            if hasattr(self, "toggle_advanced_panel"):
-                self.toggle_advanced_panel(expand=True)
-            messagebox.showerror(
-                "Configura\u00e7\u00e3o inv\u00e1lida",
-                "\n\n".join(advanced_errors),
-            )
+        if not TranslatorApp._validate_advanced_for_run(self, engine=run_config.engine):
             return
 
         api_format = engine_to_api_format(run_config.engine)
@@ -5607,6 +5802,8 @@ class TranslatorApp(tk.Tk):
                     translation_style=run_config.translation_style or None,
                     only_filelist=sample_only,
                     exclude_filelist=sample_exclude,
+                    translate_tags=run_config.translate_tags or None,
+                    exclude_translate_tags=run_config.exclude_translate_tags or None,
                     context_mode=run_config.context_mode or None,
                     source_lang=run_config.source_lang or None,
                     temperature=run_config.temperature or None,
@@ -6016,6 +6213,8 @@ class TranslatorApp(tk.Tk):
             source_lang = run_config.source_lang or None
             parallel_workers = run_config.parallel_workers
             temperature = run_config.temperature or None
+            translate_tags = run_config.translate_tags or None
+            exclude_translate_tags = run_config.exclude_translate_tags or None
         else:
             resume_wanted = self.resume_var.get()
             single_mode = self.single_var.get()
@@ -6079,6 +6278,16 @@ class TranslatorApp(tk.Tk):
                 if hasattr(self, "temperature_var")
                 else None
             )
+            translate_tags = (
+                self.translate_tags_var.get().strip() or None
+                if hasattr(self, "translate_tags_var")
+                else None
+            )
+            exclude_translate_tags = (
+                self.exclude_translate_tags_var.get().strip() or None
+                if hasattr(self, "exclude_translate_tags_var")
+                else None
+            )
 
         only_filelist, exclude_filelist = TranslatorApp._resolve_chapter_filter_for_run(
             self, book_path, run_config=run_config
@@ -6119,6 +6328,8 @@ class TranslatorApp(tk.Tk):
             translation_style=translation_style,
             only_filelist=only_filelist,
             exclude_filelist=exclude_filelist,
+            translate_tags=translate_tags,
+            exclude_translate_tags=exclude_translate_tags,
             context_mode=context_mode,
             source_lang=source_lang,
             parallel_workers=parallel_workers,

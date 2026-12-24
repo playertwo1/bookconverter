@@ -21,11 +21,12 @@ from book_maker.gui_state import (
     clamp_test_num,
     engine_capabilities,
     normalize_context_mode,
-    normalize_source_lang,
     resolve_context_mode_for_engine,
     resolve_prompt_arg,
     validate_api_base_url,
+    validate_html_tag_csv,
     validate_parallel_workers,
+    validate_source_lang,
     validate_temperature,
     validate_translation_color,
     validate_translation_style,
@@ -110,6 +111,8 @@ def build_translate_command(
     translation_style=None,
     only_filelist=None,
     exclude_filelist=None,
+    translate_tags=None,
+    exclude_translate_tags=None,
     context_mode=None,
     source_lang=None,
     temperature=None,
@@ -191,7 +194,9 @@ def build_translate_command(
     if cleaned_style:
         cmd.extend(["--translation_style", cleaned_style])
 
-    cleaned_source_lang = normalize_source_lang(source_lang)
+    cleaned_source_lang, source_lang_err = validate_source_lang(source_lang)
+    if source_lang_err:
+        raise ValueError(source_lang_err)
     if cleaned_source_lang and cleaned_source_lang != SOURCE_LANG_DEFAULT:
         cmd.extend(["--source_lang", cleaned_source_lang])
 
@@ -229,6 +234,15 @@ def build_translate_command(
     if use_batch_api:
         cmd.append("--batch-api")
 
+    cleaned_translate_tags, translate_tags_err = validate_html_tag_csv(translate_tags)
+    if translate_tags_err:
+        raise ValueError(translate_tags_err)
+    cleaned_exclude_tags, exclude_tags_err = validate_html_tag_csv(
+        exclude_translate_tags
+    )
+    if exclude_tags_err:
+        raise ValueError(exclude_tags_err)
+
     if ext == ".epub":
         only_csv = _normalize_csv_arg(only_filelist)
         if only_csv:
@@ -236,6 +250,10 @@ def build_translate_command(
         exclude_csv = _normalize_csv_arg(exclude_filelist)
         if exclude_csv:
             cmd.extend(["--exclude_filelist", exclude_csv])
+        if cleaned_translate_tags:
+            cmd.extend(["--translate-tags", cleaned_translate_tags])
+        if cleaned_exclude_tags:
+            cmd.extend(["--exclude-translate-tags", cleaned_exclude_tags])
 
     resolved_ctx = (
         "" if use_batch_api else resolve_context_mode_for_engine(engine, context_mode)
@@ -332,8 +350,10 @@ def build_plan_dry_run_command(
     optimize_batches=True,
     only_filelist=None,
     exclude_filelist=None,
+    translate_tags=None,
     exclude_translate_tags=None,
     context_mode=None,
+    source_lang=None,
     accumulated_num=None,
     max_batch_units=None,
     poetry_group_size=None,
@@ -376,6 +396,12 @@ def build_plan_dry_run_command(
     if resolved_model and not ("Gr\u00e1tis" in eng or "Gratis" in eng):
         cmd.extend(["--model", resolved_model])
 
+    cleaned_source_lang, source_lang_err = validate_source_lang(source_lang)
+    if source_lang_err:
+        raise ValueError(source_lang_err)
+    if cleaned_source_lang and cleaned_source_lang != SOURCE_LANG_DEFAULT:
+        cmd.extend(["--source_lang", cleaned_source_lang])
+
     resolved_prompt = resolve_prompt_arg(prompt_arg, base_dir=root)
     if resolved_prompt and caps["prompt"]:
         cmd.extend(["--prompt", resolved_prompt])
@@ -392,9 +418,20 @@ def build_plan_dry_run_command(
     if exclude_csv:
         cmd.extend(["--exclude_filelist", exclude_csv])
 
-    exclude_tags_csv = _normalize_csv_arg(exclude_translate_tags)
-    if exclude_tags_csv:
-        cmd.extend(["--exclude_translate_tags", exclude_tags_csv])
+    cleaned_translate_tags, translate_tags_err = validate_html_tag_csv(translate_tags)
+    if translate_tags_err:
+        raise ValueError(translate_tags_err)
+    cleaned_exclude_tags, exclude_tags_err = validate_html_tag_csv(
+        exclude_translate_tags
+    )
+    if exclude_tags_err:
+        raise ValueError(exclude_tags_err)
+
+    if ext == ".epub":
+        if cleaned_translate_tags:
+            cmd.extend(["--translate-tags", cleaned_translate_tags])
+        if cleaned_exclude_tags:
+            cmd.extend(["--exclude-translate-tags", cleaned_exclude_tags])
 
     if use_batch_api:
         ctx = ""

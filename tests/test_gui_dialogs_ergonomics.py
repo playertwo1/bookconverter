@@ -1176,3 +1176,60 @@ def test_retranslate_dialog_multiline_inputs_have_scrollbars_and_tab_traversal(
     finally:
         if dlg.winfo_exists():
             dlg.destroy()
+
+
+def test_sample_preview_dialog_is_resizable_with_dynamic_wrap(gui_app, tmp_path):
+    sample_file = tmp_path / "very_long_sample_output_name_bilingual.epub"
+    sample_file.write_bytes(b"epub")
+    dlg = gui_dialogs.SamplePreviewDialog(
+        gui_app,
+        output_path=str(sample_file),
+        paragraph_count=10,
+        source_path=str(tmp_path / "book.epub"),
+    )
+    try:
+        dlg.update()
+        assert tuple(bool(x) for x in dlg.resizable()) == (True, True)
+        min_w, min_h = dlg.minsize()
+        assert min_w >= 420 and min_h >= 220
+
+        dlg.geometry("440x260")
+        dlg.update()
+        body = dlg.note_lbl.master
+        narrow_wrap = int(float(dlg.note_lbl.cget("wraplength")))
+        assert narrow_wrap == max(240, body.winfo_width() - 28)
+
+        dlg.geometry("680x260")
+        dlg.update()
+        wide_wrap = int(float(dlg.note_lbl.cget("wraplength")))
+        assert wide_wrap == max(240, body.winfo_width() - 28)
+        assert wide_wrap > narrow_wrap
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
+
+
+def test_pdf_epub_dialog_is_resizable_both_axes_with_dynamic_wrap(gui_app, tmp_path):
+    pdf_path = tmp_path / "book.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    item = {"path": str(pdf_path), "status": gui.STATUS_PENDENTE}
+    dlg = gui_dialogs.PdfEpubDialog(gui_app, item)
+    try:
+        dlg.update()
+        assert tuple(bool(x) for x in dlg.resizable()) == (True, True)
+        min_w, min_h = dlg.minsize()
+        assert min_w > 0 and min_h > 0
+        assert min_w <= 540 and min_h <= 460
+
+        dlg._body.event_generate("<Configure>", width=480, height=500)
+        dlg.update_idletasks()
+        for lbl in dlg._wrapped_labels:
+            assert int(float(lbl.cget("wraplength"))) == 480 - 24
+
+        dlg._body.event_generate("<Configure>", width=720, height=620)
+        dlg.update_idletasks()
+        for lbl in dlg._wrapped_labels:
+            assert int(float(lbl.cget("wraplength"))) == 720 - 24
+    finally:
+        if dlg.winfo_exists():
+            dlg.destroy()
