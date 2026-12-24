@@ -1,11 +1,14 @@
 """Entry point of bbm-cli.exe: the subset of `python` that the GUI relies on."""
 
+import builtins
 import os
 import runpy
 import sys
 
 
 def main():
+    # A frozen app skips `site`, which defines the exit() that book_maker calls.
+    builtins.exit = builtins.quit = sys.exit
     argv = sys.argv[1:]
     if argv[:1] == ["-c"]:
         sys.argv = ["-c", *argv[2:]]
