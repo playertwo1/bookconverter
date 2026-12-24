@@ -1114,7 +1114,11 @@ def _assert_scrolled_text_with_tab_traversal(dialog, text_widget, scrollbar):
     assert text_widget.get("1.0", "end-1c") == before_text
 
     # Reverse Shift-Tab and ISO_Left_Tab move focus out without inserting a tab
-    for seq in ("<Shift-Tab>", "<ISO_Left_Tab>"):
+    # ISO_Left_Tab is an X11 keysym; Tk on Windows delivers it as "??".
+    sequences = ["<Shift-Tab>"]
+    if dialog.tk.call("tk", "windowingsystem") == "x11":
+        sequences.append("<ISO_Left_Tab>")
+    for seq in sequences:
         text_widget.focus_force()
         dialog.update()
         assert dialog.focus_get() is text_widget

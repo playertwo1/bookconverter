@@ -37,6 +37,9 @@ jobs:
           $leaked = Get-ChildItem $app -Recurse -Force | Where-Object Name -match '^(\.gui_|\.env$|gui_error\.log)'
           if ($leaked) { throw "Local state packaged: $($leaked.FullName)" }
           $py = Resolve-Path .venv-winbuild\Scripts\python.exe
+          # smoke.py reuses the fake endpoint in tests/, which imports pytest.
+          & $py -m pip install pytest==9.0.2
+          if ($LASTEXITCODE) { throw 'pytest install failed' }
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:PYTHONHOME = $null
           & $py tools\windows_gui\smoke.py $app
