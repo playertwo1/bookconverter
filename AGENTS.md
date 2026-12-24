@@ -71,3 +71,21 @@ make docs-check
 # Or directly:
 mkdocs build --strict
 ```
+
+## Windows GUI Build and Smoke
+
+Reproduces the portable Windows GUI build and offline smoke checks from `.github/workflows/windows-gui.yml` (PowerShell on Windows):
+
+```powershell
+# Build release_dist\BookConverter-<Version>-Windows-x64.zip in a fresh .venv-winbuild
+./tools/windows_gui/build.ps1
+
+# Run the offline CLI smoke test against an unpacked BookConverter folder
+python tools/windows_gui/smoke.py <path-to-unpacked-BookConverter>
+
+# Or run the same offline smoke test directly against source (cross-platform)
+python tools/windows_gui/smoke.py --source
+
+# Run the packaged Windows GUI self-test
+.\BookConverter.exe --selftest
+```
