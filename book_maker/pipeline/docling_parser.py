@@ -20,6 +20,7 @@ refused rather than silently skipped when it is off.
 import contextlib
 import json
 import logging
+import os
 import re
 import shutil
 import time
@@ -850,12 +851,14 @@ def _relative_images(markdown, image_dir):
     bundle has to survive being moved, and Pandoc resolves the reference
     against the Markdown file, so the directory is taken back off.
     """
-    prefix = str(Path(image_dir)) + "/"
+    # On Windows a reference may use either separator.
+    directory = Path(image_dir).as_posix() + "/"
 
     def rewrite(match):
         target = match.group(2)
-        if target.startswith(prefix):
-            target = f"{IMAGE_DIR}/{target[len(prefix):]}"
+        normalized = target.replace(os.sep, "/")
+        if normalized.startswith(directory):
+            target = f"{IMAGE_DIR}/{normalized[len(directory):]}"
         return f"{match.group(1)}{target}{match.group(3)}"
 
     return IMAGE_REF.sub(rewrite, markdown)
