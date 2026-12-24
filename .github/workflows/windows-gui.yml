@@ -1,0 +1,70 @@
+name: Windows GUI build
+
+# Builds and smoke-tests the portable Windows GUI. Publishes nothing.
+on:
+  push:
+    branches:
+      - "release/pc-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12.10"
+
+      - name: Build
+        shell: pwsh
+        run: ./tools/windows_gui/build.ps1
+
+      - name: Test suite from source
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          .\.venv-winbuild\Scripts\python.exe -m pip install pytest==9.0.2
+          .\.venv-winbuild\Scripts\python.exe -m pytest -q
+
+      - name: Smoke the unpacked ZIP, without Python on PATH
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clean = Join-Path $env:RUNNER_TEMP 'clean'
+          Expand-Archive (Get-Item release_dist\*.zip) $clean
+          $app = Join-Path $clean 'BookConverter'
+          $leaked = Get-ChildItem $app -Recurse -Force | Where-Object Name -match '^(\.gui_|\.env$|gui_error\.log)'
+          if ($leaked) { throw "Local state packaged: $($leaked.FullName)" }
+          $py = Resolve-Path .venv-winbuild\Scripts\python.exe
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:PYTHONHOME = $null
+          & $py tools\windows_gui\smoke.py $app
+          if ($LASTEXITCODE) { throw 'CLI smoke failed' }
+          $self = Start-Process "$app\BookConverter.exe" -ArgumentList '--selftest' -Wait -PassThru
+          if ($self.ExitCode) { throw "GUI selftest failed: $($self.ExitCode)" }
+          $gui = Start-Process "$app\BookConverter.exe" -PassThru
+          Start-Sleep -Seconds 20
+          $gui.Refresh()
+          if ($gui.HasExited) { throw 'GUI exited on startup' }
+          "Window title: $($gui.MainWindowTitle)"
+          if ($gui.MainWindowTitle -notlike 'Bilingual Book Maker*') { throw 'GUI window not found' }
+          if (Test-Path "$app\_internal\gui_error.log") { throw (Get-Content "$app\_internal\gui_error.log" -Raw) }
+          Stop-Process $gui
+          "PASS GUI selftest and window"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-gui
+          if-no-files-found: error
+          path: |
+            release_dist/*.zip
+            release_dist/SHA256SUMS.txt

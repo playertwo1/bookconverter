@@ -12,6 +12,26 @@ O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.
 
 ---
 
+## [pc-1.2.0] - 2026-12-24
+
+### Adicionado
+- **App portátil para Windows** (`BookConverter.exe`, sem precisar instalar Python). A rota de PDF exige `docling` e não vem no pacote.
+- Diálogo de retradução guiada de EPUB, com confirmação antes de descartar e bloqueio nos motores que não suportam.
+- Editor de glossário em tabela, seletor de capítulos com filtro e rolagem, prévia do plano sem custo e controles de ajuste avançado.
+- Controles de glossário, prompt, Batch API e prévia de amostra na própria janela; preferências salvas.
+
+### Alterado
+- Os títulos (`<title>`) do EPUB são capturados e preservados.
+- Inspeção de capítulos fora da thread da interface, com cache.
+- Progresso de tradução gravado em JSONL incremental.
+
+### Corrigido
+- Confirmação antes de descartar edições não salvas (prompt, glossário, capítulos, PDF) e ao remover itens da fila.
+- Com um perfil de provedor selecionado, as opções de motor não são mais enviadas junto.
+- Saída de erro e retomada das rotas PDF/SRT, tempos limite HTTP e encerramento dos processos da fila.
+
+---
+
 ## [Novembro de 2026]
 
 ### Adicionado

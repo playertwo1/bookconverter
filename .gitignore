@@ -182,3 +182,7 @@ bbm_providers.json
 *.tmp
 
 gui_error.log
+
+# Windows GUI build
+.venv-winbuild/
+release_dist/
