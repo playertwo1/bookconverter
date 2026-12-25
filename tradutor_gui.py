@@ -1827,9 +1827,9 @@ class TranslatorApp(tk.Tk):
         self.btn_exclude_tags_preset.pack(side=tk.LEFT, padx=(4, 0))
         self._exclude_tags_preset_tooltip = WidgetTooltip(
             self.btn_exclude_tags_preset,
-            f"Preencher predefini\u00e7\u00e3o recomendada para EPUB ({EXCLUDE_TRANSLATE_TAGS_PRESET}): "
-            "exclui blocos de c\u00f3digo e notas de rodap\u00e9 da tradu\u00e7\u00e3o "
-            "(--exclude-translate-tags).",
+            "Preenche o preset recomendado de exclus\u00e3o para EPUB "
+            f"({EXCLUDE_TRANSLATE_TAGS_PRESET}; padr\u00e3o do CLI: sup,code) "
+            "para preservar notas de rodap\u00e9 e c\u00f3digo inline.",
         )
         self.exclude_translate_tags_status_lbl = ttk.Label(
             exclude_tags_col,
@@ -2364,14 +2364,14 @@ class TranslatorApp(tk.Tk):
         TranslatorApp._save_prefs(self)
 
     def _queue_has_epub_items(self) -> bool:
+        """Retorna True se a fila estiver vazia ou contiver ao menos um EPUB."""
         queue_items = getattr(self, "book_queue", None) or ()
         if not queue_items:
             return True
-        for item in queue_items:
-            path = item.get("path", "") if isinstance(item, dict) else str(item)
-            if os.path.splitext(str(path))[1].lower() == ".epub":
-                return True
-        return False
+        return any(
+            is_epub_path(item.get("path", "") if isinstance(item, dict) else str(item))
+            for item in queue_items
+        )
 
     def _validate_advanced_for_run(self, engine=None):
         """Valida todas as op\u00e7\u00f5es avan\u00e7adas usando os valores brutos dos widgets."""
@@ -2710,9 +2710,7 @@ class TranslatorApp(tk.Tk):
                 )
 
         epub_tags_applicable = TranslatorApp._queue_has_epub_items(self)
-        tags_widget_state = (
-            tk.NORMAL if (epub_tags_applicable and not locked) else tk.DISABLED
-        )
+        tags_state = tk.NORMAL if (epub_tags_applicable and not locked) else tk.DISABLED
         for attr in (
             "translate_tags_entry",
             "exclude_translate_tags_entry",
@@ -2720,7 +2718,7 @@ class TranslatorApp(tk.Tk):
         ):
             widget = getattr(self, attr, None)
             if widget is not None:
-                widget.configure(state=tags_widget_state)
+                widget.configure(state=tags_state)
 
         translate_tags_lbl = getattr(self, "translate_tags_status_lbl", None)
         if translate_tags_lbl is not None:
@@ -3639,6 +3637,7 @@ class TranslatorApp(tk.Tk):
                     )
             TranslatorApp._sync_plan_preview_button_state(self)
             TranslatorApp._sync_chapter_picker_state(self)
+            TranslatorApp._update_advanced_status(self)
 
     def _set_progress_bar(self, *, mode="determinate", value=0, running=False):
         bar = getattr(self, "progress_bar", None)
@@ -5920,12 +5919,12 @@ class TranslatorApp(tk.Tk):
                     exclude_filelist=sample_exclude,
                     translate_tags=(
                         run_config.translate_tags or None
-                        if os.path.splitext(book_path)[1].lower() == ".epub"
+                        if is_epub_path(book_path)
                         else None
                     ),
                     exclude_translate_tags=(
                         run_config.exclude_translate_tags or None
-                        if os.path.splitext(book_path)[1].lower() == ".epub"
+                        if is_epub_path(book_path)
                         else None
                     ),
                     context_mode=run_config.context_mode or None,
@@ -6459,15 +6458,9 @@ class TranslatorApp(tk.Tk):
             translation_style=translation_style,
             only_filelist=only_filelist,
             exclude_filelist=exclude_filelist,
-            translate_tags=(
-                translate_tags
-                if os.path.splitext(book_path)[1].lower() == ".epub"
-                else None
-            ),
+            translate_tags=translate_tags if is_epub_path(book_path) else None,
             exclude_translate_tags=(
-                exclude_translate_tags
-                if os.path.splitext(book_path)[1].lower() == ".epub"
-                else None
+                exclude_translate_tags if is_epub_path(book_path) else None
             ),
             context_mode=context_mode,
             source_lang=source_lang,
