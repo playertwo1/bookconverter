@@ -1800,6 +1800,12 @@ class TranslatorApp(tk.Tk):
             command=self._apply_exclude_tags_preset,
         )
         self.btn_exclude_tags_preset.pack(side=tk.LEFT, padx=(4, 0))
+        self._exclude_tags_preset_tooltip = WidgetTooltip(
+            self.btn_exclude_tags_preset,
+            f"Preencher predefini\u00e7\u00e3o recomendada para EPUB ({EXCLUDE_TRANSLATE_TAGS_PRESET}): "
+            "exclui blocos de c\u00f3digo e notas de rodap\u00e9 da tradu\u00e7\u00e3o "
+            "(--exclude-translate-tags).",
+        )
         self.exclude_translate_tags_status_lbl = ttk.Label(
             exclude_tags_col,
             text="Padr\u00e3o do CLI: sup,code (separadas por v\u00edrgula).",
@@ -2330,6 +2336,16 @@ class TranslatorApp(tk.Tk):
         self._update_advanced_status()
         TranslatorApp._save_prefs(self)
 
+    def _queue_has_epub_items(self) -> bool:
+        queue_items = getattr(self, "book_queue", None) or ()
+        if not queue_items:
+            return True
+        for item in queue_items:
+            path = item.get("path", "") if isinstance(item, dict) else str(item)
+            if os.path.splitext(str(path))[1].lower() == ".epub":
+                return True
+        return False
+
     def _validate_advanced_for_run(self, engine=None):
         """Valida todas as op\u00e7\u00f5es avan\u00e7adas usando os valores brutos dos widgets."""
 
@@ -2368,6 +2384,7 @@ class TranslatorApp(tk.Tk):
             if hasattr(self, "context_mode_var")
             else ""
         )
+        epub_tags_applicable = TranslatorApp._queue_has_epub_items(self)
         advanced_errors = validate_advanced_inputs(
             api_base=_raw_str("api_base_var", ""),
             translation_color=_raw_str("translation_color_var", ""),
@@ -2378,8 +2395,14 @@ class TranslatorApp(tk.Tk):
             batch_api=batch_val,
             context_mode=ctx_val,
             source_lang=source_lang_val,
-            translate_tags=_raw_str("translate_tags_var", ""),
-            exclude_translate_tags=_raw_str("exclude_translate_tags_var", ""),
+            translate_tags=(
+                _raw_str("translate_tags_var", "") if epub_tags_applicable else ""
+            ),
+            exclude_translate_tags=(
+                _raw_str("exclude_translate_tags_var", "")
+                if epub_tags_applicable
+                else ""
+            ),
         )
         if advanced_errors:
             if hasattr(self, "toggle_advanced_panel"):
@@ -2636,9 +2659,27 @@ class TranslatorApp(tk.Tk):
                     foreground=MUTED_TEXT_COLOR,
                 )
 
+        epub_tags_applicable = TranslatorApp._queue_has_epub_items(self)
+        tags_widget_state = (
+            tk.NORMAL if (epub_tags_applicable and not locked) else tk.DISABLED
+        )
+        for attr in (
+            "translate_tags_entry",
+            "exclude_translate_tags_entry",
+            "btn_exclude_tags_preset",
+        ):
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                widget.configure(state=tags_widget_state)
+
         translate_tags_lbl = getattr(self, "translate_tags_status_lbl", None)
         if translate_tags_lbl is not None:
-            if translate_tags_err:
+            if not epub_tags_applicable:
+                translate_tags_lbl.configure(
+                    text="Aplic\u00e1vel apenas a livros EPUB.",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+            elif translate_tags_err:
                 translate_tags_lbl.configure(
                     text=translate_tags_err, foreground="#c62828"
                 )
@@ -2658,7 +2699,12 @@ class TranslatorApp(tk.Tk):
 
         exclude_tags_lbl = getattr(self, "exclude_translate_tags_status_lbl", None)
         if exclude_tags_lbl is not None:
-            if exclude_tags_err:
+            if not epub_tags_applicable:
+                exclude_tags_lbl.configure(
+                    text="Aplic\u00e1vel apenas a livros EPUB.",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+            elif exclude_tags_err:
                 exclude_tags_lbl.configure(text=exclude_tags_err, foreground="#c62828")
             elif exclude_tags_val:
                 exclude_tags_lbl.configure(
@@ -2676,6 +2722,10 @@ class TranslatorApp(tk.Tk):
             active_src_lang_err = src_lang_err if not caps["is_antigravity"] else None
             active_workers_err = workers_err if workers_supported else None
             active_temp_err = temp_err if temp_supported else None
+            active_translate_tags_err = (
+                translate_tags_err if epub_tags_applicable else None
+            )
+            active_exclude_tags_err = exclude_tags_err if epub_tags_applicable else None
             has_error = bool(
                 url_err
                 or color_err
@@ -2683,8 +2733,8 @@ class TranslatorApp(tk.Tk):
                 or active_src_lang_err
                 or active_workers_err
                 or active_temp_err
-                or translate_tags_err
-                or exclude_tags_err
+                or active_translate_tags_err
+                or active_exclude_tags_err
             )
             if has_error:
                 summary_lbl.configure(
@@ -2715,9 +2765,9 @@ class TranslatorApp(tk.Tk):
                     parts.append(f"Workers: {workers_val}")
                 if temp_supported and temp_val:
                     parts.append(f"Temp: {temp_val}")
-                if translate_tags_val:
+                if epub_tags_applicable and translate_tags_val:
                     parts.append(f"Tags: {translate_tags_val}")
-                if exclude_tags_val:
+                if epub_tags_applicable and exclude_tags_val:
                     parts.append(f"Excluir: {exclude_tags_val}")
                 if parts:
                     summary_lbl.configure(
@@ -3467,9 +3517,6 @@ class TranslatorApp(tk.Tk):
             "translation_color_entry",
             "btn_translation_color_clear",
             "translation_style_combo",
-            "translate_tags_entry",
-            "exclude_translate_tags_entry",
-            "btn_exclude_tags_preset",
             "btn_reset_advanced",
         ):
             widget = getattr(self, attr, None)
@@ -3503,6 +3550,9 @@ class TranslatorApp(tk.Tk):
                 "source_lang_combo",
                 "parallel_workers_spin",
                 "temperature_entry",
+                "translate_tags_entry",
+                "exclude_translate_tags_entry",
+                "btn_exclude_tags_preset",
             ):
                 widget = getattr(self, attr, None)
                 if widget is not None:
@@ -3962,6 +4012,7 @@ class TranslatorApp(tk.Tk):
         except Exception:
             pass
         TranslatorApp._sync_queue_toolbar_state(self)
+        TranslatorApp._update_advanced_status(self)
 
     def _update_run_button_label(self):
         has_paused = any(
@@ -5802,8 +5853,16 @@ class TranslatorApp(tk.Tk):
                     translation_style=run_config.translation_style or None,
                     only_filelist=sample_only,
                     exclude_filelist=sample_exclude,
-                    translate_tags=run_config.translate_tags or None,
-                    exclude_translate_tags=run_config.exclude_translate_tags or None,
+                    translate_tags=(
+                        run_config.translate_tags or None
+                        if os.path.splitext(book_path)[1].lower() == ".epub"
+                        else None
+                    ),
+                    exclude_translate_tags=(
+                        run_config.exclude_translate_tags or None
+                        if os.path.splitext(book_path)[1].lower() == ".epub"
+                        else None
+                    ),
                     context_mode=run_config.context_mode or None,
                     source_lang=run_config.source_lang or None,
                     temperature=run_config.temperature or None,
@@ -6328,8 +6387,16 @@ class TranslatorApp(tk.Tk):
             translation_style=translation_style,
             only_filelist=only_filelist,
             exclude_filelist=exclude_filelist,
-            translate_tags=translate_tags,
-            exclude_translate_tags=exclude_translate_tags,
+            translate_tags=(
+                translate_tags
+                if os.path.splitext(book_path)[1].lower() == ".epub"
+                else None
+            ),
+            exclude_translate_tags=(
+                exclude_translate_tags
+                if os.path.splitext(book_path)[1].lower() == ".epub"
+                else None
+            ),
             context_mode=context_mode,
             source_lang=source_lang,
             parallel_workers=parallel_workers,

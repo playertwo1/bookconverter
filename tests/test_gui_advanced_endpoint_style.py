@@ -1000,3 +1000,114 @@ def test_start_plan_preview_forwards_source_lang_and_html_tags(
     assert cmd[cmd.index("--source_lang") + 1] == "de"
     assert cmd[cmd.index("--translate-tags") + 1] == "p,blockquote"
     assert cmd[cmd.index("--exclude-translate-tags") + 1] == "code,pre"
+
+
+def test_html_tag_controls_gated_to_epub_queues_and_preset_tooltip_tk(
+    gui_app, tmp_path, monkeypatch
+):
+    gui_app.toggle_advanced_panel(expand=True)
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.key_var.set("sk-test")
+    gui_app.update()
+
+    # Preset button has a WidgetTooltip explaining the EPUB exclusion preset
+    tooltip = getattr(gui_app, "_exclude_tags_preset_tooltip", None)
+    assert isinstance(tooltip, gui.WidgetTooltip)
+    assert gui.EXCLUDE_TRANSLATE_TAGS_PRESET in tooltip.text
+    assert "EPUB" in tooltip.text
+
+    # Empty queue keeps HTML tag controls enabled for pre-configuration
+    assert gui_app._queue_has_epub_items() is True
+    assert str(gui_app.translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.exclude_translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_exclude_tags_preset.cget("state")) == tk.NORMAL
+
+    # Put a stale invalid HTML tag string in the input
+    gui_app.translate_tags_var.set("<script>")
+    gui_app.exclude_translate_tags_var.set("bad tag!")
+    gui_app.update()
+    assert "inválida" in gui_app.advanced_summary_lbl.cget("text").lower()
+
+    # Queue only a PDF -> controls disabled, EPUB-only note shown, summary clears error
+    pdf_book = tmp_path / "manual.pdf"
+    pdf_book.write_bytes(b"%PDF-1.4")
+    gui_app.book_queue = [
+        {"path": str(pdf_book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app._refresh_queue_view()
+    gui_app.update()
+
+    assert gui_app._queue_has_epub_items() is False
+    assert str(gui_app.translate_tags_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.exclude_translate_tags_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_exclude_tags_preset.cget("state")) == tk.DISABLED
+    assert (
+        gui_app.translate_tags_status_lbl.cget("text")
+        == "Aplicável apenas a livros EPUB."
+    )
+    assert (
+        gui_app.exclude_translate_tags_status_lbl.cget("text")
+        == "Aplicável apenas a livros EPUB."
+    )
+    assert (
+        str(gui_app.translate_tags_status_lbl.cget("foreground"))
+        == gui.MUTED_TEXT_COLOR
+    )
+    assert (
+        str(gui_app.exclude_translate_tags_status_lbl.cget("foreground"))
+        == gui.MUTED_TEXT_COLOR
+    )
+    assert "inválida" not in gui_app.advanced_summary_lbl.cget("text").lower()
+
+    # Validation passes for non-EPUB queue even with stale invalid tag strings
+    errors = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, **kw: errors.append((title, msg)),
+    )
+    assert gui_app._validate_advanced_for_run() is True
+    assert errors == []
+
+    # Mixed queue (PDF + EPUB) re-enables HTML tag controls and validation
+    epub_book = tmp_path / "novel.epub"
+    epub_book.write_bytes(b"epub")
+    gui_app.book_queue.append(
+        {"path": str(epub_book), "status": gui.STATUS_PENDENTE, "percent": None}
+    )
+    gui_app._refresh_queue_view()
+    gui_app.update()
+
+    assert gui_app._queue_has_epub_items() is True
+    assert str(gui_app.translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.exclude_translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_exclude_tags_preset.cget("state")) == tk.NORMAL
+    assert str(gui_app.translate_tags_status_lbl.cget("foreground")) == "#c62828"
+    assert "inválida" in gui_app.advanced_summary_lbl.cget("text").lower()
+    assert gui_app._validate_advanced_for_run() is False
+    assert len(errors) == 1 and "Tag HTML" in errors[0][1]
+
+    # Valid tags on mixed queue show active summary pills, then removing EPUB hides them
+    gui_app.translate_tags_var.set("p,blockquote")
+    gui_app.exclude_translate_tags_var.set("code,pre,sup")
+    gui_app.update()
+    assert "Tags: p,blockquote" in gui_app.advanced_summary_lbl.cget("text")
+    assert "Excluir: code,pre,sup" in gui_app.advanced_summary_lbl.cget("text")
+
+    gui_app.book_queue = [
+        {"path": str(pdf_book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app._refresh_queue_view()
+    gui_app.update()
+    assert "Tags:" not in gui_app.advanced_summary_lbl.cget("text")
+    assert "Excluir:" not in gui_app.advanced_summary_lbl.cget("text")
+
+    # Clearing queue back to empty re-enables controls
+    gui_app.book_queue = []
+    gui_app._refresh_queue_view()
+    gui_app.update()
+    assert gui_app._queue_has_epub_items() is True
+    assert str(gui_app.translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.exclude_translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_exclude_tags_preset.cget("state")) == tk.NORMAL
