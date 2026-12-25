@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from book_maker import pdf_epub_job as pej
+from book_maker.pdf_epub_job import redact_proxy_url as redact_proxy_url
 from book_maker.atomic import atomic_write_bytes
 from book_maker.cli_metadata import (
     DEFAULT_MODELS,
@@ -31,7 +32,6 @@ from book_maker.cli_metadata import (
 )
 from book_maker.glossary import Glossary
 from book_maker.prompt_file import parse_prompt_markdown
-from book_maker.redaction import redact_proxy_url as redact_proxy_url
 from book_maker.run_status import (
     STATUS_LABELS as _RUN_STATUS_LABELS,
     STATUS_PREFIX as _RUN_STATUS_PREFIX,
@@ -119,7 +119,6 @@ TRANSLATION_STYLE_PRESETS = (
     "font-size: 0.92em; font-style: italic; color: #4b5563;",
 )
 _LOCAL_API_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
-VALID_PROXY_SCHEMES = ("http", "https", "socks5", "socks5h")
 _HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _HTML_TAG_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9-]*$")
 _SOURCE_LANG_CODE_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}$")
@@ -1088,12 +1087,13 @@ def validate_api_base_url(url):
     return cleaned, None
 
 
+_VALID_PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
+
+
 def validate_proxy_url(url):
-    """Valida URL de proxy (esquemas http/https/socks5/socks5h e host valido).
+    """Valida URL de proxy (http, https, socks5 ou socks5h) com host valido.
 
-    Rejeita caracteres de controle e espacos em branco e nunca inclui
-    credenciais brutas nas mensagens de erro.
-
+    Rejeita caracteres de controle e espacos internos sem ecoar credenciais.
     Retorna (url_normalizada|None, mensagem_erro_pt_br|None).
     """
     if url is None:
@@ -1101,15 +1101,15 @@ def validate_proxy_url(url):
     if isinstance(url, bool):
         return (
             None,
-            "URL de proxy inv\u00e1lida: use o esquema http://, https://, "
-            "socks5:// ou socks5h:// (ex.: http://127.0.0.1:7890).",
+            "URL de proxy inv\u00e1lida: use um esquema aceito "
+            "(http://, https://, socks5:// ou socks5h://; ex.: http://127.0.0.1:7890).",
         )
     raw = str(url)
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         return (
             None,
-            "URL de proxy inv\u00e1lida: n\u00e3o use caracteres de controle ou "
-            "quebras de linha (ex.: http://127.0.0.1:7890).",
+            "URL de proxy inv\u00e1lida: n\u00e3o use caracteres de controle na URL "
+            "(esquemas aceitos: http://, https://, socks5://, socks5h://).",
         )
     cleaned = raw.strip()
     if not cleaned:
@@ -1118,35 +1118,29 @@ def validate_proxy_url(url):
         return (
             None,
             "URL de proxy inv\u00e1lida: n\u00e3o use espa\u00e7os na URL "
-            "(ex.: http://127.0.0.1:7890).",
+            "(esquemas aceitos: http://, https://, socks5://, socks5h://).",
         )
     try:
         parsed = urlparse(cleaned)
-        port = parsed.port
+        _ = parsed.port
     except ValueError:
         return (
             None,
-            "URL de proxy inv\u00e1lida: porta ou formato de URL malformado "
-            "(ex.: http://127.0.0.1:7890).",
+            "URL de proxy inv\u00e1lida: porta ou formato malformado "
+            "(esquemas aceitos: http://, https://, socks5://, socks5h://).",
         )
     scheme = (parsed.scheme or "").lower()
-    if scheme not in VALID_PROXY_SCHEMES:
+    if scheme not in _VALID_PROXY_SCHEMES:
         return (
             None,
-            "URL de proxy inv\u00e1lida: use o esquema http://, https://, "
-            "socks5:// ou socks5h:// (ex.: http://127.0.0.1:7890).",
+            "URL de proxy inv\u00e1lida: use um esquema aceito "
+            "(http://, https://, socks5:// ou socks5h://; ex.: http://127.0.0.1:7890).",
         )
     if not parsed.netloc or not parsed.hostname:
         return (
             None,
             "URL de proxy inv\u00e1lida: informe um host v\u00e1lido ap\u00f3s "
             f"{scheme}:// (ex.: http://127.0.0.1:7890).",
-        )
-    if port is not None and not (1 <= port <= 65535):
-        return (
-            None,
-            "URL de proxy inv\u00e1lida: porta fora do intervalo v\u00e1lido "
-            "(1\u201365535).",
         )
     return cleaned, None
 

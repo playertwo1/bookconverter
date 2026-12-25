@@ -33,6 +33,8 @@ from book_maker.gui_commands import (  # noqa: E402
     find_gdrive_cmd as find_gdrive_cmd,
     find_translated_book as find_translated_book,
     parse_plan_dry_run_output as parse_plan_dry_run_output,
+    redact_command as redact_command,
+    redact_proxy_url as redact_proxy_url,
     validate_retranslate_inputs as validate_retranslate_inputs,
 )
 from book_maker.gui_dialogs import (  # noqa: E402
@@ -136,7 +138,6 @@ from book_maker.gui_state import (  # noqa: E402
     pdf_epub_item_settings as pdf_epub_item_settings,
     pdf_epub_label as pdf_epub_label,
     queue_item_label as queue_item_label,
-    redact_proxy_url as redact_proxy_url,
     resolve_context_mode_for_engine as resolve_context_mode_for_engine,
     resolve_plan_preview_target as resolve_plan_preview_target,
     resolve_prompt_arg as resolve_prompt_arg,
@@ -2383,13 +2384,6 @@ class TranslatorApp(tk.Tk):
             val = var.get() if hasattr(var, "get") else var
             return str(val).strip() if val is not None else default
 
-        def _raw_unstripped(attr, default=""):
-            var = getattr(self, attr, None)
-            if var is None:
-                return default
-            val = var.get() if hasattr(var, "get") else var
-            return str(val) if val is not None else default
-
         resolved_engine = (
             engine
             if engine is not None
@@ -2419,9 +2413,14 @@ class TranslatorApp(tk.Tk):
             else ""
         )
         epub_tags_applicable = TranslatorApp._queue_has_epub_items(self)
+        raw_proxy = (
+            self.proxy_var.get()
+            if hasattr(self, "proxy_var") and hasattr(self.proxy_var, "get")
+            else ""
+        )
         advanced_errors = validate_advanced_inputs(
             api_base=_raw_str("api_base_var", ""),
-            proxy=_raw_unstripped("proxy_var", ""),
+            proxy=raw_proxy,
             translation_color=_raw_str("translation_color_var", ""),
             translation_style=style_val,
             parallel_workers=workers_val,
@@ -2566,12 +2565,12 @@ class TranslatorApp(tk.Tk):
                 proxy_lbl.configure(text=proxy_err, foreground="#c62828")
             elif proxy_val:
                 proxy_lbl.configure(
-                    text="Proxy configurado (--proxy).",
+                    text="Proxy pronto (--proxy).",
                     foreground="#1b6e2d",
                 )
             else:
                 proxy_lbl.configure(
-                    text="(opcional; ex.: http://127.0.0.1:7890 ou socks5://127.0.0.1:1080)",
+                    text="(opcional; ex.: http://127.0.0.1:7890 ou socks5h://127.0.0.1:1080)",
                     foreground=MUTED_TEXT_COLOR,
                 )
 

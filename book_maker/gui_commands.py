@@ -11,6 +11,10 @@ import sys
 import time
 
 from book_maker import pdf_epub_job as pej
+from book_maker.pdf_epub_job import (
+    redact_command as redact_command,
+    redact_proxy_url as redact_proxy_url,
+)
 from book_maker.gui_state import (
     BASE_DIR,
     ENGINE_MODELS,

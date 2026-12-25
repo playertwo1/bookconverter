@@ -18,8 +18,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
-
-from book_maker.redaction import redact_proxy_url
+from urllib.parse import urlsplit, urlunsplit
 
 MODE_SAMPLE = "sample"
 MODE_CONVERT = "convert"
@@ -320,19 +319,45 @@ def pdf_route_args(settings):
     return args
 
 
+def redact_proxy_url(url):
+    """Mask embedded userinfo credentials (user:pass@) in a proxy URL for logs."""
+    raw = str(url or "")
+    if "@" not in raw:
+        return raw
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return "***"
+    if "@" not in parsed.netloc:
+        return "***" if not parsed.scheme else raw
+    userinfo, hostport = parsed.netloc.rsplit("@", 1)
+    if not hostport:
+        return "***"
+    masked_userinfo = "***:***" if ":" in userinfo else "***"
+    return urlunsplit(
+        (
+            parsed.scheme,
+            f"{masked_userinfo}@{hostport}",
+            parsed.path,
+            parsed.query,
+            parsed.fragment,
+        )
+    )
+
+
 def redact_command(cmd):
     """The command as it may be logged: key values and proxy credentials are masked."""
     masked = []
     hide = False
-    redact_proxy_next = False
+    mask_proxy = False
     for token in cmd:
         if hide:
             masked.append("***")
             hide = False
             continue
-        if redact_proxy_next:
+        if mask_proxy:
             masked.append(redact_proxy_url(token))
-            redact_proxy_next = False
+            mask_proxy = False
             continue
         if token in ("--key", "--img-key", "--openai_key", "--api_key"):
             masked.append(token)
@@ -340,7 +365,7 @@ def redact_command(cmd):
             continue
         if token in ("--proxy", "-p"):
             masked.append(token)
-            redact_proxy_next = True
+            mask_proxy = True
             continue
         if "=" in token:
             flag, val = token.split("=", 1)

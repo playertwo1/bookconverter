@@ -1002,16 +1002,12 @@ def test_start_plan_preview_forwards_source_lang_and_html_tags(
     assert cmd[cmd.index("--exclude-translate-tags") + 1] == "code,pre"
 
 
-def test_proxy_field_ui_validation_persistence_and_reset_tk(
+def test_proxy_field_layout_validation_reset_and_blocks_start_queue(
     gui_app, tmp_path, monkeypatch
 ):
     gui_app.toggle_advanced_panel(expand=True)
-    gui_app.engine_var.set("OpenAI (API Key)")
-    gui_app.on_engine_change()
-    gui_app.key_var.set("sk-test")
     gui_app.update()
 
-    # Proxy entry fits inside opts_frame without horizontal clipping
     opts_right = gui_app.opts_frame.winfo_rootx() + gui_app.opts_frame.winfo_width()
     assert gui_app.proxy_entry.winfo_width() > 0
     assert gui_app.proxy_entry.winfo_rootx() + gui_app.proxy_entry.winfo_width() <= (
@@ -1023,50 +1019,81 @@ def test_proxy_field_ui_validation_persistence_and_reset_tk(
     gui_app.book_queue = [
         {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
     ]
-    gui_app._refresh_queue_view()
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.key_var.set("sk-test")
 
     errors = []
-    launched = []
     monkeypatch.setattr(
-        gui.messagebox,
-        "showerror",
-        lambda title, msg, **kw: errors.append((title, msg)),
+        gui.messagebox, "showerror", lambda title, msg: errors.append((title, msg))
     )
+    launched = []
     monkeypatch.setattr(
         gui.TranslatorApp,
         "_begin_queue_execution",
         lambda self, *a, **kw: launched.append(True),
     )
 
-    # Invalid proxy shows inline error without leaking credentials and blocks launch
-    gui_app.proxy_var.set("ftp://alice:SuperSecret@proxy.corp:21")
+    # Invalid scheme shows inline error mentioning accepted schemes and blocks launch
+    gui_app.proxy_var.set("ftp://127.0.0.1:7890")
     gui_app.update()
     assert str(gui_app.proxy_status_lbl.cget("foreground")) == "#c62828"
-    assert "inválida" in gui_app.proxy_status_lbl.cget("text").lower()
-    assert "SuperSecret" not in gui_app.proxy_status_lbl.cget("text")
-    assert "Configuração avançada inválida" in gui_app.advanced_summary_lbl.cget("text")
+    status_text = gui_app.proxy_status_lbl.cget("text")
+    assert "socks5h://" in status_text
 
+    gui_app.toggle_advanced_panel(expand=False)
     gui_app.start_queue()
     gui_app.update()
     assert len(errors) == 1
-    assert "SuperSecret" not in errors[0][1]
     assert not launched
+    assert gui_app._advanced_expanded is True
 
-    # Valid proxy clears error, updates summary, persists, and appears in RunConfig
-    gui_app.proxy_var.set("socks5h://127.0.0.1:1080")
+    # Valid authenticated proxy shows green status without echoing credentials
+    gui_app.proxy_var.set("http://alice:s3cr3t@127.0.0.1:7890")
     gui_app.update()
     assert str(gui_app.proxy_status_lbl.cget("foreground")) == "#1b6e2d"
+    assert "s3cr3t" not in gui_app.proxy_status_lbl.cget("text")
+    assert "alice" not in gui_app.proxy_status_lbl.cget("text")
     assert "Proxy" in gui_app.advanced_summary_lbl.cget("text")
-    assert gui_app._build_run_config().proxy == "socks5h://127.0.0.1:1080"
+    assert "s3cr3t" not in gui_app.advanced_summary_lbl.cget("text")
 
-    loaded = gui.load_saved_prefs(filepath=gui.PREFS_FILE)
-    assert loaded["proxy"] == "socks5h://127.0.0.1:1080"
+    cfg = gui_app._build_run_config()
+    assert cfg.proxy == "http://alice:s3cr3t@127.0.0.1:7890"
 
-    # Reset to defaults clears proxy field and persisted pref
-    gui_app.btn_reset_advanced.invoke()
+    # Reset-to-defaults clears proxy field
+    gui_app.reset_advanced_defaults()
     gui_app.update()
     assert gui_app.proxy_var.get() == ""
-    assert gui.load_saved_prefs(filepath=gui.PREFS_FILE)["proxy"] == ""
+    assert "Proxy" not in gui_app.advanced_summary_lbl.cget("text")
+
+
+def test_proxy_persists_across_app_restart(monkeypatch, tmp_path):
+    prefs_file = tmp_path / ".gui_prefs.json"
+    monkeypatch.setattr(gui, "load_saved_queue", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_completed", lambda *a, **kw: [])
+    monkeypatch.setattr(gui, "load_saved_key", lambda *a, **kw: "")
+    monkeypatch.setattr(gui, "load_saved_dir", lambda *a, **kw: str(tmp_path))
+    monkeypatch.setattr(gui, "save_queue_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "save_completed_state", lambda *a, **kw: None)
+    monkeypatch.setattr(gui, "PREFS_FILE", str(prefs_file))
+    monkeypatch.setattr(gui, "KEYS_FILE", str(tmp_path / ".gui_keys.json"))
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / ".gui_config.txt"))
+
+    try:
+        app1 = gui.TranslatorApp()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+    try:
+        app1.proxy_var.set("socks5h://127.0.0.1:1080")
+        app1.update()
+    finally:
+        app1.destroy()
+
+    app2 = gui.TranslatorApp()
+    try:
+        assert app2.proxy_var.get() == "socks5h://127.0.0.1:1080"
+        assert "Proxy" in app2.advanced_summary_lbl.cget("text")
+    finally:
+        app2.destroy()
 
 
 def test_html_tag_controls_gated_to_epub_queue_and_preset_tooltip_tk(
