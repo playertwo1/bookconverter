@@ -16,7 +16,12 @@ datas = [
         "LICENSE",
     )
 ] + collect_data_files("book_maker")
-hidden = collect_submodules("book_maker") + ["tiktoken_ext", "tiktoken_ext.openai_public"]
+hidden = collect_submodules("book_maker") + [
+    "tiktoken_ext",
+    "tiktoken_ext.openai_public",
+    "socks",
+    "urllib3.contrib.socks",
+]
 
 
 def analyse(script):

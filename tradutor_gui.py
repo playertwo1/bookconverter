@@ -2363,15 +2363,14 @@ class TranslatorApp(tk.Tk):
         self._update_advanced_status()
         TranslatorApp._save_prefs(self)
 
-    def _queue_has_epub_items(self):
+    def _queue_has_epub_items(self) -> bool:
         """Retorna True se a fila estiver vazia ou contiver ao menos um EPUB."""
-        queue_items = getattr(self, "book_queue", ())
+        queue_items = getattr(self, "book_queue", None) or ()
         if not queue_items:
             return True
         return any(
-            is_epub_path(item.get("path", ""))
+            is_epub_path(item.get("path", "") if isinstance(item, dict) else str(item))
             for item in queue_items
-            if isinstance(item, dict)
         )
 
     def _validate_advanced_for_run(self, engine=None):
@@ -3570,9 +3569,6 @@ class TranslatorApp(tk.Tk):
             "translation_color_entry",
             "btn_translation_color_clear",
             "translation_style_combo",
-            "translate_tags_entry",
-            "exclude_translate_tags_entry",
-            "btn_exclude_tags_preset",
             "btn_reset_advanced",
         ):
             widget = getattr(self, attr, None)
@@ -3606,6 +3602,9 @@ class TranslatorApp(tk.Tk):
                 "source_lang_combo",
                 "parallel_workers_spin",
                 "temperature_entry",
+                "translate_tags_entry",
+                "exclude_translate_tags_entry",
+                "btn_exclude_tags_preset",
             ):
                 widget = getattr(self, attr, None)
                 if widget is not None:

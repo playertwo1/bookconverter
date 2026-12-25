@@ -1188,3 +1188,27 @@ def test_html_tag_controls_gated_to_epub_queue_and_preset_tooltip_tk(
     errors.clear()
     assert gui_app._validate_advanced_for_run() is False
     assert len(errors) == 1
+
+    # 4. Valid tags on mixed queue show active summary pills; removing EPUB hides them
+    gui_app.translate_tags_var.set("p,blockquote")
+    gui_app.exclude_translate_tags_var.set("code,pre,sup")
+    gui_app.update()
+    assert "Tags: p,blockquote" in gui_app.advanced_summary_lbl.cget("text")
+    assert "Excluir: code,pre,sup" in gui_app.advanced_summary_lbl.cget("text")
+
+    gui_app.book_queue = [
+        {"path": str(pdf_book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app._refresh_queue_view()
+    gui_app.update()
+    assert "Tags:" not in gui_app.advanced_summary_lbl.cget("text")
+    assert "Excluir:" not in gui_app.advanced_summary_lbl.cget("text")
+
+    # 5. Clearing queue back to empty re-enables HTML tag controls
+    gui_app.book_queue = []
+    gui_app._refresh_queue_view()
+    gui_app.update()
+    assert gui_app._queue_has_epub_items() is True
+    assert str(gui_app.translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.exclude_translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_exclude_tags_preset.cget("state")) == tk.NORMAL

@@ -26,10 +26,12 @@ dependencies = [
     "requests",
     "rich",
     # SOCKS proxies: httpx honours all_proxy=socks5://… (common in front of
-    # the API for many of this tool's users) only with socksio, and raises
-    # on every request without it. The pinned requirements.txt used to
-    # carry it through a stale lock entry; declared, so a pip install has
-    # it too.
+    # the API for many of this tool's users) only with socksio, and requests
+    # honours http_proxy/https_proxy=socks5(h)://… only with PySocks; either
+    # raises on every request without its SOCKS backend. Both are declared
+    # here so pip installs and frozen builds support SOCKS5 proxies across
+    # all translators.
+    "PySocks",
     "socksio",
     "tenacity",
     "tiktoken",
