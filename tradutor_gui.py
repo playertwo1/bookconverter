@@ -136,6 +136,7 @@ from book_maker.gui_state import (  # noqa: E402
     pdf_epub_item_settings as pdf_epub_item_settings,
     pdf_epub_label as pdf_epub_label,
     queue_item_label as queue_item_label,
+    redact_proxy_url as redact_proxy_url,
     resolve_context_mode_for_engine as resolve_context_mode_for_engine,
     resolve_plan_preview_target as resolve_plan_preview_target,
     resolve_prompt_arg as resolve_prompt_arg,
@@ -147,6 +148,7 @@ from book_maker.gui_state import (  # noqa: E402
     validate_html_tag_csv as validate_html_tag_csv,
     validate_parallel_workers as validate_parallel_workers,
     validate_prompt_input as validate_prompt_input,
+    validate_proxy_url as validate_proxy_url,
     validate_quality_inputs as validate_quality_inputs,
     validate_source_lang as validate_source_lang,
     validate_temperature as validate_temperature,
@@ -277,6 +279,7 @@ def build_translate_command(
     prompt_arg=None,
     batch_api=False,
     api_base=None,
+    proxy=None,
     provider=None,
     translation_color=None,
     translation_style=None,
@@ -308,6 +311,7 @@ def build_translate_command(
         prompt_arg=prompt_arg,
         batch_api=batch_api,
         api_base=api_base,
+        proxy=proxy,
         provider=provider,
         translation_color=translation_color,
         translation_style=translation_style,
@@ -377,6 +381,7 @@ def build_pdf_epub_translate_command(
     prompt_arg=None,
     batch_api=False,
     api_base=None,
+    proxy=None,
     provider=None,
     translation_color=None,
     translation_style=None,
@@ -397,6 +402,7 @@ def build_pdf_epub_translate_command(
         prompt_arg=prompt_arg,
         batch_api=batch_api,
         api_base=api_base,
+        proxy=proxy,
         provider=provider,
         translation_color=translation_color,
         translation_style=translation_style,
@@ -422,6 +428,7 @@ def build_retranslate_command(
     glossary_auto=False,
     prompt_arg=None,
     api_base=None,
+    proxy=None,
     provider=None,
     translation_color=None,
     translation_style=None,
@@ -448,6 +455,7 @@ def build_retranslate_command(
         glossary_auto=glossary_auto,
         prompt_arg=prompt_arg,
         api_base=api_base,
+        proxy=proxy,
         provider=provider,
         translation_color=translation_color,
         translation_style=translation_style,
@@ -1523,6 +1531,22 @@ class TranslatorApp(tk.Tk):
         self.api_base_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 4))
         self._bind_dynamic_wrap(endpoint_col, self.api_base_status_lbl)
 
+        ttk.Label(endpoint_col, text="Proxy (--proxy):").pack(anchor=tk.W)
+        self.proxy_var = tk.StringVar(value=saved_prefs["proxy"])
+        self.proxy_entry = ttk.Entry(
+            endpoint_col, textvariable=self.proxy_var, width=18
+        )
+        self.proxy_entry.pack(fill=tk.X, pady=(2, 0))
+        self.proxy_status_lbl = ttk.Label(
+            endpoint_col,
+            text="",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=260,
+            justify=tk.LEFT,
+        )
+        self.proxy_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 4))
+        self._bind_dynamic_wrap(endpoint_col, self.proxy_status_lbl)
+
         ttk.Label(endpoint_col, text="Perfil de Provedor (--provider):").pack(
             anchor=tk.W
         )
@@ -1800,6 +1824,12 @@ class TranslatorApp(tk.Tk):
             command=self._apply_exclude_tags_preset,
         )
         self.btn_exclude_tags_preset.pack(side=tk.LEFT, padx=(4, 0))
+        self._exclude_tags_preset_tooltip = WidgetTooltip(
+            self.btn_exclude_tags_preset,
+            "Preenche o preset recomendado de exclus\u00e3o para EPUB "
+            f"({EXCLUDE_TRANSLATE_TAGS_PRESET}; padr\u00e3o do CLI: sup,code) "
+            "para preservar notas de rodap\u00e9 e c\u00f3digo inline.",
+        )
         self.exclude_translate_tags_status_lbl = ttk.Label(
             exclude_tags_col,
             text="Padr\u00e3o do CLI: sup,code (separadas por v\u00edrgula).",
@@ -1825,6 +1855,7 @@ class TranslatorApp(tk.Tk):
         self.advanced_body_frame.grid_remove()
 
         self.api_base_var.trace_add("write", self._on_advanced_var_change)
+        self.proxy_var.trace_add("write", self._on_advanced_var_change)
         self.provider_var.trace_add("write", self._on_advanced_var_change)
         self.translation_color_var.trace_add("write", self._on_advanced_var_change)
         self.translation_style_var.trace_add("write", self._on_advanced_var_change)
@@ -2309,6 +2340,7 @@ class TranslatorApp(tk.Tk):
         try:
             defaults = (
                 ("api_base_var", DEFAULT_GUI_PREFS["api_base"]),
+                ("proxy_var", DEFAULT_GUI_PREFS["proxy"]),
                 ("provider_var", PROVIDER_DEFAULT_LABEL),
                 ("translation_color_var", DEFAULT_GUI_PREFS["translation_color"]),
                 ("translation_style_var", TRANSLATION_STYLE_DEFAULT_LABEL),
@@ -2330,6 +2362,17 @@ class TranslatorApp(tk.Tk):
         self._update_advanced_status()
         TranslatorApp._save_prefs(self)
 
+    def _queue_has_epub_items(self):
+        """Retorna True se a fila estiver vazia ou contiver ao menos um EPUB."""
+        queue_items = getattr(self, "book_queue", ())
+        if not queue_items:
+            return True
+        return any(
+            is_epub_path(item.get("path", ""))
+            for item in queue_items
+            if isinstance(item, dict)
+        )
+
     def _validate_advanced_for_run(self, engine=None):
         """Valida todas as op\u00e7\u00f5es avan\u00e7adas usando os valores brutos dos widgets."""
 
@@ -2339,6 +2382,13 @@ class TranslatorApp(tk.Tk):
                 return default
             val = var.get() if hasattr(var, "get") else var
             return str(val).strip() if val is not None else default
+
+        def _raw_unstripped(attr, default=""):
+            var = getattr(self, attr, None)
+            if var is None:
+                return default
+            val = var.get() if hasattr(var, "get") else var
+            return str(val) if val is not None else default
 
         resolved_engine = (
             engine
@@ -2368,8 +2418,10 @@ class TranslatorApp(tk.Tk):
             if hasattr(self, "context_mode_var")
             else ""
         )
+        epub_tags_applicable = TranslatorApp._queue_has_epub_items(self)
         advanced_errors = validate_advanced_inputs(
             api_base=_raw_str("api_base_var", ""),
+            proxy=_raw_unstripped("proxy_var", ""),
             translation_color=_raw_str("translation_color_var", ""),
             translation_style=style_val,
             parallel_workers=workers_val,
@@ -2378,8 +2430,14 @@ class TranslatorApp(tk.Tk):
             batch_api=batch_val,
             context_mode=ctx_val,
             source_lang=source_lang_val,
-            translate_tags=_raw_str("translate_tags_var", ""),
-            exclude_translate_tags=_raw_str("exclude_translate_tags_var", ""),
+            translate_tags=(
+                _raw_str("translate_tags_var", "") if epub_tags_applicable else ""
+            ),
+            exclude_translate_tags=(
+                _raw_str("exclude_translate_tags_var", "")
+                if epub_tags_applicable
+                else ""
+            ),
         )
         if advanced_errors:
             if hasattr(self, "toggle_advanced_panel"):
@@ -2399,6 +2457,7 @@ class TranslatorApp(tk.Tk):
         api_base = (
             self.api_base_var.get().strip() if hasattr(self, "api_base_var") else ""
         )
+        raw_proxy = self.proxy_var.get() if hasattr(self, "proxy_var") else ""
         raw_provider = (
             self.provider_var.get().strip() if hasattr(self, "provider_var") else ""
         )
@@ -2470,6 +2529,7 @@ class TranslatorApp(tk.Tk):
         temp_supported = caps["temperature"]
 
         _, url_err = validate_api_base_url(api_base)
+        proxy_val, proxy_err = validate_proxy_url(raw_proxy)
         _, color_err = validate_translation_color(color)
         _, style_err = validate_translation_style(style)
         source_lang, src_lang_err = validate_source_lang(raw_source_lang)
@@ -2497,6 +2557,21 @@ class TranslatorApp(tk.Tk):
             else:
                 url_lbl.configure(
                     text="(ex.: http://localhost:11434/v1 ou https://openrouter.ai/api/v1)",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+
+        proxy_lbl = getattr(self, "proxy_status_lbl", None)
+        if proxy_lbl is not None:
+            if proxy_err:
+                proxy_lbl.configure(text=proxy_err, foreground="#c62828")
+            elif proxy_val:
+                proxy_lbl.configure(
+                    text="Proxy configurado (--proxy).",
+                    foreground="#1b6e2d",
+                )
+            else:
+                proxy_lbl.configure(
+                    text="(opcional; ex.: http://127.0.0.1:7890 ou socks5://127.0.0.1:1080)",
                     foreground=MUTED_TEXT_COLOR,
                 )
 
@@ -2636,9 +2711,25 @@ class TranslatorApp(tk.Tk):
                     foreground=MUTED_TEXT_COLOR,
                 )
 
+        epub_tags_applicable = TranslatorApp._queue_has_epub_items(self)
+        tags_state = tk.NORMAL if (epub_tags_applicable and not locked) else tk.DISABLED
+        for attr in (
+            "translate_tags_entry",
+            "exclude_translate_tags_entry",
+            "btn_exclude_tags_preset",
+        ):
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                widget.configure(state=tags_state)
+
         translate_tags_lbl = getattr(self, "translate_tags_status_lbl", None)
         if translate_tags_lbl is not None:
-            if translate_tags_err:
+            if not epub_tags_applicable:
+                translate_tags_lbl.configure(
+                    text="Aplic\u00e1vel apenas a livros EPUB.",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+            elif translate_tags_err:
                 translate_tags_lbl.configure(
                     text=translate_tags_err, foreground="#c62828"
                 )
@@ -2658,7 +2749,12 @@ class TranslatorApp(tk.Tk):
 
         exclude_tags_lbl = getattr(self, "exclude_translate_tags_status_lbl", None)
         if exclude_tags_lbl is not None:
-            if exclude_tags_err:
+            if not epub_tags_applicable:
+                exclude_tags_lbl.configure(
+                    text="Aplic\u00e1vel apenas a livros EPUB.",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+            elif exclude_tags_err:
                 exclude_tags_lbl.configure(text=exclude_tags_err, foreground="#c62828")
             elif exclude_tags_val:
                 exclude_tags_lbl.configure(
@@ -2676,15 +2772,20 @@ class TranslatorApp(tk.Tk):
             active_src_lang_err = src_lang_err if not caps["is_antigravity"] else None
             active_workers_err = workers_err if workers_supported else None
             active_temp_err = temp_err if temp_supported else None
+            active_translate_tags_err = (
+                translate_tags_err if epub_tags_applicable else None
+            )
+            active_exclude_tags_err = exclude_tags_err if epub_tags_applicable else None
             has_error = bool(
                 url_err
+                or proxy_err
                 or color_err
                 or style_err
                 or active_src_lang_err
                 or active_workers_err
                 or active_temp_err
-                or translate_tags_err
-                or exclude_tags_err
+                or active_translate_tags_err
+                or active_exclude_tags_err
             )
             if has_error:
                 summary_lbl.configure(
@@ -2695,6 +2796,8 @@ class TranslatorApp(tk.Tk):
                 parts = []
                 if api_base:
                     parts.append("Endpoint")
+                if proxy_val:
+                    parts.append("Proxy")
                 if provider:
                     parts.append(f"Provedor: {provider}")
                 if style:
@@ -2715,9 +2818,9 @@ class TranslatorApp(tk.Tk):
                     parts.append(f"Workers: {workers_val}")
                 if temp_supported and temp_val:
                     parts.append(f"Temp: {temp_val}")
-                if translate_tags_val:
+                if epub_tags_applicable and translate_tags_val:
                     parts.append(f"Tags: {translate_tags_val}")
-                if exclude_tags_val:
+                if epub_tags_applicable and exclude_tags_val:
                     parts.append(f"Excluir: {exclude_tags_val}")
                 if parts:
                     summary_lbl.configure(
@@ -3463,6 +3566,7 @@ class TranslatorApp(tk.Tk):
             "btn_deliver_dir",
             "gdrive_folder_entry",
             "api_base_entry",
+            "proxy_entry",
             "provider_combo",
             "translation_color_entry",
             "btn_translation_color_clear",
@@ -3535,6 +3639,7 @@ class TranslatorApp(tk.Tk):
                     )
             TranslatorApp._sync_plan_preview_button_state(self)
             TranslatorApp._sync_chapter_picker_state(self)
+            TranslatorApp._update_advanced_status(self)
 
     def _set_progress_bar(self, *, mode="determinate", value=0, running=False):
         bar = getattr(self, "progress_bar", None)
@@ -3617,6 +3722,7 @@ class TranslatorApp(tk.Tk):
             accumulated_num=_get_opt_int("accumulated_num_var"),
             max_batch_units=_get_opt_int("max_batch_units_var"),
             api_base=_get_str("api_base_var", ""),
+            proxy=_get_str("proxy_var", ""),
             provider=raw_provider,
             translation_color=_get_str("translation_color_var", ""),
             translation_style=raw_style,
@@ -3780,6 +3886,7 @@ class TranslatorApp(tk.Tk):
                 self.batch_api_var.get() if hasattr(self, "batch_api_var") else False
             ),
             "api_base": _str_val("api_base_var", ""),
+            "proxy": _str_val("proxy_var", ""),
             "provider": provider_val,
             "translation_color": _str_val("translation_color_var", ""),
             "translation_style": style_val,
@@ -3962,6 +4069,7 @@ class TranslatorApp(tk.Tk):
         except Exception:
             pass
         TranslatorApp._sync_queue_toolbar_state(self)
+        TranslatorApp._update_advanced_status(self)
 
     def _update_run_button_label(self):
         has_paused = any(
@@ -5002,6 +5110,7 @@ class TranslatorApp(tk.Tk):
                 prompt_arg = run_config.prompt_arg or None
                 batch_api = run_config.batch_api
                 api_base = run_config.api_base or None
+                proxy = run_config.proxy or None
                 provider = run_config.provider or None
                 translation_color = run_config.translation_color or None
                 translation_style = run_config.translation_style or None
@@ -5033,6 +5142,11 @@ class TranslatorApp(tk.Tk):
                 api_base = (
                     self.api_base_var.get().strip() or None
                     if hasattr(self, "api_base_var")
+                    else None
+                )
+                proxy = (
+                    self.proxy_var.get().strip() or None
+                    if hasattr(self, "proxy_var")
                     else None
                 )
                 provider = (
@@ -5074,6 +5188,7 @@ class TranslatorApp(tk.Tk):
                 prompt_arg=prompt_arg,
                 batch_api=batch_api,
                 api_base=api_base,
+                proxy=proxy,
                 provider=provider,
                 translation_color=translation_color,
                 translation_style=translation_style,
@@ -5606,6 +5721,7 @@ class TranslatorApp(tk.Tk):
                     glossary_auto=run_config.glossary_auto,
                     prompt_arg=run_config.prompt_arg or None,
                     api_base=run_config.api_base or None,
+                    proxy=run_config.proxy or None,
                     provider=run_config.provider or None,
                     translation_color=run_config.translation_color or None,
                     translation_style=run_config.translation_style or None,
@@ -5797,13 +5913,22 @@ class TranslatorApp(tk.Tk):
                     prompt_arg=run_config.prompt_arg or None,
                     batch_api=False,
                     api_base=run_config.api_base or None,
+                    proxy=run_config.proxy or None,
                     provider=run_config.provider or None,
                     translation_color=run_config.translation_color or None,
                     translation_style=run_config.translation_style or None,
                     only_filelist=sample_only,
                     exclude_filelist=sample_exclude,
-                    translate_tags=run_config.translate_tags or None,
-                    exclude_translate_tags=run_config.exclude_translate_tags or None,
+                    translate_tags=(
+                        run_config.translate_tags or None
+                        if is_epub_path(book_path)
+                        else None
+                    ),
+                    exclude_translate_tags=(
+                        run_config.exclude_translate_tags or None
+                        if is_epub_path(book_path)
+                        else None
+                    ),
                     context_mode=run_config.context_mode or None,
                     source_lang=run_config.source_lang or None,
                     temperature=run_config.temperature or None,
@@ -6206,6 +6331,7 @@ class TranslatorApp(tk.Tk):
             prompt_arg = run_config.prompt_arg or None
             batch_api = run_config.batch_api
             api_base = run_config.api_base or None
+            proxy = run_config.proxy or None
             provider = run_config.provider or None
             translation_color = run_config.translation_color or None
             translation_style = run_config.translation_style or None
@@ -6241,6 +6367,11 @@ class TranslatorApp(tk.Tk):
             api_base = (
                 self.api_base_var.get().strip() or None
                 if hasattr(self, "api_base_var")
+                else None
+            )
+            proxy = (
+                self.proxy_var.get().strip() or None
+                if hasattr(self, "proxy_var")
                 else None
             )
             provider = (
@@ -6323,13 +6454,16 @@ class TranslatorApp(tk.Tk):
             prompt_arg=prompt_arg,
             batch_api=batch_api,
             api_base=api_base,
+            proxy=proxy,
             provider=provider,
             translation_color=translation_color,
             translation_style=translation_style,
             only_filelist=only_filelist,
             exclude_filelist=exclude_filelist,
-            translate_tags=translate_tags,
-            exclude_translate_tags=exclude_translate_tags,
+            translate_tags=translate_tags if is_epub_path(book_path) else None,
+            exclude_translate_tags=(
+                exclude_translate_tags if is_epub_path(book_path) else None
+            ),
             context_mode=context_mode,
             source_lang=source_lang,
             parallel_workers=parallel_workers,

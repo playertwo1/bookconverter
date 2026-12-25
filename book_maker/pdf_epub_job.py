@@ -19,6 +19,8 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 
+from book_maker.redaction import redact_proxy_url
+
 MODE_SAMPLE = "sample"
 MODE_CONVERT = "convert"
 MODE_TRANSLATE = "translate"
@@ -319,21 +321,35 @@ def pdf_route_args(settings):
 
 
 def redact_command(cmd):
-    """The command as it may be logged: the value after a key flag is masked."""
+    """The command as it may be logged: key values and proxy credentials are masked."""
     masked = []
     hide = False
+    redact_proxy_next = False
     for token in cmd:
         if hide:
             masked.append("***")
             hide = False
             continue
+        if redact_proxy_next:
+            masked.append(redact_proxy_url(token))
+            redact_proxy_next = False
+            continue
         if token in ("--key", "--img-key", "--openai_key", "--api_key"):
             masked.append(token)
             hide = True
             continue
-        if "=" in token and token.split("=", 1)[0] in ("--key", "--img-key"):
-            masked.append(token.split("=", 1)[0] + "=***")
+        if token in ("--proxy", "-p"):
+            masked.append(token)
+            redact_proxy_next = True
             continue
+        if "=" in token:
+            flag, val = token.split("=", 1)
+            if flag in ("--key", "--img-key", "--openai_key", "--api_key"):
+                masked.append(flag + "=***")
+                continue
+            if flag in ("--proxy", "-p"):
+                masked.append(flag + "=" + redact_proxy_url(val))
+                continue
         masked.append(token)
     return masked
 

@@ -166,3 +166,95 @@ def test_validate_advanced_inputs_checks_source_lang_workers_and_tags():
         engine="Antigravity CLI (Agent / bbm-plan)",
     )
     assert ag_errs == []
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("", ""),
+        ("   ", ""),
+        (None, ""),
+        ("http://127.0.0.1:7890", "http://127.0.0.1:7890"),
+        ("  https://proxy.example.com:8443  ", "https://proxy.example.com:8443"),
+        ("socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080"),
+        ("socks5h://user:pass@proxy.corp:1080", "socks5h://user:pass@proxy.corp:1080"),
+        ("http://[::1]:7890", "http://[::1]:7890"),
+    ],
+)
+def test_validate_proxy_url_accepts_valid_or_empty(raw, expected):
+    normalized, err = gui_state.validate_proxy_url(raw)
+    assert err is None
+    assert normalized == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "127.0.0.1:7890",
+        "ftp://proxy.example.com:21",
+        "socks4://127.0.0.1:1080",
+        "http://",
+        "socks5://",
+        "http://127.0.0.1:notaport",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:70000",
+        "http://127.0.0.1:7890/with space",
+        "http://127.0.0.1:7890\n",
+        "http://127.0.0.1:7890\r\n",
+        "http://127.0.0.1:7890\t",
+        "http://127.0.0.1:7890\x00",
+        True,
+    ],
+)
+def test_validate_proxy_url_rejects_invalid(raw):
+    normalized, err = gui_state.validate_proxy_url(raw)
+    assert normalized is None
+    assert err is not None
+
+
+def test_validate_proxy_url_never_echoes_credentials_in_errors():
+    normalized, err = gui_state.validate_proxy_url(
+        "ftp://alice:SuperSecret99@proxy.corp:21"
+    )
+    assert normalized is None
+    assert err is not None
+    assert "SuperSecret99" not in err
+    assert "alice" not in err
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("http://127.0.0.1:7890", "http://127.0.0.1:7890"),
+        (
+            "http://alice:s3cr3t@proxy.corp:8080",
+            "http://***:***@proxy.corp:8080",
+        ),
+        (
+            "socks5h://bob:p@ss@proxy.corp:1080/path",
+            "socks5h://***:***@proxy.corp:1080/path",
+        ),
+        ("https://tokenonly@proxy.corp:8443", "https://***@proxy.corp:8443"),
+        ("", ""),
+    ],
+)
+def test_redact_proxy_url(raw, expected):
+    assert gui_state.redact_proxy_url(raw) == expected
+
+
+def test_proxy_prefs_roundtrip_and_invalid_fallback(tmp_path):
+    prefs_file = tmp_path / ".gui_prefs.json"
+    gui_state.save_prefs(
+        {"proxy": "  http://127.0.0.1:7890  "},
+        filepath=str(prefs_file),
+    )
+    loaded = gui_state.load_saved_prefs(filepath=str(prefs_file))
+    assert loaded["proxy"] == "http://127.0.0.1:7890"
+
+    # Invalid persisted proxy falls back cleanly to empty string
+    prefs_file.write_text(
+        json.dumps({"proxy": "ftp://bad-proxy:21"}),
+        encoding="utf-8",
+    )
+    fallback = gui_state.load_saved_prefs(filepath=str(prefs_file))
+    assert fallback["proxy"] == ""

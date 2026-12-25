@@ -1000,3 +1000,164 @@ def test_start_plan_preview_forwards_source_lang_and_html_tags(
     assert cmd[cmd.index("--source_lang") + 1] == "de"
     assert cmd[cmd.index("--translate-tags") + 1] == "p,blockquote"
     assert cmd[cmd.index("--exclude-translate-tags") + 1] == "code,pre"
+
+
+def test_proxy_field_ui_validation_persistence_and_reset_tk(
+    gui_app, tmp_path, monkeypatch
+):
+    gui_app.toggle_advanced_panel(expand=True)
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.key_var.set("sk-test")
+    gui_app.update()
+
+    # Proxy entry fits inside opts_frame without horizontal clipping
+    opts_right = gui_app.opts_frame.winfo_rootx() + gui_app.opts_frame.winfo_width()
+    assert gui_app.proxy_entry.winfo_width() > 0
+    assert gui_app.proxy_entry.winfo_rootx() + gui_app.proxy_entry.winfo_width() <= (
+        opts_right + 2
+    )
+
+    book = tmp_path / "book.epub"
+    book.write_bytes(b"epub")
+    gui_app.book_queue = [
+        {"path": str(book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app._refresh_queue_view()
+
+    errors = []
+    launched = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, **kw: errors.append((title, msg)),
+    )
+    monkeypatch.setattr(
+        gui.TranslatorApp,
+        "_begin_queue_execution",
+        lambda self, *a, **kw: launched.append(True),
+    )
+
+    # Invalid proxy shows inline error without leaking credentials and blocks launch
+    gui_app.proxy_var.set("ftp://alice:SuperSecret@proxy.corp:21")
+    gui_app.update()
+    assert str(gui_app.proxy_status_lbl.cget("foreground")) == "#c62828"
+    assert "inválida" in gui_app.proxy_status_lbl.cget("text").lower()
+    assert "SuperSecret" not in gui_app.proxy_status_lbl.cget("text")
+    assert "Configuração avançada inválida" in gui_app.advanced_summary_lbl.cget("text")
+
+    gui_app.start_queue()
+    gui_app.update()
+    assert len(errors) == 1
+    assert "SuperSecret" not in errors[0][1]
+    assert not launched
+
+    # Valid proxy clears error, updates summary, persists, and appears in RunConfig
+    gui_app.proxy_var.set("socks5h://127.0.0.1:1080")
+    gui_app.update()
+    assert str(gui_app.proxy_status_lbl.cget("foreground")) == "#1b6e2d"
+    assert "Proxy" in gui_app.advanced_summary_lbl.cget("text")
+    assert gui_app._build_run_config().proxy == "socks5h://127.0.0.1:1080"
+
+    loaded = gui.load_saved_prefs(filepath=gui.PREFS_FILE)
+    assert loaded["proxy"] == "socks5h://127.0.0.1:1080"
+
+    # Reset to defaults clears proxy field and persisted pref
+    gui_app.btn_reset_advanced.invoke()
+    gui_app.update()
+    assert gui_app.proxy_var.get() == ""
+    assert gui.load_saved_prefs(filepath=gui.PREFS_FILE)["proxy"] == ""
+
+
+def test_html_tag_controls_gated_to_epub_queue_and_preset_tooltip_tk(
+    gui_app, tmp_path, monkeypatch
+):
+    gui_app.toggle_advanced_panel(expand=True)
+    gui_app.engine_var.set("OpenAI (API Key)")
+    gui_app.on_engine_change()
+    gui_app.update()
+
+    # Preset button has an explanatory WidgetTooltip attached
+    tooltip = getattr(gui_app, "_exclude_tags_preset_tooltip", None)
+    assert tooltip is not None
+    assert "sup,code" in tooltip.text
+    assert "rodapé" in tooltip.text.lower() or "código" in tooltip.text.lower()
+
+    # 1. Empty queue keeps HTML tag controls enabled and validated
+    gui_app.book_queue = []
+    gui_app._refresh_queue_view()
+    gui_app.update()
+    assert gui_app._queue_has_epub_items() is True
+    assert str(gui_app.translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.exclude_translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_exclude_tags_preset.cget("state")) == tk.NORMAL
+
+    errors = []
+    monkeypatch.setattr(
+        gui.messagebox,
+        "showerror",
+        lambda title, msg, **kw: errors.append((title, msg)),
+    )
+
+    # Set a stale invalid HTML tag value
+    gui_app.translate_tags_var.set("<invalid>")
+    gui_app.update()
+    assert str(gui_app.translate_tags_status_lbl.cget("foreground")) == "#c62828"
+    assert gui_app._validate_advanced_for_run() is False
+    assert len(errors) == 1
+
+    # 2. Queueing only a non-EPUB (PDF) disables HTML tag controls, shows EPUB-only note,
+    #    omits tag error from summary pill, and allows _validate_advanced_for_run() to pass
+    pdf_book = tmp_path / "manual.pdf"
+    pdf_book.write_bytes(b"%PDF-1.4")
+    gui_app.book_queue = [
+        {"path": str(pdf_book), "status": gui.STATUS_PENDENTE, "percent": None}
+    ]
+    gui_app._refresh_queue_view()
+    gui_app.update()
+
+    assert gui_app._queue_has_epub_items() is False
+    assert str(gui_app.translate_tags_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.exclude_translate_tags_entry.cget("state")) == tk.DISABLED
+    assert str(gui_app.btn_exclude_tags_preset.cget("state")) == tk.DISABLED
+    assert (
+        gui_app.translate_tags_status_lbl.cget("text")
+        == "Aplicável apenas a livros EPUB."
+    )
+    assert (
+        gui_app.exclude_translate_tags_status_lbl.cget("text")
+        == "Aplicável apenas a livros EPUB."
+    )
+    assert (
+        str(gui_app.translate_tags_status_lbl.cget("foreground"))
+        == gui.MUTED_TEXT_COLOR
+    )
+    assert (
+        str(gui_app.exclude_translate_tags_status_lbl.cget("foreground"))
+        == gui.MUTED_TEXT_COLOR
+    )
+    assert "inválida" not in gui_app.advanced_summary_lbl.cget("text").lower()
+
+    errors.clear()
+    assert gui_app._validate_advanced_for_run() is True
+    assert errors == []
+
+    # 3. Mixed queue (PDF + EPUB) re-enables HTML tag controls and validation
+    epub_book = tmp_path / "novel.epub"
+    epub_book.write_bytes(b"epub")
+    gui_app.book_queue.append(
+        {"path": str(epub_book), "status": gui.STATUS_PENDENTE, "percent": None}
+    )
+    gui_app._refresh_queue_view()
+    gui_app.update()
+
+    assert gui_app._queue_has_epub_items() is True
+    assert str(gui_app.translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.exclude_translate_tags_entry.cget("state")) == tk.NORMAL
+    assert str(gui_app.btn_exclude_tags_preset.cget("state")) == tk.NORMAL
+    assert str(gui_app.translate_tags_status_lbl.cget("foreground")) == "#c62828"
+    assert "inválida" in gui_app.advanced_summary_lbl.cget("text").lower()
+
+    errors.clear()
+    assert gui_app._validate_advanced_for_run() is False
+    assert len(errors) == 1

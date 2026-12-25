@@ -38,3 +38,21 @@ def redact(text):
 def forget_all():
     """Test hook: drop everything registered."""
     _SECRETS.clear()
+
+
+def redact_proxy_url(url):
+    """Mask embedded userinfo (`user:pass@` or `user@`) in a proxy URL."""
+    text = str(url or "")
+    if "://" not in text:
+        return text
+    scheme, rest = text.split("://", 1)
+    slash_idx = rest.find("/")
+    if slash_idx == -1:
+        authority, suffix = rest, ""
+    else:
+        authority, suffix = rest[:slash_idx], rest[slash_idx:]
+    if "@" not in authority:
+        return text
+    userinfo, hostport = authority.rsplit("@", 1)
+    masked_userinfo = "***:***" if ":" in userinfo else "***"
+    return f"{scheme}://{masked_userinfo}@{hostport}{suffix}"

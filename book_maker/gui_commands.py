@@ -26,6 +26,7 @@ from book_maker.gui_state import (
     validate_api_base_url,
     validate_html_tag_csv,
     validate_parallel_workers,
+    validate_proxy_url,
     validate_source_lang,
     validate_temperature,
     validate_translation_color,
@@ -106,6 +107,7 @@ def build_translate_command(
     prompt_arg=None,
     batch_api=False,
     api_base=None,
+    proxy=None,
     provider=None,
     translation_color=None,
     translation_style=None,
@@ -178,6 +180,12 @@ def build_translate_command(
         raise ValueError(api_base_err)
     if cleaned_api_base:
         cmd.extend(["--api_base", cleaned_api_base])
+
+    cleaned_proxy, proxy_err = validate_proxy_url(proxy)
+    if proxy_err:
+        raise ValueError(proxy_err)
+    if cleaned_proxy:
+        cmd.extend(["--proxy", cleaned_proxy])
 
     if cleaned_provider:
         cmd.extend(["--provider", cleaned_provider])
@@ -582,6 +590,7 @@ def build_pdf_epub_translate_command(
     prompt_arg=None,
     batch_api=False,
     api_base=None,
+    proxy=None,
     provider=None,
     translation_color=None,
     translation_style=None,
@@ -613,6 +622,7 @@ def build_pdf_epub_translate_command(
         prompt_arg=prompt_arg,
         batch_api=False,
         api_base=api_base,
+        proxy=proxy,
         provider=provider,
         translation_color=translation_color,
         translation_style=translation_style,
@@ -684,6 +694,7 @@ def build_retranslate_command(
     glossary_auto=False,
     prompt_arg=None,
     api_base=None,
+    proxy=None,
     provider=None,
     translation_color=None,
     translation_style=None,
@@ -736,6 +747,7 @@ def build_retranslate_command(
         prompt_arg=prompt_arg,
         batch_api=False,
         api_base=api_base,
+        proxy=proxy,
         provider=provider,
         translation_color=translation_color,
         translation_style=translation_style,

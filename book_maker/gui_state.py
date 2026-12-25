@@ -31,6 +31,7 @@ from book_maker.cli_metadata import (
 )
 from book_maker.glossary import Glossary
 from book_maker.prompt_file import parse_prompt_markdown
+from book_maker.redaction import redact_proxy_url as redact_proxy_url
 from book_maker.run_status import (
     STATUS_LABELS as _RUN_STATUS_LABELS,
     STATUS_PREFIX as _RUN_STATUS_PREFIX,
@@ -118,6 +119,7 @@ TRANSLATION_STYLE_PRESETS = (
     "font-size: 0.92em; font-style: italic; color: #4b5563;",
 )
 _LOCAL_API_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+VALID_PROXY_SCHEMES = ("http", "https", "socks5", "socks5h")
 _HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _HTML_TAG_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9-]*$")
 _SOURCE_LANG_CODE_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}$")
@@ -195,6 +197,7 @@ DEFAULT_GUI_PREFS = {
     "test_num": SAMPLE_PARAGRAPHS_DEFAULT,
     "batch_api": False,
     "api_base": "",
+    "proxy": "",
     "provider": "",
     "translation_color": "",
     "translation_style": "",
@@ -257,6 +260,7 @@ class RunConfig:
     accumulated_num: int | None = None
     max_batch_units: int | None = None
     api_base: str = ""
+    proxy: str = ""
     provider: str = ""
     translation_color: str = ""
     translation_style: str = ""
@@ -578,6 +582,11 @@ def load_saved_prefs(filepath=None):
         api_base = data.get("api_base")
         if isinstance(api_base, str):
             prefs["api_base"] = api_base.strip()
+        proxy = data.get("proxy")
+        if isinstance(proxy, str):
+            norm_proxy, proxy_err = validate_proxy_url(proxy)
+            if proxy_err is None:
+                prefs["proxy"] = norm_proxy
         provider = data.get("provider")
         if isinstance(provider, str):
             cleaned_provider = provider.strip()
@@ -656,6 +665,12 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
             prompt_arg = ""
         api_base = prefs.get("api_base", DEFAULT_GUI_PREFS["api_base"])
         api_base = api_base.strip() if isinstance(api_base, str) else ""
+        raw_proxy = prefs.get("proxy", DEFAULT_GUI_PREFS["proxy"])
+        if isinstance(raw_proxy, str):
+            norm_proxy, proxy_err = validate_proxy_url(raw_proxy)
+            proxy = norm_proxy if proxy_err is None else ""
+        else:
+            proxy = ""
         provider = prefs.get("provider", DEFAULT_GUI_PREFS["provider"])
         provider = provider.strip() if isinstance(provider, str) else ""
         if provider == PROVIDER_DEFAULT_LABEL:
@@ -738,6 +753,7 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
             ),
             "batch_api": bool(prefs.get("batch_api", DEFAULT_GUI_PREFS["batch_api"])),
             "api_base": api_base,
+            "proxy": proxy,
             "provider": provider,
             "translation_color": translation_color,
             "translation_style": translation_style,
@@ -1072,6 +1088,69 @@ def validate_api_base_url(url):
     return cleaned, None
 
 
+def validate_proxy_url(url):
+    """Valida URL de proxy (esquemas http/https/socks5/socks5h e host valido).
+
+    Rejeita caracteres de controle e espacos em branco e nunca inclui
+    credenciais brutas nas mensagens de erro.
+
+    Retorna (url_normalizada|None, mensagem_erro_pt_br|None).
+    """
+    if url is None:
+        return "", None
+    if isinstance(url, bool):
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: use o esquema http://, https://, "
+            "socks5:// ou socks5h:// (ex.: http://127.0.0.1:7890).",
+        )
+    raw = str(url)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: n\u00e3o use caracteres de controle ou "
+            "quebras de linha (ex.: http://127.0.0.1:7890).",
+        )
+    cleaned = raw.strip()
+    if not cleaned:
+        return "", None
+    if any(ch.isspace() for ch in cleaned):
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: n\u00e3o use espa\u00e7os na URL "
+            "(ex.: http://127.0.0.1:7890).",
+        )
+    try:
+        parsed = urlparse(cleaned)
+        port = parsed.port
+    except ValueError:
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: porta ou formato de URL malformado "
+            "(ex.: http://127.0.0.1:7890).",
+        )
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in VALID_PROXY_SCHEMES:
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: use o esquema http://, https://, "
+            "socks5:// ou socks5h:// (ex.: http://127.0.0.1:7890).",
+        )
+    if not parsed.netloc or not parsed.hostname:
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: informe um host v\u00e1lido ap\u00f3s "
+            f"{scheme}:// (ex.: http://127.0.0.1:7890).",
+        )
+    if port is not None and not (1 <= port <= 65535):
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: porta fora do intervalo v\u00e1lido "
+            "(1\u201365535).",
+        )
+    return cleaned, None
+
+
 def validate_translation_color(color):
     """Valida cor hexadecimal (#RGB ou #RRGGBB) para --translation_color.
 
@@ -1272,6 +1351,7 @@ def validate_temperature(value):
 
 def validate_advanced_inputs(
     api_base="",
+    proxy="",
     translation_color="",
     translation_style="",
     parallel_workers=None,
@@ -1283,7 +1363,7 @@ def validate_advanced_inputs(
     translate_tags="",
     exclude_translate_tags="",
 ):
-    """Valida op\u00e7\u00f5es avan\u00e7adas (URL base, cor, CSS, idioma, workers, temperatura e tags HTML).
+    """Valida op\u00e7\u00f5es avan\u00e7adas (URL base, proxy, cor, CSS, idioma, workers, temperatura e tags HTML).
 
     Retorna lista de mensagens de erro em portugues (vazia se tudo valido).
     """
@@ -1291,6 +1371,9 @@ def validate_advanced_inputs(
     _, url_err = validate_api_base_url(api_base)
     if url_err:
         errors.append(url_err)
+    _, proxy_err = validate_proxy_url(proxy)
+    if proxy_err:
+        errors.append(proxy_err)
     _, color_err = validate_translation_color(translation_color)
     if color_err:
         errors.append(color_err)
