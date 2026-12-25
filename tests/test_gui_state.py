@@ -166,3 +166,110 @@ def test_validate_advanced_inputs_checks_source_lang_workers_and_tags():
         engine="Antigravity CLI (Agent / bbm-plan)",
     )
     assert ag_errs == []
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("", ""),
+        ("   ", ""),
+        (None, ""),
+        ("http://127.0.0.1:7890", "http://127.0.0.1:7890"),
+        ("  http://127.0.0.1:7890  ", "http://127.0.0.1:7890"),
+        ("https://proxy.corp.example:8443", "https://proxy.corp.example:8443"),
+        ("socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080"),
+        ("socks5h://127.0.0.1:1080", "socks5h://127.0.0.1:1080"),
+        (
+            "http://alice:s3cr3t@proxy.corp.example:8080",
+            "http://alice:s3cr3t@proxy.corp.example:8080",
+        ),
+        ("socks5h://[::1]:1080", "socks5h://[::1]:1080"),
+    ],
+)
+def test_validate_proxy_url_accepts_valid_or_empty(raw, expected):
+    normalized, err = gui_state.validate_proxy_url(raw)
+    assert err is None
+    assert normalized == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "ftp://127.0.0.1:7890",
+        "socks4://127.0.0.1:1080",
+        "127.0.0.1:7890",
+        "http://",
+        "https://",
+        "socks5://",
+        "socks5h://user:secretpass@",
+        "http://127.0.0.1:notaport",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1: 7890",
+        "http://proxy.corp:8080/with space",
+        "http://127.0.0.1:7890\n",
+        "http://127.0.0.1:7890\r\n",
+        "http://user:secretpass@127.0.0.1:7890\x00",
+        "http://127.0.0.1:7890\t",
+        True,
+    ],
+)
+def test_validate_proxy_url_rejects_malformed_without_leaking_credentials(raw):
+    normalized, err = gui_state.validate_proxy_url(raw)
+    assert normalized is None
+    assert err is not None
+    assert "secretpass" not in err
+
+
+def test_proxy_pref_roundtrip_and_run_config_default(tmp_path):
+    assert gui_state.DEFAULT_GUI_PREFS["proxy"] == ""
+    cfg = gui_state.RunConfig(
+        engine="OpenAI (API Key)",
+        lang="pt-br",
+        api_key="",
+        model="gpt-5-mini",
+        effort="medium",
+        deliver_dir="",
+        single_mode=True,
+        resume_wanted=True,
+        continue_on_error=True,
+        cleanup=False,
+        gdrive_upload=False,
+    )
+    assert cfg.proxy == ""
+
+    prefs_file = tmp_path / ".gui_prefs.json"
+    gui_state.save_prefs(
+        {"proxy": "  socks5h://127.0.0.1:1080  "},
+        filepath=str(prefs_file),
+    )
+    loaded = gui_state.load_saved_prefs(filepath=str(prefs_file))
+    assert loaded["proxy"] == "socks5h://127.0.0.1:1080"
+
+    # Clearing proxy persists empty string
+    gui_state.save_prefs({"proxy": ""}, filepath=str(prefs_file))
+    cleared = gui_state.load_saved_prefs(filepath=str(prefs_file))
+    assert cleared["proxy"] == ""
+
+    # Corrupted/invalid persisted proxy falls back to empty string
+    prefs_file.write_text(
+        json.dumps({"proxy": "ftp://bad-proxy:21"}),
+        encoding="utf-8",
+    )
+    fallback = gui_state.load_saved_prefs(filepath=str(prefs_file))
+    assert fallback["proxy"] == ""
+
+
+def test_validate_advanced_inputs_checks_proxy():
+    assert (
+        gui_state.validate_advanced_inputs(
+            proxy="http://127.0.0.1:7890",
+            engine="OpenAI (API Key)",
+        )
+        == []
+    )
+    errs = gui_state.validate_advanced_inputs(
+        proxy="ftp://127.0.0.1:7890",
+        engine="OpenAI (API Key)",
+    )
+    assert len(errs) == 1
+    assert "socks5h://" in errs[0]

@@ -33,6 +33,8 @@ from book_maker.gui_commands import (  # noqa: E402
     find_gdrive_cmd as find_gdrive_cmd,
     find_translated_book as find_translated_book,
     parse_plan_dry_run_output as parse_plan_dry_run_output,
+    redact_command as redact_command,
+    redact_proxy_url as redact_proxy_url,
     validate_retranslate_inputs as validate_retranslate_inputs,
 )
 from book_maker.gui_dialogs import (  # noqa: E402
@@ -147,6 +149,7 @@ from book_maker.gui_state import (  # noqa: E402
     validate_html_tag_csv as validate_html_tag_csv,
     validate_parallel_workers as validate_parallel_workers,
     validate_prompt_input as validate_prompt_input,
+    validate_proxy_url as validate_proxy_url,
     validate_quality_inputs as validate_quality_inputs,
     validate_source_lang as validate_source_lang,
     validate_temperature as validate_temperature,
@@ -277,6 +280,7 @@ def build_translate_command(
     prompt_arg=None,
     batch_api=False,
     api_base=None,
+    proxy=None,
     provider=None,
     translation_color=None,
     translation_style=None,
@@ -308,6 +312,7 @@ def build_translate_command(
         prompt_arg=prompt_arg,
         batch_api=batch_api,
         api_base=api_base,
+        proxy=proxy,
         provider=provider,
         translation_color=translation_color,
         translation_style=translation_style,
@@ -377,6 +382,7 @@ def build_pdf_epub_translate_command(
     prompt_arg=None,
     batch_api=False,
     api_base=None,
+    proxy=None,
     provider=None,
     translation_color=None,
     translation_style=None,
@@ -397,6 +403,7 @@ def build_pdf_epub_translate_command(
         prompt_arg=prompt_arg,
         batch_api=batch_api,
         api_base=api_base,
+        proxy=proxy,
         provider=provider,
         translation_color=translation_color,
         translation_style=translation_style,
@@ -422,6 +429,7 @@ def build_retranslate_command(
     glossary_auto=False,
     prompt_arg=None,
     api_base=None,
+    proxy=None,
     provider=None,
     translation_color=None,
     translation_style=None,
@@ -448,6 +456,7 @@ def build_retranslate_command(
         glossary_auto=glossary_auto,
         prompt_arg=prompt_arg,
         api_base=api_base,
+        proxy=proxy,
         provider=provider,
         translation_color=translation_color,
         translation_style=translation_style,
@@ -1523,6 +1532,22 @@ class TranslatorApp(tk.Tk):
         self.api_base_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 4))
         self._bind_dynamic_wrap(endpoint_col, self.api_base_status_lbl)
 
+        ttk.Label(endpoint_col, text="Proxy (--proxy):").pack(anchor=tk.W)
+        self.proxy_var = tk.StringVar(value=saved_prefs["proxy"])
+        self.proxy_entry = ttk.Entry(
+            endpoint_col, textvariable=self.proxy_var, width=18
+        )
+        self.proxy_entry.pack(fill=tk.X, pady=(2, 0))
+        self.proxy_status_lbl = ttk.Label(
+            endpoint_col,
+            text="",
+            foreground=MUTED_TEXT_COLOR,
+            wraplength=260,
+            justify=tk.LEFT,
+        )
+        self.proxy_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 4))
+        self._bind_dynamic_wrap(endpoint_col, self.proxy_status_lbl)
+
         ttk.Label(endpoint_col, text="Perfil de Provedor (--provider):").pack(
             anchor=tk.W
         )
@@ -1831,6 +1856,7 @@ class TranslatorApp(tk.Tk):
         self.advanced_body_frame.grid_remove()
 
         self.api_base_var.trace_add("write", self._on_advanced_var_change)
+        self.proxy_var.trace_add("write", self._on_advanced_var_change)
         self.provider_var.trace_add("write", self._on_advanced_var_change)
         self.translation_color_var.trace_add("write", self._on_advanced_var_change)
         self.translation_style_var.trace_add("write", self._on_advanced_var_change)
@@ -2315,6 +2341,7 @@ class TranslatorApp(tk.Tk):
         try:
             defaults = (
                 ("api_base_var", DEFAULT_GUI_PREFS["api_base"]),
+                ("proxy_var", DEFAULT_GUI_PREFS["proxy"]),
                 ("provider_var", PROVIDER_DEFAULT_LABEL),
                 ("translation_color_var", DEFAULT_GUI_PREFS["translation_color"]),
                 ("translation_style_var", TRANSLATION_STYLE_DEFAULT_LABEL),
@@ -2385,8 +2412,14 @@ class TranslatorApp(tk.Tk):
             else ""
         )
         epub_tags_applicable = TranslatorApp._queue_has_epub_items(self)
+        raw_proxy = (
+            self.proxy_var.get()
+            if hasattr(self, "proxy_var") and hasattr(self.proxy_var, "get")
+            else ""
+        )
         advanced_errors = validate_advanced_inputs(
             api_base=_raw_str("api_base_var", ""),
+            proxy=raw_proxy,
             translation_color=_raw_str("translation_color_var", ""),
             translation_style=style_val,
             parallel_workers=workers_val,
@@ -2422,6 +2455,7 @@ class TranslatorApp(tk.Tk):
         api_base = (
             self.api_base_var.get().strip() if hasattr(self, "api_base_var") else ""
         )
+        raw_proxy = self.proxy_var.get() if hasattr(self, "proxy_var") else ""
         raw_provider = (
             self.provider_var.get().strip() if hasattr(self, "provider_var") else ""
         )
@@ -2493,6 +2527,7 @@ class TranslatorApp(tk.Tk):
         temp_supported = caps["temperature"]
 
         _, url_err = validate_api_base_url(api_base)
+        proxy_val, proxy_err = validate_proxy_url(raw_proxy)
         _, color_err = validate_translation_color(color)
         _, style_err = validate_translation_style(style)
         source_lang, src_lang_err = validate_source_lang(raw_source_lang)
@@ -2520,6 +2555,21 @@ class TranslatorApp(tk.Tk):
             else:
                 url_lbl.configure(
                     text="(ex.: http://localhost:11434/v1 ou https://openrouter.ai/api/v1)",
+                    foreground=MUTED_TEXT_COLOR,
+                )
+
+        proxy_lbl = getattr(self, "proxy_status_lbl", None)
+        if proxy_lbl is not None:
+            if proxy_err:
+                proxy_lbl.configure(text=proxy_err, foreground="#c62828")
+            elif proxy_val:
+                proxy_lbl.configure(
+                    text="Proxy pronto (--proxy).",
+                    foreground="#1b6e2d",
+                )
+            else:
+                proxy_lbl.configure(
+                    text="(opcional; ex.: http://127.0.0.1:7890 ou socks5h://127.0.0.1:1080)",
                     foreground=MUTED_TEXT_COLOR,
                 )
 
@@ -2728,6 +2778,7 @@ class TranslatorApp(tk.Tk):
             active_exclude_tags_err = exclude_tags_err if epub_tags_applicable else None
             has_error = bool(
                 url_err
+                or proxy_err
                 or color_err
                 or style_err
                 or active_src_lang_err
@@ -2745,6 +2796,8 @@ class TranslatorApp(tk.Tk):
                 parts = []
                 if api_base:
                     parts.append("Endpoint")
+                if proxy_val:
+                    parts.append("Proxy")
                 if provider:
                     parts.append(f"Provedor: {provider}")
                 if style:
@@ -3513,6 +3566,7 @@ class TranslatorApp(tk.Tk):
             "btn_deliver_dir",
             "gdrive_folder_entry",
             "api_base_entry",
+            "proxy_entry",
             "provider_combo",
             "translation_color_entry",
             "btn_translation_color_clear",
@@ -3667,6 +3721,7 @@ class TranslatorApp(tk.Tk):
             accumulated_num=_get_opt_int("accumulated_num_var"),
             max_batch_units=_get_opt_int("max_batch_units_var"),
             api_base=_get_str("api_base_var", ""),
+            proxy=_get_str("proxy_var", ""),
             provider=raw_provider,
             translation_color=_get_str("translation_color_var", ""),
             translation_style=raw_style,
@@ -3830,6 +3885,7 @@ class TranslatorApp(tk.Tk):
                 self.batch_api_var.get() if hasattr(self, "batch_api_var") else False
             ),
             "api_base": _str_val("api_base_var", ""),
+            "proxy": _str_val("proxy_var", ""),
             "provider": provider_val,
             "translation_color": _str_val("translation_color_var", ""),
             "translation_style": style_val,
@@ -5053,6 +5109,7 @@ class TranslatorApp(tk.Tk):
                 prompt_arg = run_config.prompt_arg or None
                 batch_api = run_config.batch_api
                 api_base = run_config.api_base or None
+                proxy = run_config.proxy or None
                 provider = run_config.provider or None
                 translation_color = run_config.translation_color or None
                 translation_style = run_config.translation_style or None
@@ -5084,6 +5141,11 @@ class TranslatorApp(tk.Tk):
                 api_base = (
                     self.api_base_var.get().strip() or None
                     if hasattr(self, "api_base_var")
+                    else None
+                )
+                proxy = (
+                    self.proxy_var.get().strip() or None
+                    if hasattr(self, "proxy_var")
                     else None
                 )
                 provider = (
@@ -5125,6 +5187,7 @@ class TranslatorApp(tk.Tk):
                 prompt_arg=prompt_arg,
                 batch_api=batch_api,
                 api_base=api_base,
+                proxy=proxy,
                 provider=provider,
                 translation_color=translation_color,
                 translation_style=translation_style,
@@ -5657,6 +5720,7 @@ class TranslatorApp(tk.Tk):
                     glossary_auto=run_config.glossary_auto,
                     prompt_arg=run_config.prompt_arg or None,
                     api_base=run_config.api_base or None,
+                    proxy=run_config.proxy or None,
                     provider=run_config.provider or None,
                     translation_color=run_config.translation_color or None,
                     translation_style=run_config.translation_style or None,
@@ -5848,6 +5912,7 @@ class TranslatorApp(tk.Tk):
                     prompt_arg=run_config.prompt_arg or None,
                     batch_api=False,
                     api_base=run_config.api_base or None,
+                    proxy=run_config.proxy or None,
                     provider=run_config.provider or None,
                     translation_color=run_config.translation_color or None,
                     translation_style=run_config.translation_style or None,
@@ -6265,6 +6330,7 @@ class TranslatorApp(tk.Tk):
             prompt_arg = run_config.prompt_arg or None
             batch_api = run_config.batch_api
             api_base = run_config.api_base or None
+            proxy = run_config.proxy or None
             provider = run_config.provider or None
             translation_color = run_config.translation_color or None
             translation_style = run_config.translation_style or None
@@ -6300,6 +6366,11 @@ class TranslatorApp(tk.Tk):
             api_base = (
                 self.api_base_var.get().strip() or None
                 if hasattr(self, "api_base_var")
+                else None
+            )
+            proxy = (
+                self.proxy_var.get().strip() or None
+                if hasattr(self, "proxy_var")
                 else None
             )
             provider = (
@@ -6382,6 +6453,7 @@ class TranslatorApp(tk.Tk):
             prompt_arg=prompt_arg,
             batch_api=batch_api,
             api_base=api_base,
+            proxy=proxy,
             provider=provider,
             translation_color=translation_color,
             translation_style=translation_style,
