@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from book_maker import pdf_epub_job as pej
+from book_maker.pdf_epub_job import redact_proxy_url as redact_proxy_url
 from book_maker.atomic import atomic_write_bytes
 from book_maker.cli_metadata import (
     DEFAULT_MODELS,
@@ -195,6 +196,7 @@ DEFAULT_GUI_PREFS = {
     "test_num": SAMPLE_PARAGRAPHS_DEFAULT,
     "batch_api": False,
     "api_base": "",
+    "proxy": "",
     "provider": "",
     "translation_color": "",
     "translation_style": "",
@@ -257,6 +259,7 @@ class RunConfig:
     accumulated_num: int | None = None
     max_batch_units: int | None = None
     api_base: str = ""
+    proxy: str = ""
     provider: str = ""
     translation_color: str = ""
     translation_style: str = ""
@@ -578,6 +581,11 @@ def load_saved_prefs(filepath=None):
         api_base = data.get("api_base")
         if isinstance(api_base, str):
             prefs["api_base"] = api_base.strip()
+        proxy = data.get("proxy")
+        if isinstance(proxy, str):
+            norm_proxy, proxy_err = validate_proxy_url(proxy)
+            if proxy_err is None:
+                prefs["proxy"] = norm_proxy
         provider = data.get("provider")
         if isinstance(provider, str):
             cleaned_provider = provider.strip()
@@ -656,6 +664,12 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
             prompt_arg = ""
         api_base = prefs.get("api_base", DEFAULT_GUI_PREFS["api_base"])
         api_base = api_base.strip() if isinstance(api_base, str) else ""
+        raw_proxy = prefs.get("proxy", DEFAULT_GUI_PREFS["proxy"])
+        if isinstance(raw_proxy, str):
+            norm_proxy, proxy_err = validate_proxy_url(raw_proxy)
+            proxy = norm_proxy if proxy_err is None else ""
+        else:
+            proxy = ""
         provider = prefs.get("provider", DEFAULT_GUI_PREFS["provider"])
         provider = provider.strip() if isinstance(provider, str) else ""
         if provider == PROVIDER_DEFAULT_LABEL:
@@ -738,6 +752,7 @@ def save_prefs(prefs, filepath=None, error_callback=None, error_log_path=None):
             ),
             "batch_api": bool(prefs.get("batch_api", DEFAULT_GUI_PREFS["batch_api"])),
             "api_base": api_base,
+            "proxy": proxy,
             "provider": provider,
             "translation_color": translation_color,
             "translation_style": translation_style,
@@ -1072,6 +1087,64 @@ def validate_api_base_url(url):
     return cleaned, None
 
 
+_VALID_PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
+
+
+def validate_proxy_url(url):
+    """Valida URL de proxy (http, https, socks5 ou socks5h) com host valido.
+
+    Rejeita caracteres de controle e espacos internos sem ecoar credenciais.
+    Retorna (url_normalizada|None, mensagem_erro_pt_br|None).
+    """
+    if url is None:
+        return "", None
+    if isinstance(url, bool):
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: use um esquema aceito "
+            "(http://, https://, socks5:// ou socks5h://; ex.: http://127.0.0.1:7890).",
+        )
+    raw = str(url)
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: n\u00e3o use caracteres de controle na URL "
+            "(esquemas aceitos: http://, https://, socks5://, socks5h://).",
+        )
+    cleaned = raw.strip()
+    if not cleaned:
+        return "", None
+    if any(ch.isspace() for ch in cleaned):
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: n\u00e3o use espa\u00e7os na URL "
+            "(esquemas aceitos: http://, https://, socks5://, socks5h://).",
+        )
+    try:
+        parsed = urlparse(cleaned)
+        _ = parsed.port
+    except ValueError:
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: porta ou formato malformado "
+            "(esquemas aceitos: http://, https://, socks5://, socks5h://).",
+        )
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in _VALID_PROXY_SCHEMES:
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: use um esquema aceito "
+            "(http://, https://, socks5:// ou socks5h://; ex.: http://127.0.0.1:7890).",
+        )
+    if not parsed.netloc or not parsed.hostname:
+        return (
+            None,
+            "URL de proxy inv\u00e1lida: informe um host v\u00e1lido ap\u00f3s "
+            f"{scheme}:// (ex.: http://127.0.0.1:7890).",
+        )
+    return cleaned, None
+
+
 def validate_translation_color(color):
     """Valida cor hexadecimal (#RGB ou #RRGGBB) para --translation_color.
 
@@ -1272,6 +1345,7 @@ def validate_temperature(value):
 
 def validate_advanced_inputs(
     api_base="",
+    proxy="",
     translation_color="",
     translation_style="",
     parallel_workers=None,
@@ -1283,7 +1357,7 @@ def validate_advanced_inputs(
     translate_tags="",
     exclude_translate_tags="",
 ):
-    """Valida op\u00e7\u00f5es avan\u00e7adas (URL base, cor, CSS, idioma, workers, temperatura e tags HTML).
+    """Valida op\u00e7\u00f5es avan\u00e7adas (URL base, proxy, cor, CSS, idioma, workers, temperatura e tags HTML).
 
     Retorna lista de mensagens de erro em portugues (vazia se tudo valido).
     """
@@ -1291,6 +1365,9 @@ def validate_advanced_inputs(
     _, url_err = validate_api_base_url(api_base)
     if url_err:
         errors.append(url_err)
+    _, proxy_err = validate_proxy_url(proxy)
+    if proxy_err:
+        errors.append(proxy_err)
     _, color_err = validate_translation_color(translation_color)
     if color_err:
         errors.append(color_err)
