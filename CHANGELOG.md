@@ -12,6 +12,21 @@ O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.
 
 ---
 
+## [pc-1.3.0] - 2026-12-27
+
+### Adicionado
+- Campo de proxy (HTTP, HTTPS, SOCKS5 e SOCKS5h) no painel de endpoint personalizado, com validação antes de iniciar (#66, #68).
+- Suporte a proxies SOCKS também no executável do Windows (#68).
+
+### Alterado
+- Os controles de tags HTML só ficam disponíveis quando a fila tem EPUB (#65, #68).
+- Melhorias de validação nos diálogos, incluindo a retradução guiada (#62).
+
+### Infraestrutura
+- Download do Pandoc verificado por SHA-256 no CI e atestação de proveniência atualizada para a v4 (#62, #69).
+
+---
+
 ## [pc-1.2.0] - 2026-12-24
 
 ### Adicionado

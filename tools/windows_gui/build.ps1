@@ -1,6 +1,6 @@
 # Builds release_dist\BookConverter-<Version>-Windows-x64.zip in a fresh venv.
 param(
-    [string]$Version = 'pc-1.2.0',
+    [string]$Version = 'pc-1.3.0',
     [string]$Python = 'python'
 )
 $ErrorActionPreference = 'Stop'

@@ -86,7 +86,7 @@ Este projeto ([playertwo1/bookconverter](https://github.com/playertwo1/bookconve
 
 ## 🚀 Instalação Rápida no Windows (Passo a Passo)
 
-> **Sem instalar Python:** baixe o `BookConverter-pc-1.2.0-Windows-x64.zip` na [página de releases](https://github.com/playertwo1/bookconverter/releases), extraia e abra `BookConverter.exe`. O pacote traduz EPUB, TXT, SRT e Markdown; a conversão de PDF exige a instalação abaixo. Preferências e chaves ficam em `_internal\` dentro da pasta extraída.
+> **Sem instalar Python:** baixe o `BookConverter-pc-1.3.0-Windows-x64.zip` na [página de releases](https://github.com/playertwo1/bookconverter/releases), extraia e abra `BookConverter.exe`. O pacote traduz EPUB, TXT, SRT e Markdown; a conversão de PDF exige a instalação abaixo. Preferências e chaves ficam em `_internal\` dentro da pasta extraída.
 
 ### 1. Pré-requisitos
 1. **Python 3.10 ou superior:** [python.org/downloads](https://www.python.org/downloads/)  
