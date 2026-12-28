@@ -6,22 +6,57 @@ permissions:
 on:
   push:
     tags:
-      - "*"
+      - "v*.*.*"
 
 concurrency:
   group: release-pypi-${{ github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  release-pypi:
-    name: Build and Release PyPI
+  test:
+    name: Lint and Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+          cache: "pip"
+
+      - name: Check lint and formatting (ruff, black)
+        run: |
+          pip install black==26.10.1 ruff==0.17.6
+          ruff check .
+          black . --check
+
+      - name: Install python requirements
+        run: pip install -r requirements.txt
+
+      - name: Test install
+        run: pip install .
+
+      - name: Run the test suite
+        run: |
+          pip install pytest==9.2.0
+          pytest -q
+
+  build:
+    name: Build and Verify Package
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
       attestations: write
-
     steps:
       - uses: actions/checkout@v6
         with:
@@ -31,26 +66,21 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Build artifacts
+      - name: Build and verify distributions
         run: |
-          pip install build
+          pip install build==1.6.1 twine==7.0.0
           python -m build
+          twine check dist/*
 
       - name: Generate SHA-256 checksums
         run: |
-          sha256sum dist/* > SHA256SUMS.txt
+          (cd dist && sha256sum *) > SHA256SUMS.txt
           {
             echo "### Release SHA-256 Checksums"
             echo '```'
             cat SHA256SUMS.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload SHA-256 checksums
-        uses: actions/upload-artifact@v6
-        with:
-          name: release-sha256sums
-          path: SHA256SUMS.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
@@ -59,7 +89,53 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
 
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
+          name: release-dist-${{ github.ref_name }}
+          if-no-files-found: error
+          path: |
+            dist/
+            SHA256SUMS.txt
 
+  publish-pypi:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: release-dist-${{ github.ref_name }}
+
+      - name: Publish package distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  github-release:
+    name: Publish GitHub Release Assets
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: release-dist-${{ github.ref_name }}
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* SHA256SUMS.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* SHA256SUMS.txt --title "$RELEASE_TAG" --generate-notes
+          fi

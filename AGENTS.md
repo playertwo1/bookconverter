@@ -72,6 +72,16 @@ make docs-check
 mkdocs build --strict
 ```
 
+## Package Build & Metadata Check
+
+Verifies sdist/wheel packaging and PyPI metadata locally (matches the `build` job in `.github/workflows/release.yaml` using `build==1.6.1` and `twine==7.0.0`):
+
+```bash
+pip install build==1.6.1 twine==7.0.0
+python -m build
+twine check dist/*
+```
+
 ## Windows GUI Build and Smoke
 
 Reproduces the portable Windows GUI build and offline smoke checks from `.github/workflows/windows-gui.yml` (PowerShell on Windows):
